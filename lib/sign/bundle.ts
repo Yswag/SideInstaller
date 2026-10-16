@@ -9,8 +9,8 @@
 //   4. `_CodeSignature/CodeResources`, which hashes everything above and is itself hashed into
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
-import { Bytes } from "../util/bytes"
-import { asDict, parsePlist, str, writeXml, type PlistDict } from "../util/plist"
+import { Bytes } from "../util"
+import { asDict, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { attachSignature, codeSignatureOffset } from "./attach"
 import { MachO } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"

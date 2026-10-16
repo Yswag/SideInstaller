@@ -1,6 +1,6 @@
 // HKDF-SHA512 over crypto.subtle, plus the salt/info labels RPPairing derives keys with.
 
-import { Bytes, utf8 } from "../util/bytes"
+import { Bytes, utf8 } from "../util"
 
 export const HKDF_LABELS = {
   pairSetupEncryptSalt: "Pair-Setup-Encrypt-Salt",

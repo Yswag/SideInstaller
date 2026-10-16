@@ -15,8 +15,8 @@
 // The `False` operand on CertField looks odd, but it is what the real blob contains: the match
 // operator wants a value operand and the signer writes an empty one. Reproducing it byte for byte
 // is the point; inventing a "correct" value would produce a requirement no other signer agrees with.
-import type { Bytes } from "../util/bytes"
-import { concat } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat } from "../util"
 
 /** The requirement opcodes used in the encoded expression. */
 export const REQ_OP = {

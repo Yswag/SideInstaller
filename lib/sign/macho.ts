@@ -4,8 +4,8 @@
 // ARM the file is little-endian, so the magic reads as MH_CIGAM_64 (0xcffaedfe) when examined
 // big-endian. Everything below goes through the detected endianness. Getting this wrong produces
 // nonsense rather than an error.
-import type { Bytes } from "../util/bytes"
-import { fromUtf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { fromUtf8 } from "../util"
 
 export const MH_MAGIC = 0xfeedface
 export const MH_MAGIC_64 = 0xfeedfacf

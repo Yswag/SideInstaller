@@ -1,6 +1,6 @@
 // SipHash-2-4 (the reference uses siphasher::sip::SipHasher, not the 1-3 variant).
 
-import { Bytes, fromBase64, toBase64, utf8 } from "../util/bytes"
+import { Bytes, fromBase64, toBase64, utf8 } from "../util"
 
 const MASK64 = (1n << 64n) - 1n
 

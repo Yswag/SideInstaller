@@ -5,8 +5,8 @@
 // they listen on. Everything after that is a plain TCP connection to one of those ports.
 //
 // `openRSDTunnel` gives us the transport; this owns the protocol above it.
-import type { Bytes } from "../util/bytes"
-import { concat } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat } from "../util"
 import {
   ROOT_CHANNEL,
   decodeXpcBody,
@@ -15,7 +15,7 @@ import {
   parseHttp2Frame,
   rsdHandshakeFrames,
   type XpcValue,
-} from "../rpp/xpc"
+} from "../rpp"
 import { StreamReader, type ByteStream } from "./stream"
 
 /** One entry of the `Services` table. */

@@ -3,9 +3,9 @@
 // Everything above the tunnel speaks the same shape: a buffered reader over a
 // request/response pipe, and the "u32 big-endian length then an XML plist" protocol that the
 // `.shim.remote` services use for their check-in and their commands.
-import type { Bytes } from "../util/bytes"
-import { concat, fromUtf8, readU32be, u32be, utf8 } from "../util/bytes"
-import { parsePlist, writeXml, type PlistDict, type PlistValue } from "../util/plist"
+import type { Bytes } from "../util"
+import { concat, fromUtf8, readU32be, u32be, utf8 } from "../util"
+import { parsePlist, writeXml, type PlistDict, type PlistValue } from "../util"
 
 /**
  * The shape `VPN.localDevVPN.openRSDTunnel(...).connect({port})` hands back, and the shape a

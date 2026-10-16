@@ -1,6 +1,6 @@
 // Apple's binary XPC body format, the 24-byte XPC wrapper, and the RSD HTTP/2 handshake.
 
-import { Bytes, concat, utf8 } from "../util/bytes"
+import { Bytes, concat, utf8 } from "../util"
 
 export const XPC_BODY_MAGIC = 0x42133742
 export const XPC_BODY_VERSION = 5

@@ -9,9 +9,9 @@
 //     body is off by eight bytes and fails silently.
 //  3. Special slots are addressed as hash[-number], where number 1 is Info.plist, 2 Requirements,
 //     5 Entitlements, 7 DER-entitlements. Index number runs against the hash array.
-import type { Bytes } from "../util/bytes"
-import { concat, readU32be } from "../util/bytes"
-import { algorithmForHashType, hashOf, hashLength, sha256, sha1, type HashAlgorithm } from "../util/hash"
+import type { Bytes } from "../util"
+import { concat, readU32be } from "../util"
+import { algorithmForHashType, hashOf, hashLength, sha256, sha1, type HashAlgorithm } from "../util"
 import { MachO } from "./macho"
 
 export const CS_MAGIC = {

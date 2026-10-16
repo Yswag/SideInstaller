@@ -9,8 +9,8 @@
 // the very same raw X25519 secret that becomes the TLS-PSK: the device uses it to authenticate
 // the tunnel it is about to open, and sending anything else would produce a listener nothing
 // can connect to.
-import type { Bytes } from "../util/bytes"
-import { fromUtf8, toBase64, utf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { fromUtf8, toBase64, utf8 } from "../util"
 import { decodeTLV } from "./tlv"
 import { RPChannel, encryptedPayload } from "./framing"
 import { chacha20Poly1305Decrypt, chacha20Poly1305Encrypt, streamNonce } from "./aead"

@@ -4,7 +4,7 @@
 //   - `PackageType: "Developer"`, without which installd never reads the embedded profile and
 //     rejects the upload at VerifyingApplication;
 //   - `PackagePath` is the path *AFC* sees, i.e. `/PublicStaging/<name>.app`, not a local path.
-import { plistNumber, type PlistDict, type PlistValue } from "../util/plist"
+import { plistNumber, type PlistDict, type PlistValue } from "../util"
 import { PlistStream, rsdCheckin, type ByteStream } from "./stream"
 
 export interface InstallProgress {

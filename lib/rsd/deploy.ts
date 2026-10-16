@@ -4,7 +4,7 @@
 // The upload is deliberately file-at-a-time rather than "read the whole tree into memory and send
 // it": a signed app is tens of megabytes, and the runtime's own byte reader returns an ArrayBuffer
 // per call, so holding them all would be the one place this project could exhaust memory.
-import type { Bytes } from "../util/bytes"
+import type { Bytes } from "../util"
 import type { AfcClient, UploadOptions } from "./afc"
 import { uploadTree } from "./afc"
 import type { InstallationProxy } from "./installation"

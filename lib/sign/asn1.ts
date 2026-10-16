@@ -4,8 +4,8 @@
 // Deliberately low level: it gives back element boundaries and leaves semantics to the caller,
 // because the only two things this project needs are "the issuer Name's exact bytes" and "the
 // serial number", and a general X.509 object model would be a lot of untested surface.
-import type { Bytes } from "../util/bytes"
-import { bytesToBigInt } from "../util/bytes"
+import type { Bytes } from "../util"
+import { bytesToBigInt } from "../util"
 import { OID_RSA_ENCRYPTION } from "./rsa"
 
 export interface DerElement {

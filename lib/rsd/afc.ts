@@ -3,8 +3,8 @@
 // Every request and reply is a 40-byte little-endian header followed by a header payload and
 // then a body. The two length fields are easy to get wrong and the mistake is silent: get
 // `header_payload_len` wrong and the streams desynchronise a packet later, not here.
-import type { Bytes } from "../util/bytes"
-import { concat, fromUtf8, readU32le, readU64le, toHex, u32le, u64le, utf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat, fromUtf8, readU32le, readU64le, toHex, u32le, u64le, utf8 } from "../util"
 import { StreamReader, rsdCheckin, type ByteStream } from "./stream"
 
 /** "CFA6LPAA" read as a little-endian u64. */

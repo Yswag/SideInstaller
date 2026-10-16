@@ -14,8 +14,8 @@
 //
 // Only thin Mach-Os are handled. A universal binary would need every later slice's offsets moved,
 // which nothing here does.
-import type { Bytes } from "../util/bytes"
-import { concat } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat } from "../util"
 import { LC_CODE_SIGNATURE, MachO, MachOError } from "./macho"
 import { CS_MAGIC, embeddedSignatureLength } from "./signature"
 

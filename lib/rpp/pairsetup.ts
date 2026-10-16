@@ -6,13 +6,13 @@
 //
 // The transport is abstracted behind `RPPeer`, so the whole exchange can be driven in-process
 // for tests — the synthetic device in dev/test-pair.ts implements the same interface.
-import type { Bytes } from "../util/bytes"
-import { concat, fromBase64, fromUtf8, randomBytes, toBase64, utf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat, fromBase64, fromUtf8, randomBytes, toBase64, utf8 } from "../util"
 import { decodeOPack, encodeOPack, type OPackDictionary } from "./opack"
 import { decodeTLV, encodeTLV, TLV, tlvU8, tlvU8Value, tlvValue, type TLVEntry } from "./tlv"
 import { PS_MSG05, PS_MSG06, chacha20Poly1305Decrypt, chacha20Poly1305Encrypt, messageNonce } from "./aead"
 import { pairSetupEncryptKey, pairSetupSignSecret } from "./hkdf"
-import { SRP_GROUP_3072, SRPServer, hashWith, type HashFn } from "../util/srp"
+import { SRP_GROUP_3072, SRPServer, hashWith, type HashFn } from "../util"
 import { RPChannel, RPFrameReader } from "./framing"
 import type { HostIdentity, PairingFile } from "./pairstore"
 import { WIRE_PROTOCOL_VERSION } from "./bonjour"

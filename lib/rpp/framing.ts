@@ -1,6 +1,6 @@
 // RPPairing transport framing: magic("RPPairing") + u16 BE length + JSON, one envelope per frame.
 
-import { Bytes, concat, fromBase64, fromUtf8, readU16be, toBase64, u16be, utf8 } from "../util/bytes"
+import { Bytes, concat, fromBase64, fromUtf8, readU16be, toBase64, u16be, utf8 } from "../util"
 
 export const RPPAIRING_MAGIC: Bytes = utf8("RPPairing")
 export const RPPAIRING_MAGIC_TEXT = "RPPairing"

@@ -115,6 +115,15 @@ export const en = {
     "1. Tap Continue — a six-digit code appears here and stays on screen.\n" +
     "2. Open Settings › Privacy & Security › Developer Mode.\n" +
     "3. Find the pairable host below and enter the code.",
+  "step.pair.loading_identity": "Loading pairing identity…",
+  "step.pair.already_paired": "Found an old pairing file, removed it.",
+  "step.pair.publishing": "Publishing pairing host…",
+  "step.pair.published": "Pairing host published on port {port}.",
+  "step.pair.waiting_device": "Waiting for device (ID: {identifier}, PIN: {pin})",
+  "step.pair.device_connected": "Device connected.",
+  "step.pair.running_setup": "Running pair-setup…",
+  "step.pair.pin_displayed": "PIN displayed: {pin}",
+  "step.pair.paired": "Paired: {deviceName} ({udid})",
   "step.pair.blocked": "Waiting on the pairing module.",
 
   "step.install.title": "Install SideStore",

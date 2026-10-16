@@ -1,8 +1,8 @@
 // Apple-facing HTTP: exact header casing, plist/JSON bodies, and Apple's two structured
 // error shapes (GrandSlam's Status.ec, the portal's top-level resultCode).
 import { fetch } from "scripting"
-import { Bytes, fromUtf8, utf8 } from "../util/bytes"
-import { PlistDict, PlistReal, PlistUid, PlistValue, asDict, parsePlist, plistNumber, str, writeXml } from "../util/plist"
+import { Bytes, fromUtf8, utf8 } from "../util"
+import { PlistDict, PlistReal, PlistUid, PlistValue, asDict, parsePlist, plistNumber, str, writeXml } from "../util"
 
 export type HeaderMap = Record<string, string>
 

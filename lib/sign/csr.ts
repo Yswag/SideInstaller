@@ -9,8 +9,8 @@
 // subject. Byte equality is possible because RSA PKCS#1 v1.5 is deterministic, and it is worth
 // having: it pins down every free choice in here, including the subject's string types, which are
 // not free at all — see `defaultCsrSubject`.
-import type { Bytes } from "../util/bytes"
-import { pemEncode } from "../util/bytes"
+import type { Bytes } from "../util"
+import { pemEncode } from "../util"
 import {
   derBigInteger, derBitString, derContext, derInteger, derNull, derOid, derPrintableString,
   derSequence, derSet, derUtf8String,

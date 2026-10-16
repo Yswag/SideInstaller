@@ -4,8 +4,8 @@
 // be sorted by their own encodings. Apple's DER entitlements are a SET, and getting the order
 // wrong produces a blob that hashes differently and is rejected. The ordering was confirmed
 // against a real signed bundle rather than assumed.
-import type { Bytes } from "../util/bytes"
-import { bigIntToBytes, concat, utf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { bigIntToBytes, concat, utf8 } from "../util"
 
 export const DER_TAG = {
   boolean: 0x01,

@@ -1,6 +1,6 @@
 // The developer portal: developerservices2 — the legacy Xcode "REST" API, plist in and out.
-import { Bytes, randomBytes, toHex } from "../util/bytes"
-import { PlistDict, str } from "../util/plist"
+import { Bytes, randomBytes, toHex } from "../util"
+import { PlistDict, str } from "../util"
 import { AnisetteServer } from "./anisette"
 import {
   AppleHttpError, AppleRequest, AppleResponse, HeaderMap, HeaderSource, PortalError, bytesField,

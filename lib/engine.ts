@@ -13,6 +13,12 @@ import {
   selectIdentity, signInForDeveloperToken, verdictFor,
   type DeveloperCertificate, type ProvisioningUrls, type Team,
 } from "./apple"
+import { signBundle } from "./sign"
+import { unpackIpa } from "./util"
+import {
+  PairSetupHost, PairStore, SocketPeer, PAIRABLE_HOST_TYPE,
+  pairableHostTxt, publishPairableHost,
+} from "./rpp"
 
 export type StepId = string
 
@@ -611,7 +617,124 @@ export const pairStep: StepDefinition = {
   titleKey: "step.pair.title",
   summaryKey: "step.pair.summary",
   guideKey: "step.pair.guide",
-  blockedKey: "step.pair.blocked",
+  async run(ctx) {
+    const createServer = require("node:net").createServer
+
+    // 1. Get or create host identity
+    ctx.say("step.pair.loading_identity")
+    const store = new PairStore()
+    const identity = await store.identity()
+    const signingKey = await store.signingKey(identity)
+
+    const existing = store.load()
+    if (existing?.deviceAltIrk) {
+      ctx.say("step.pair.already_paired")
+      // Clear the old pairing so we can pair again
+      store.clear()
+    }
+
+    // 2. Create TCP listener
+    const server = createServer()
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen({ port: 0, host: "0.0.0.0" }, () => resolve())
+    })
+    const port: number = (server as any).address().port
+
+    // 3. Generate random PIN
+    const pin = Math.floor(100000 + Math.random() * 900000).toString()
+
+    // 4. Publish pairable host
+    ctx.say("step.pair.publishing")
+    const txt = pairableHostTxt({
+      name: "SideInstaller",
+      identifier: identity.identifier,
+      model: "Mac17,7",
+      altIrk: identity.altIrk,
+    })
+
+    let published: any = null
+    try {
+      published = await publishPairableHost({
+        info: { name: "SideInstaller", identifier: identity.identifier, model: "Mac17,7", altIrk: identity.altIrk },
+        port,
+        includePeerToPeer: true,
+      })
+      ctx.say("step.pair.published", { port: published.port })
+    } catch (e) {
+      try { server.close() } catch {}
+      throw new Error(`Failed to publish pairable host: ${e}`)
+    }
+
+    // 5. Wait for device connection (90s timeout)
+    ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
+
+    const connected = new Promise<any>((resolve, reject) => {
+      server.once("connection", (socket: any) => resolve(socket))
+      server.once("error", reject)
+    })
+
+    let timeoutHandle: number | null = null
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(new Error("Device connection timed out after 90s"))
+      }, 90000)
+    })
+
+    let socket: any
+    try {
+      socket = await Promise.race([connected, timeoutPromise])
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle)
+      ctx.say("step.pair.device_connected")
+    } catch (e) {
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle)
+      try { published.stop() } catch {}
+      try { server.close() } catch {}
+      throw e
+    }
+
+    // 6. Run pair-setup
+    ctx.say("step.pair.running_setup")
+    const peer = new SocketPeer(socket)
+    const host = new PairSetupHost({
+      identity,
+      signingKey,
+      pin,
+      onPin: displayedPin => {
+        ctx.say("step.pair.pin_displayed", { pin: displayedPin })
+      },
+      verifyDeviceSignature: true,
+    })
+
+    let setupTimeoutHandle: number | null = null
+    const setupTimeoutPromise = new Promise<never>((_, reject) => {
+      setupTimeoutHandle = setTimeout(() => {
+        reject(new Error("pair-setup timed out after 90s"))
+      }, 90000)
+    })
+
+    let paired: Awaited<ReturnType<PairSetupHost["run"]>>
+    try {
+      paired = await Promise.race([host.run(peer), setupTimeoutPromise])
+      if (setupTimeoutHandle !== null) clearTimeout(setupTimeoutHandle)
+    } catch (e) {
+      if (setupTimeoutHandle !== null) clearTimeout(setupTimeoutHandle)
+      try { socket.destroy() } catch {}
+      try { published.stop() } catch {}
+      try { server.close() } catch {}
+      throw e
+    }
+
+    // 7. Save pairing file
+    store.save(paired.file)
+    ctx.say("step.pair.paired", { deviceName: paired.device.name, udid: paired.device.udid })
+
+    // Cleanup
+    try { socket.destroy() } catch {}
+    try { published.stop() } catch {}
+    try { server.close() } catch {}
+  },
 }
 
 export const installStep: StepDefinition = {
@@ -620,6 +743,11 @@ export const installStep: StepDefinition = {
   summaryKey: "step.install.summary",
   guideKey: "step.install.guide",
   blockedKey: "step.install.blocked",
+  async run(ctx) {
+    // TODO: This needs reflectionStep to store the reflected IP
+    // TODO: Need to understand the openRSDTunnel API
+    throw new Error("installStep: architecture refactor in progress — check back after boundaries are settled")
+  },
 }
 
 export const defaultSteps: StepDefinition[] = [

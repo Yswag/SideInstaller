@@ -4,8 +4,8 @@
 // Kept in the global `Storage` API rather than a file: it is a few short strings, it needs no
 // file-system grant, and the domain is already per-script. The Apple ID password is never
 // part of this — only a hash of the address, which is what Apple itself keys a session on.
-import { toHex } from "../util/bytes"
-import { hashWith } from "../util/srp"
+import { toHex } from "../util"
+import { hashWith } from "../util"
 import { AnisetteIdentityRef } from "./anisette"
 import { AppToken } from "./grandslam"
 import { PortalError } from "./http"

@@ -4,11 +4,11 @@
 // private key, and this runtime cannot import an RSA private key at all — `node:crypto`'s
 // asymmetric support is absent. A raw modexp over the key's own numbers is the way through, and it
 // was measured byte-identical to WebCrypto's output before this project relied on it.
-import type { Bytes } from "../util/bytes"
-import { bigIntToBytes, bytesToBigInt, fromBase64Url, fromHex } from "../util/bytes"
-import { sha256 } from "../util/hash"
+import type { Bytes } from "../util"
+import { bigIntToBytes, bytesToBigInt, fromBase64Url, fromHex } from "../util"
+import { sha256 } from "../util"
 import { derNull, derOctetString, derOid, derSequence } from "./der"
-import { modPow } from "../util/srp"
+import { modPow } from "../util"
 
 /**
  * The OID of the SHA-256 *digest* algorithm, 2.16.840.1.101.3.4.2.1.

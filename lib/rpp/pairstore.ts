@@ -4,10 +4,10 @@
 //   - the HOST's altIRK, which the Bonjour authTag is derived from and which lives here, and
 //   - the DEVICE's altIRK, which arrives in the M5 Info blob and goes into the pairing file.
 // Re-pairing reuses the host key pair and host altIRK, and clears the device's.
-import type { Bytes } from "../util/bytes"
-import { concat, fromBase64, fromBase64Url, randomBytes, toBase64, toBase64Url, utf8 } from "../util/bytes"
-import { globalStore, type KeyValueStore } from "../util/kv"
-import { asDict, parsePlist, str, writeXml, type PlistDict, type PlistValue } from "../util/plist"
+import type { Bytes } from "../util"
+import { concat, fromBase64, fromBase64Url, randomBytes, toBase64, toBase64Url, utf8 } from "../util"
+import { globalStore, type KeyValueStore } from "../util"
+import { asDict, parsePlist, str, writeXml, type PlistDict, type PlistValue } from "../util"
 
 // MARK: - identity
 

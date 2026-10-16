@@ -8,9 +8,9 @@
 //     envelope lists `Info.plist` in `files` but not in `files2`;
 //   - the envelope is sealed into CodeDirectory slot 3, and `Info.plist` into slot 1. The
 //     Apple-signed framework does both; the zsign-signed app in the same IPA does neither.
-import type { Bytes } from "../util/bytes"
-import { sha1, sha256 } from "../util/hash"
-import { PlistReal, plistNumber, type PlistDict, type PlistValue } from "../util/plist"
+import type { Bytes } from "../util"
+import { sha1, sha256 } from "../util"
+import { PlistReal, plistNumber, type PlistDict, type PlistValue } from "../util"
 
 /**
  * The classic rule table, reproduced field for field from a real envelope.

@@ -116,7 +116,15 @@ export const zhHant: Catalog = {
     "1. 點「繼續」——畫面會顯示六位數驗證碼並保持在畫面上。\n" +
     "2. 打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
     "3. 找到下方的可配對主機並輸入驗證碼。",
-  "step.pair.blocked": "正在等待配對模組。",
+  "step.pair.loading_identity": "正在載入配對身分…",
+  "step.pair.already_paired": "發現舊的配對檔案，已清除。",
+  "step.pair.publishing": "正在發布配對主機…",
+  "step.pair.published": "配對主機已在 port {port} 上發布。",
+  "step.pair.waiting_device": "等待裝置連線（識別碼：{identifier}，驗證碼：{pin}）",
+  "step.pair.device_connected": "裝置已連線。",
+  "step.pair.running_setup": "正在執行配對…",
+  "step.pair.pin_displayed": "顯示驗證碼：{pin}",
+  "step.pair.paired": "已配對：{deviceName}（{udid}）",
 
   "step.install.title": "安裝 SideStore",
   "step.install.summary": "下載、簽署，然後安裝",

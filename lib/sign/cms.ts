@@ -16,9 +16,9 @@
 // Apple's own codesign adds proprietary attributes (1.2.840.113635.100.9.x). They are not written
 // here, and nothing in this project has shown whether a device requires them — that is on the
 // list of things only hardware can settle.
-import type { Bytes } from "../util/bytes"
-import { concat, fromHex } from "../util/bytes"
-import { sha256 } from "../util/hash"
+import type { Bytes } from "../util"
+import { concat, fromHex } from "../util"
+import { sha256 } from "../util"
 import {
   derContext, derEncode, derInteger, derOctetString, derOid, derSequence, derSet, derUtcTime,
 } from "./der"

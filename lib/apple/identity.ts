@@ -9,8 +9,8 @@
 // ours, and the one irreversible action available here (revoking) never happens unless someone was
 // asked. Everything else is a portal call whose worst case is a wasted request.
 import { buildCsrPem, certificatePublicKey, generateRsaKeyJwk, keyFromJwk, type RsaJwk, type RsaKey } from "../sign"
-import type { Bytes } from "../util/bytes"
-import { globalStore, type KeyValueStore } from "../util/kv"
+import type { Bytes } from "../util"
+import { globalStore, type KeyValueStore } from "../util"
 import { PortalError } from "./http"
 import type { DeveloperCertificate, PortalClient } from "./portal"
 import { accountHash } from "./session"

@@ -1,6 +1,6 @@
 // TLV8 as RPPairing speaks it: (type u8, len u8, value), values >255 split into chunks.
 
-import { Bytes, concat } from "../util/bytes"
+import { Bytes, concat } from "../util"
 
 /** The components pair-setup / pair-verify use. Other types pass through untouched. */
 export const TLV = {

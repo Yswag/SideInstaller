@@ -1,6 +1,6 @@
 // ChaCha20-Poly1305 as this runtime exposes it: crypto.chacha20Poly1305, output ct‖tag.
 
-import { Bytes, utf8 } from "../util/bytes"
+import { Bytes, utf8 } from "../util"
 
 /** Nonces RPPairing spells out in its source. */
 export const PS_MSG05 = "PS-Msg05"

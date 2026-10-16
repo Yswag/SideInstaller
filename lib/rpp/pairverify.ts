@@ -6,8 +6,8 @@
 // The deliverable is the raw 32-byte ECDH secret. It is fed verbatim into the TLS-PSK tunnel
 // (`VPN.localDevVPN.openRSDTunnel({preSharedKey})`), so it must NOT be run through HKDF — the
 // two HKDFs nearby are a different key for the M3 blob and the stream ciphers.
-import type { Bytes } from "../util/bytes"
-import { concat, fromBase64, toBase64, utf8 } from "../util/bytes"
+import type { Bytes } from "../util"
+import { concat, fromBase64, toBase64, utf8 } from "../util"
 import { decodeTLV, encodeTLV, TLV, tlvU8, tlvU8Value, tlvValue } from "./tlv"
 import { PV_MSG03, chacha20Poly1305Encrypt, messageNonce } from "./aead"
 import { pairVerifyEncryptKey } from "./hkdf"

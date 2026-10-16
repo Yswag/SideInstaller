@@ -1,6 +1,6 @@
 // OPACK: Apple's little-endian binary encoding, used for the pair-record `Info` blob.
 
-import { Bytes, concat, fromUtf8, utf8 } from "../util/bytes"
+import { Bytes, concat, fromUtf8, utf8 } from "../util"
 
 /**
  * What a decoded OPACK value can be. Data is a `Uint8Array`; integers that do not fit a
