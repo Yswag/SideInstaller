@@ -8,9 +8,10 @@ import { Script } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
   AnisetteServer, AppleHttpError, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
-  PortalClient, anisetteCandidates, clearSession, fetchUrlBag, isCredentialRejection, isSessionUsable,
-  loadSession, saveSession, selectIdentity, signInForDeveloperToken, verdictFor,
-  type ProvisioningUrls,
+  PortalClient, anisetteCandidates, clearSession, ensureSigningIdentity, fetchUrlBag,
+  isCredentialRejection, isSessionUsable, loadOrCreateSigningKey, loadSession, saveSession,
+  selectIdentity, signInForDeveloperToken, verdictFor,
+  type DeveloperCertificate, type ProvisioningUrls, type Team,
 } from "./apple"
 
 export type StepId = string
@@ -266,6 +267,24 @@ async function ask(
   return result === undefined ? null : result
 }
 
+/**
+ * A choice between named options. Index, or `null` when the sheet was dismissed.
+ *
+ * Reached through `globalThis` for the same reason `ask` is: at runtime `Dialog` is a global, and
+ * a test can put a person in its place to see what the sheet was asked to offer.
+ */
+async function choose(
+  title: string, message: string, actions: { label: string, destructive?: boolean }[],
+): Promise<number | null> {
+  const result = await (globalThis as any).Dialog.actionSheet({ title, message, actions })
+  return typeof result === "number" ? result : null
+}
+
+/** Yes or no for something that cannot be undone. */
+async function confirm(title: string, message: string, confirmLabel: string): Promise<boolean> {
+  return (await (globalThis as any).Dialog.confirm({ title, message, confirmLabel })) === true
+}
+
 // MARK: - anisette
 
 /**
@@ -335,6 +354,62 @@ export async function openSavedSession(
   if (saved === null || !isSessionUsable(saved)) return null
   const anisette = await bringUpAnisette({ say }, bag, provisioning, saved.anisette.server)
   return new PortalClient(anisette, saved.token, saved.adsid)
+}
+
+// MARK: - the identity's two questions
+
+/**
+ * Which team signs the app.
+ *
+ * A free Apple ID is on one team, so the question is usually not worth asking; an account that
+ * belongs to a real team has several, and which of them signs is the account holder's to say.
+ */
+export async function chooseTeam(t: Translate, teams: Team[]): Promise<Team> {
+  if (teams.length === 0) throw new StepError("identity.noTeams")
+  if (teams.length === 1) return teams[0]
+
+  const index = await choose(
+    t("identity.team.title"), t("identity.team.message"),
+    teams.map(team => ({ label: `${team.name} — ${team.teamId}` })),
+  )
+  const team = index === null ? undefined : teams[index]
+  if (team === undefined) throw new StepError("identity.teamCancelled")
+  return team
+}
+
+/** How a certificate reads in a list: what it is called, and the serial that identifies it. */
+function certificateLabel(certificate: DeveloperCertificate): string {
+  const name = certificate.name.length > 0 ? certificate.name : certificate.machineName ?? "unnamed"
+  return certificate.serialNumber === null ? name : `${name} — ${certificate.serialNumber}`
+}
+
+/**
+ * Which certificate to give up when Apple says the account is full (7460).
+ *
+ * Revoking one stops every app already signed with it from launching — including apps this project
+ * never signed — so it is chosen from a list, then confirmed, and anything short of a clear yes
+ * leaves the certificates alone. `null` means "revoke nothing", which ends the step instead of
+ * spending another attempt.
+ */
+export async function askWhichCertificateToRevoke(
+  t: Translate, certificates: DeveloperCertificate[],
+): Promise<string | null> {
+  const revocable = certificates.filter(certificate => certificate.serialNumber !== null)
+  if (revocable.length === 0) return null
+
+  const index = await choose(
+    t("identity.revoke.title"), t("identity.revoke.message"),
+    revocable.map(certificate => ({ label: certificateLabel(certificate), destructive: true })),
+  )
+  const chosen = index === null ? undefined : revocable[index]
+  if (chosen === undefined || chosen.serialNumber === null) return null
+
+  const sure = await confirm(
+    t("identity.revoke.title"),
+    t("identity.revoke.confirm", { name: certificateLabel(chosen) }),
+    t("identity.revoke.button"),
+  )
+  return sure ? chosen.serialNumber : null
 }
 
 // MARK: - the gates
@@ -492,6 +567,45 @@ export const signinStep: StepDefinition = {
   },
 }
 
+export const identityStep: StepDefinition = {
+  id: "identity",
+  titleKey: "step.identity.title",
+  summaryKey: "step.identity.summary",
+  guideKey: "step.identity.guide",
+  run: async ctx => {
+    // The account, not the password: this gate rides the session sign-in left behind, and it runs
+    // before pairing because nothing here touches the device.
+    const email = (Storage.get<string>("signin.email") ?? "").trim()
+    if (email === "") throw new StepError("identity.noAccount")
+
+    const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+    const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
+    if (client === null) throw new StepError("identity.noSession", { email })
+
+    const team = await chooseTeam(ctx.t, await client.listTeams())
+    ctx.say("identity.team", { name: team.name, teamId: team.teamId })
+
+    // One key per Apple ID, made once. A key generated where one already existed orphans every
+    // certificate the account holds, so which of the two happened is said out loud.
+    const { key, created } = await loadOrCreateSigningKey(email)
+    ctx.say(created ? "identity.keyCreated" : "identity.keyReused", { email })
+
+    const identity = await ensureSigningIdentity(client, team.teamId, key, {
+      onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
+    })
+    ctx.say(
+      identity.reused ? "identity.certificateReused" : "identity.certificateIssued",
+      { name: certificateLabel(identity.certificate) },
+      "ok",
+    )
+
+    // What the gates after this one need to know: the team every later call is filed under. The key
+    // is already in `Storage` — and the certificate is deliberately not cached here, because it is
+    // read back from the portal at the point of use rather than trusted from an earlier run.
+    Storage.set("developer.teamId", team.teamId)
+  },
+}
+
 export const pairStep: StepDefinition = {
   id: "pair",
   titleKey: "step.pair.title",
@@ -508,7 +622,9 @@ export const installStep: StepDefinition = {
   blockedKey: "step.install.blocked",
 }
 
-export const defaultSteps: StepDefinition[] = [reflectionStep, signinStep, pairStep, installStep]
+export const defaultSteps: StepDefinition[] = [
+  reflectionStep, signinStep, identityStep, pairStep, installStep,
+]
 
 export function createEngine(options: EngineOptions = {}): Engine {
   const engine = new Engine(defaultSteps, options)

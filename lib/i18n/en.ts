@@ -84,6 +84,30 @@ export const en = {
   "signin.noTeams": "The token works, but this account has no teams — open Xcode once, or accept the free developer agreement.",
   "signin.saved": "Session saved. The next run will reuse it.",
 
+  "step.identity.title": "Signing certificate",
+  "step.identity.summary": "Issue or reuse the certificate that signs the app",
+  "step.identity.guide":
+    "Apple signs an app with a development certificate, and that certificate belongs to a private\n" +
+    "key only this device holds.\n\n" +
+    "The key is made once for this Apple ID and then kept — losing it would waste one of a free\n" +
+    "account's two certificate slots. So a certificate Apple already issued for this key is reused,\n" +
+    "and a new one is asked for only when there is none.",
+  "identity.noAccount": "Sign in first — this step reuses the session Apple gave you.",
+  "identity.noSession": "There is no usable session for {email}. Run the Apple ID step again.",
+  "identity.noTeams": "This account is on no team. Open Xcode once, or accept the free developer agreement, then run this again.",
+  "identity.team": "Team: {name} ({teamId})",
+  "identity.team.title": "Which team should sign the app?",
+  "identity.team.message": "This Apple ID belongs to more than one team.",
+  "identity.teamCancelled": "No team was chosen, so no certificate was asked for.",
+  "identity.keyCreated": "No signing key was stored for {email}, so one was generated. Apple issues certificates for this key from now on, and it is never replaced.",
+  "identity.keyReused": "Using the signing key already stored for {email}.",
+  "identity.certificateReused": "Apple already holds a certificate for this key — reusing {name}. No slot was spent.",
+  "identity.certificateIssued": "Apple issued a new certificate: {name}.",
+  "identity.revoke.title": "Revoke a certificate?",
+  "identity.revoke.message": "This account is at its certificate limit, so Apple will not issue another one until an old certificate is revoked. Revoking stops every app already signed with it from launching — including apps this project never signed.",
+  "identity.revoke.confirm": "Revoke {name}? Every app signed with this certificate stops launching.",
+  "identity.revoke.button": "Revoke",
+
   "step.pair.title": "Pair with this iPhone",
   "step.pair.summary": "Show a code, then confirm it in Settings",
   "step.pair.guide":

@@ -87,6 +87,28 @@ export const zhHant: Catalog = {
   "signin.noTeams": "token 可用，但這個帳號沒有團隊——請開一次 Xcode，或先同意免費開發者協議。",
   "signin.saved": "工作階段已儲存，下次執行會重複使用。",
 
+  "step.identity.title": "簽署憑證",
+  "step.identity.summary": "取得（或重用）簽署 App 用的憑證",
+  "step.identity.guide":
+    "Apple 用開發憑證簽署 App，而這張憑證屬於一把只有這台裝置持有的私鑰。\n\n" +
+    "這把金鑰每個 Apple ID 只產一次並一直沿用——弄丟它等於浪費免費帳號兩張憑證名額中的一張。\n" +
+    "所以只要 Apple 已經發過這把金鑰的憑證就直接重用，真的沒有時才會要求新的一張。",
+  "identity.noAccount": "請先登入——這一步會沿用 Apple 給你的工作階段。",
+  "identity.noSession": "{email} 沒有可用的工作階段。請重新執行 Apple ID 那一步。",
+  "identity.noTeams": "這個帳號沒有團隊。請先開一次 Xcode 或同意免費開發者協議，再執行一次。",
+  "identity.team": "團隊：{name}（{teamId}）",
+  "identity.team.title": "要用哪個團隊來簽署？",
+  "identity.team.message": "這個 Apple ID 屬於多個團隊。",
+  "identity.teamCancelled": "沒有選擇團隊，因此也沒有要求憑證。",
+  "identity.keyCreated": "{email} 沒有存過簽署金鑰，已產生一把。從現在起 Apple 的憑證都是發給這把金鑰，它不會再被換掉。",
+  "identity.keyReused": "使用 {email} 已經存下來的簽署金鑰。",
+  "identity.certificateReused": "Apple 已經有這把金鑰的憑證——重用 {name}。沒有耗掉任何名額。",
+  "identity.certificateIssued": "Apple 發了一張新憑證：{name}。",
+  "identity.revoke.title": "要撤銷一張憑證嗎？",
+  "identity.revoke.message": "這個帳號已經達到憑證上限，Apple 在撤銷一張舊憑證之前不會再發。撤銷會讓所有用它簽過的 App 無法開啟——包括這個專案從未簽過的 App。",
+  "identity.revoke.confirm": "確定要撤銷 {name}？所有用這張憑證簽過的 App 都會無法開啟。",
+  "identity.revoke.button": "撤銷",
+
   "step.pair.title": "與這台 iPhone 配對",
   "step.pair.summary": "顯示驗證碼，然後在「設定」中確認",
   "step.pair.guide":

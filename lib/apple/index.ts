@@ -9,8 +9,9 @@
 // the plist and JSON body helpers, the anisette slot table, app-token parsing, the portal's request
 // envelopes. Tests that need those reach in directly from `dev/`.
 //
-// `identity.ts` — the signing key, and the certificate Apple issues for it — is not part of this
-// surface yet: nothing outside `dev/` calls it. It joins when the install pipeline needs it.
+// A second seam hangs off the first: signing in produces a session, but signing an app needs an
+// identity. `identity.ts` — the key that is never regenerated, and the certificate Apple issues for
+// it — is what the gate between "signed in" and "paired" runs.
 
 // --- why the calls can fail --------------------------------------------------------------------
 
@@ -28,6 +29,11 @@ export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken 
 // --- the developer portal, opened with a token --------------------------------------------------
 
 export { PortalClient } from "./portal"
+export type { DeveloperCertificate, Team } from "./portal"
+
+// --- the signing identity: the key we keep, and the certificate Apple issues for it -------------
+
+export { ensureSigningIdentity, loadOrCreateSigningKey } from "./identity"
 
 // --- the session between runs ------------------------------------------------------------------
 
