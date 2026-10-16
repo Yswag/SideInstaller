@@ -96,8 +96,15 @@ export async function deployBundle(
   const contents = describeBundle(appPath)
   const remote = stagingPath(options.bundleName)
 
-  // A previous run's staging directory would shadow this one.
+  // The staging directory itself, before anything goes into it. `describeBundle` lists only what is
+  // *inside* the bundle, and a nested `mkdir` does not create its parents, so without this line every
+  // file is opened in a directory that does not exist. Upstream creates exactly this one, and nothing
+  // else (isideload's `install.rs`, `ensure_public_staging` in idevice).
+  //
+  // An earlier run's tree is removed first rather than overwritten file by file: a half-uploaded
+  // bundle left behind would be installed as a truncated app.
   if (await client.exists(remote)) await client.removePathAndContents(remote)
+  await client.makeDir(remote)
 
   const uploadOptions: UploadOptions = {}
   if (options.onProgress !== undefined) {

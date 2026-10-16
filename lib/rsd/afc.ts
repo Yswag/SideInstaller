@@ -12,7 +12,13 @@ export const AFC_MAGIC = 0x4141504c36414643n
 
 export const AFC_HEADER_LEN = 40
 
-/** The reference caps a single transfer at this, "what libimobiledevice uses in afcclient". */
+/**
+ * The reference caps a single transfer at this, "what libimobiledevice uses in afcclient".
+ *
+ * The transport underneath caps a single *call* much lower (`TUNNEL_MAX_TRANSFER`), and `TunnelStream`
+ * splits a packet at that — so this stays the protocol's notion of a transfer even though one of them
+ * now leaves here as several writes.
+ */
 export const AFC_MAX_TRANSFER = 1024 * 1024
 
 export const AFC_OPCODE = {
@@ -352,7 +358,14 @@ export async function uploadTree(
     const handle = await client.open(remote, AFC_MODE.WrOnly)
     try {
       const bytes = await file.read()
-      await client.write(handle, bytes)
+      try {
+        await client.write(handle, bytes)
+      } catch (error) {
+        // The size is the first thing to suspect when a write fails on a real device: the transport
+        // caps a single write, and a file under that cap did get through where the next one did not.
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(`afc: writing ${remote} (${bytes.length} bytes) failed: ${message}`)
+      }
     } finally {
       // The close is what commits, so it happens even if the write threw — a half-written file
       // that was never closed simply does not appear.

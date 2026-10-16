@@ -87,4 +87,40 @@ export async function publishPairableHost(options: PublishOptions): Promise<Publ
   }
 }
 
+/**
+ * Looks for our own advertisement, and says whether it answered.
+ *
+ * `publish` resolving only means the system took the registration — not that anything can find it.
+ * Browsing for the same instance is the cheapest way to tell "this advertisement is a no-op" from
+ * "the device ignores it", and those two need completely different fixes.
+ */
+export async function seesOwnPairableHost(identifier: string, timeoutMs = 3000): Promise<boolean> {
+  const Bonjour: any = (globalThis as any).Bonjour
+  if (Bonjour === undefined) return false
+
+  return await new Promise<boolean>(resolve => {
+    let settled = false
+    let browser: any = null
+    const settle = (found: boolean) => {
+      if (settled) return
+      settled = true
+      try { browser?.stop() } catch { /* already stopped */ }
+      resolve(found)
+    }
+    // Armed before the browser exists, and never cleared from a callback: a timer made inside one
+    // is rejected by the runtime (see `scripting-websocket-no-timers`).
+    setTimeout(() => settle(false), timeoutMs)
+    try {
+      browser = Bonjour.browse({
+        type: PAIRABLE_HOST_TYPE,
+        includePeerToPeer: true,
+        onFound: (service: any) => { if (service?.name === identifier) settle(true) },
+        onError: () => settle(false),
+      })
+    } catch {
+      settle(false)
+    }
+  })
+}
+
 /** Total encoded size of a TXT record, for the API's 1300-byte ceiling. */

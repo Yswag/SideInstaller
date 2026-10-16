@@ -109,38 +109,71 @@ export const en = {
   "identity.revoke.button": "Revoke",
 
   "step.pair.title": "Pair with this iPhone",
-  "step.pair.summary": "Show a code, then confirm it in Settings",
+  "step.pair.summary": "The code goes up in the Dynamic Island, then you confirm it in Settings",
   "step.pair.guide":
     "This iPhone has to trust this script before it will accept anything.\n\n" +
-    "1. Tap Continue — a six-digit code appears here and stays on screen.\n" +
+    "1. Tap Continue — the six-digit code goes up in the Dynamic Island and on the Lock Screen.\n" +
     "2. Open Settings › Privacy & Security › Developer Mode.\n" +
     "3. Find the pairable host below and enter the code.",
   "step.pair.loading_identity": "Loading pairing identity…",
   "step.pair.already_paired": "Found an old pairing file, removed it.",
   "step.pair.publishing": "Publishing pairing host…",
   "step.pair.published": "Pairing host published on port {port}.",
+  "step.pair.browsing": "Checking that the advertisement answers a browse…",
+  "step.pair.browseFound": "The advertisement answered a browse for it.",
+  "step.pair.browseMissing":
+    "Nothing answered our own browse, so the host cannot be found from Settings yet. Either the " +
+    "advertisement was never published, or Scripting has no local network access " +
+    "(Settings › Scripting › Local Network).",
+  "step.pair.keepAlive": "Holding the script open while you are in Settings.",
+  "step.pair.keepAliveMissing":
+    "This build has no background keep-alive, so the app can be suspended while you are in Settings.",
+  "step.pair.keepAliveFailed": "Could not hold the script open in the background ({reason}).",
   "step.pair.waiting_device": "Waiting for device (ID: {identifier}, PIN: {pin})",
   "step.pair.device_connected": "Device connected.",
   "step.pair.running_setup": "Running pair-setup…",
   "step.pair.pin_displayed": "PIN displayed: {pin}",
   "step.pair.paired": "Paired: {deviceName} ({udid})",
 
+  "activity.pair.title": "Pairing code",
+  "activity.pair.enter": "Type this code now",
+  "activity.pair.where": "Settings › Privacy & Security › Developer Mode",
+  "activity.pair.alert.title": "Pairing code",
+  "activity.pair.alert.body": "Type it into the prompt in Settings.",
+  "activity.pair.paired": "Paired",
+  "activity.pair.done": "Paired with {device}",
+  "activity.pair.failed": "Pairing did not finish",
+  "activity.pair.retry": "See the log in the app.",
+  "activity.pair.disabled":
+    "Live Activities are off for this app, so the code is only in this log. Turn them on in " +
+    "Settings › Scripting › Live Activities.",
+  "activity.pair.notForeground":
+    "A card cannot be raised once the app is in the background, so the code is only in this log. " +
+    "Run the step again and leave for Settings only after the island shows the code.",
+  "activity.pair.refused": "The system refused the card ({message}), so the code is only in this log.",
+
   "step.install.title": "Install SideStore",
   "step.install.summary": "Sign the IPA, then install it over the device link",
   "step.install.guide":
-    "The .ipa you point at is signed with your own development certificate and installed on the\n" +
-    "device this phone is paired with. Nothing is downloaded for you: bring the .ipa yourself.",
+    "For now this downloads SideStore's latest release, signs it with your own development\n" +
+    "certificate, and installs it on the device this phone is paired with. A different archive is an\n" +
+    "`install.ipaURL` away.",
 
   "install.noReflection":
-    "The reflected address is missing, so there is nothing to reach the device at. Run the first " +
-    "step again.",
+    "The reflection is not active and did not come back up, so there is nothing to reach the device " +
+    "at. Restart the VPN (or run the first step again) and try once more.",
+  "install.reflectionGone":
+    "The reflection is no longer active ({status}, last seen at {address}). Bringing it back up before " +
+    "opening the device link.",
   "install.notPaired": "This phone is not paired with the device yet. Run the pairing step first.",
   "install.noTeam": "No developer team is stored. Run the signing-identity step first.",
   "install.noFileManager": "This build has no file access, so the IPA cannot be read.",
   "install.noBundleId": "That IPA's Info.plist has no CFBundleIdentifier.",
-  "install.ipa.title": "Path of the .ipa to install",
-  "install.cancelled": "Cancelled: no IPA was given.",
   "install.ipaMissing": "There is no file at {path}.",
+  "install.downloading": "Downloading {url}…",
+  "install.downloaded": "Downloaded {megabytes} MB to {path}.",
+  "install.downloadFailed": "The download failed with HTTP {status}.",
+  "install.downloadedEmpty": "The download came back empty.",
   "install.unpacking": "Unpacking {path}…",
   "install.unpacked": "Unpacked {identifier} {version}.",
   "install.deviceAdded": "Registered this iPhone with your team ({udid}).",
@@ -148,6 +181,12 @@ export const en = {
   "install.appIdAdded": "Created the App ID {identifier}.",
   "install.appIdKnown": "The App ID {identifier} already exists.",
   "install.profile": "Took the profile “{name}” for it.",
+  "install.entitlementsAgree": "The signature claims exactly what the profile grants.",
+  "install.certificateChain":
+    "Signing with the team “{team}” and {count} extra certificate(s) from the profile's chain.",
+  "install.entitlementsDiffer":
+    "The signature claims {count} thing(s) the profile does not grant — the device refuses a signature " +
+    "for that (0xe8008016).",
   "install.profileWithoutDevice":
     "That profile does not list this iPhone ({udid}). The device will refuse the install unless " +
     "Apple has been told about it.",

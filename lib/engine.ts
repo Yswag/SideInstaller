@@ -4,7 +4,7 @@
 //
 // A step with no `run` is not a failure: it reports `blocked` with a reason, so a gate that
 // is not wired up yet never looks like it succeeded.
-import { Script } from "scripting"
+import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
   AnisetteServer, AppleHttpError, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
@@ -13,15 +13,15 @@ import {
   selectIdentity, signInForDeveloperToken, verdictFor,
   type DeveloperCertificate, type ProvisioningUrls, type Team,
 } from "./apple"
-import { signBundle, parseProvisioningProfile } from "./sign"
+import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
 import {
   AfcClient, InstallationProxy, SERVICES, deployBundle, openDeviceLink,
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
-  pairableHostTxt, publishPairableHost,
+  publishPairableHost, seesOwnPairableHost,
 } from "./rpp"
-import { asDict, parsePlist, str, unpackIpa } from "./util"
+import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
 
 export type StepId = string
 
@@ -37,6 +37,35 @@ export interface LogLine {
 
 export type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
 
+/**
+ * Where the pairing code is shown to a person who is in Settings.
+ *
+ * The engine decides *when* and says nothing about *how*: pairing this device means typing a code
+ * this app shows into a prompt in Settings, with the app behind it, so the code has to be drawn
+ * somewhere visible from there — a Live Activity, here. Injected the way `t` is, so a test can watch
+ * the sequence and a build without one still pairs (the log carries the code either way).
+ *
+ * The shape is the original app's `PairingCodeSurface`.
+ */
+export interface PairingCodeSurface {
+  /**
+   * Pairing has begun, with the app still in front — a card cannot be started later, so this is the
+   * only moment one can be raised. Returns why none was, or null when it is up.
+   */
+  start(pin: string): Promise<PairingCardProblem | null> | PairingCardProblem | null
+  /** The device dialled in, so the code is about to be asked for. */
+  prompt(pin: string): Promise<void> | void
+  /** Pairing ended, however it went. */
+  finish(paired: boolean, device: string): Promise<void> | void
+}
+
+/** Why no card could be drawn, as a key so the step can log it in the reader's language. */
+export interface PairingCardProblem {
+  key: TranslationKey
+  /** The system's own words, when there were any. */
+  message?: string
+}
+
 export interface EngineContext {
   say: (key: TranslationKey, params?: Record<string, string | number>, level?: LogLevel) => void
   /** Raw device output, which no catalogue should pretend to phrase. Redacted, like everything else. */
@@ -45,6 +74,8 @@ export interface EngineContext {
   t: Translate
   /** Absolute path of the project directory, for modules that need to write files. */
   directory: string
+  /** Null when nothing draws the code; the step then only logs it. */
+  surface: PairingCodeSurface | null
 }
 
 export interface StepDefinition {
@@ -65,6 +96,8 @@ export interface EngineOptions {
   t?: Translate
   /** Defaults to `Script.directory`. */
   directory?: string
+  /** Defaults to none: the pairing step still works, it just logs the code. */
+  surface?: PairingCodeSurface
 }
 
 // MARK: - errors
@@ -110,6 +143,7 @@ export class Engine {
   readonly steps: StepDefinition[]
   private readonly t: Translate
   readonly directory: string
+  private readonly surface: PairingCodeSurface | null
   private readonly state = new Map<StepId, StepState>()
   private readonly details = new Map<StepId, string>()
   private readonly lines: LogLine[] = []
@@ -119,6 +153,7 @@ export class Engine {
     this.steps = steps
     this.t = options.t ?? passthrough
     this.directory = options.directory ?? Script.directory
+    this.surface = options.surface ?? null
     for (const step of steps) this.state.set(step.id, "pending")
   }
 
@@ -217,6 +252,7 @@ export class Engine {
       sayRaw: (text, level) => this.sayRaw(text, level),
       t: this.t,
       directory: this.directory,
+      surface: this.surface,
     }
 
     if (step.run === undefined) {
@@ -424,6 +460,163 @@ export async function askWhichCertificateToRevoke(
   return sure ? chosen.serialNumber : null
 }
 
+// MARK: - entitlements
+
+/**
+ * The differences between what a profile grants and what a signature claims, one line each.
+ *
+ * A device refusing a signature with `0xe8008016` ("the executable was signed with invalid
+ * entitlements") is saying the claims are not authorized by the profile. Both dictionaries have to be
+ * in the log to read that, and this is the part of it worth asserting on: the comparison, not the
+ * printing.
+ */
+export function entitlementDifferences(
+  granted: Record<string, unknown>,
+  claimed: Record<string, unknown>,
+): string[] {
+  const lines: string[] = []
+  for (const key of Object.keys(claimed).sort()) {
+    if (!(key in granted)) lines.push(`${key}: claimed but not granted`)
+    else if (showEntitlement(granted[key]) !== showEntitlement(claimed[key])) {
+      lines.push(`${key}: granted ${showEntitlement(granted[key])} but claimed ${showEntitlement(claimed[key])}`)
+    }
+  }
+  for (const key of Object.keys(granted).sort()) {
+    if (!(key in claimed)) lines.push(`${key}: granted and not claimed`)
+  }
+  return lines
+}
+
+/** A value as one short line: entitlements are strings, booleans and short arrays of strings. */
+function showEntitlement(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(entry => showEntitlement(entry)).join(", ")}]`
+  return typeof value === "string" ? value : JSON.stringify(value) ?? String(value)
+}
+
+/** Whether two byte strings are the same length and contents. */
+function sameBytes(left: Bytes, right: Bytes): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+/**
+ * Prints the profile's entitlements next to the ones a bundle is signed with.
+ *
+ * Both sides go to the log because an install that fails verification reports only that it did: the
+ * dictionary is the one fact a person (or the next run) needs and cannot get afterwards.
+ */
+function reportEntitlements(
+  ctx: EngineContext,
+  profile: ProvisioningProfile,
+  identifier: string,
+): void {
+  const granted = profile.entitlements
+  const claimed = entitlementsFor(profile, identifier)
+  const show = (dict: Record<string, unknown>) =>
+    JSON.stringify(Object.keys(dict).sort().map(key => [key, showEntitlement(dict[key])]))
+
+  // The identity fields too: the device also refuses a signature whose identifier is not the one the
+  // profile names, and "which App ID did the profile come back for" is the first thing to check when
+  // the two dictionaries agree.
+  ctx.sayRaw(`profile identity: ${JSON.stringify({
+    applicationIdentifier: profile.applicationIdentifier,
+    identifierPrefix: profile.identifierPrefix,
+    teamIdentifier: profile.teamIdentifier,
+    uuid: profile.uuid,
+    expires: profile.expirationDate?.toISOString() ?? null,
+    provisionedDevices: profile.provisionedDevices === null ? null : profile.provisionedDevices.length,
+  })}`)
+  ctx.sayRaw(`signing as: ${identifier}`)
+  ctx.sayRaw(`profile grants ${Object.keys(granted).length}: ${show(granted)}`)
+  ctx.sayRaw(`signature claims ${Object.keys(claimed).length}: ${show(claimed)}`)
+
+  const differences = entitlementDifferences(granted, claimed)
+  if (differences.length === 0) {
+    ctx.say("install.entitlementsAgree", undefined, "ok")
+    return
+  }
+  ctx.say("install.entitlementsDiffer", { count: differences.length }, "warn")
+  for (const line of differences) ctx.sayRaw(`  ${line}`, "warn")
+}
+
+// MARK: - the reflection
+
+/** The reflected IPv4 alias in a `localDevVPN` state, or "" when there is not one. */
+function reflectedAddressOf(state: any): string {
+  const pool: string[] = state?.effectiveAddresses?.length
+    ? state.effectiveAddresses
+    : state?.resolvedAddresses?.length ? state.resolvedAddresses : state?.addresses ?? []
+  const v4 = pool.find(address => /^\d+\.\d+\.\d+\.\d+$/.test(address))
+  return state?.effectiveStatus === "active" && v4 !== undefined ? v4 : ""
+}
+
+/**
+ * Waits for an active reflected IPv4 alias and returns it, or null if none comes up.
+ *
+ * Shared, because the reflection is not something the first gate can settle for the whole run. An
+ * owned VPN can be gone by the time the install step dials it — the run that found this is the one
+ * where the first gate started the VPN itself: pairing in Settings then worked (it goes over the LAN)
+ * and `remoted` at the reflection refused the connection a minute later.
+ *
+ * `intervalMs` is a parameter so a test can watch the waiting without waiting for it.
+ */
+async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<string | null> {
+  const vpn: any = (globalThis as any).VPN
+  for (let i = 0; i < 20; i++) {
+    const state = await vpn.localDevVPN.getState()
+    const address = reflectedAddressOf(state)
+    if (address.length > 0) {
+      // The gates after this one need the address: the tunnel and remoted are reached at the
+      // reflection, not at the loopback alias.
+      Storage.set("reflection.address", address)
+      ctx.say("reflection.activeAt", { address }, "ok")
+      return address
+    }
+    ctx.say("reflection.waiting", { status: state?.effectiveStatus })
+    await new Promise<void>(resolve => { setTimeout(() => resolve(), intervalMs) })
+  }
+  return null
+}
+
+/**
+ * The address the device is reached at, brought back up if it has gone.
+ *
+ * Called by the install step, which is a download and a signature away from the gate that set the
+ * reflection up, with the app in the background for the pairing in between. Dialling into an address
+ * nothing answers at and reporting "Connection refused" says nothing about why, and the reflection is
+ * the cheapest thing to check first.
+ */
+export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500): Promise<string> {
+  const vpn: any = (globalThis as any).VPN
+  if (vpn === undefined) throw new StepError("reflection.noApi")
+
+  const local = await vpn.localDevVPN.getState()
+  const live = reflectedAddressOf(local)
+  if (live.length > 0) return live
+
+  const remembered = (Storage.get<string>("reflection.address") ?? "").trim()
+  ctx.say("install.reflectionGone", { status: local?.effectiveStatus ?? "unknown", address: remembered }, "warn")
+
+  const before = await vpn.getState()
+  if (!before.active) {
+    const started = await vpn.start()
+    ctx.say("reflection.vpnStarted", { status: started.status })
+  }
+  if (!local?.enabled) {
+    await vpn.localDevVPN.setEnabled(true, { expectedState: local?.expectedState })
+    ctx.say("reflection.intentOn")
+  }
+
+  const back = await awaitReflection(ctx, intervalMs)
+  if (back !== null) return back
+
+  // Still nothing: name what was tried rather than the bare address that failed.
+  throw new StepError("install.noReflection")
+}
+
 // MARK: - the gates
 
 /**
@@ -457,23 +650,8 @@ export const reflectionStep: StepDefinition = {
     }
 
     // The intent is not the same as the reflection being up; poll for the real thing.
-    for (let i = 0; i < 20; i++) {
-      const s = await VPN_ANY.localDevVPN.getState()
-      const pool: string[] = s.effectiveAddresses?.length
-        ? s.effectiveAddresses
-        : s.resolvedAddresses?.length ? s.resolvedAddresses : s.addresses ?? []
-      const v4 = pool.find(a => /^\d+\.\d+\.\d+\.\d+$/.test(a))
-      if (s.effectiveStatus === "active" && v4 !== undefined) {
-        // The gates after this one need the address: the tunnel and remoted are reached at the
-        // reflection, not at the loopback alias.
-        Storage.set("reflection.address", v4)
-        ctx.say("reflection.activeAt", { address: v4 }, "ok")
-        return
-      }
-      ctx.say("reflection.waiting", { status: s.effectiveStatus })
-      await new Promise<void>(resolve => { setTimeout(() => resolve(), 1500) })
-    }
-    throw new StepError("reflection.failed")
+    const address = await awaitReflection(ctx)
+    if (address === null) throw new StepError("reflection.failed")
   },
 }
 
@@ -621,6 +799,64 @@ export const identityStep: StepDefinition = {
   },
 }
 
+/**
+ * Holds the script open while a person is in Settings.
+ *
+ * Everything from here on lives in this script — the advertisement, the listener, the pair-setup
+ * exchange — and iOS suspends an app as soon as it goes to the background, which is exactly where
+ * this step sends the person. The original app holds a silent-audio assertion for that reason, and
+ * the Bonjour API says so as well: publication needs the app in front, which this flow cannot be.
+ *
+ * Best-effort: no API, or an audio engine that will not start, is reported rather than thrown — a
+ * pairing that could still work must not be stopped by the thing meant to protect it.
+ */
+async function holdOpenWhileInSettings(ctx: EngineContext): Promise<boolean> {
+  const keeper: any = (globalThis as any).BackgroundKeeper
+  if (keeper === undefined) {
+    ctx.say("step.pair.keepAliveMissing", undefined, "warn")
+    return false
+  }
+  try {
+    if (await keeper.keepAlive()) {
+      ctx.say("step.pair.keepAlive", undefined, "ok")
+      return true
+    }
+    const state = await keeper.getState()
+    ctx.say("step.pair.keepAliveFailed", {
+      reason: String(state?.lastFailure ?? state?.status ?? "unknown"),
+    }, "warn")
+  } catch (error) {
+    ctx.say("step.pair.keepAliveFailed", {
+      reason: error instanceof Error ? error.message : String(error),
+    }, "warn")
+  }
+  return false
+}
+
+/** Releases the request. Other scripts may hold their own, and exiting the script releases it too. */
+async function releaseHeldScript(): Promise<void> {
+  const keeper: any = (globalThis as any).BackgroundKeeper
+  if (keeper === undefined) return
+  try { await keeper.stopKeepAlive() } catch { /* nothing was held */ }
+}
+
+/**
+ * A promise with a deadline. The timer is armed here, before the race, and never inside a socket
+ * callback — one made there is rejected by the runtime.
+ */
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let handle: number | null = null
+  const guard = new Promise<never>((_, reject) => {
+    handle = setTimeout(() => reject(new Error(message)), ms)
+  })
+  try {
+    return await Promise.race([work, guard])
+  } finally {
+    // The first handle is 0, which is falsy: compare against null, never truthiness.
+    if (handle !== null) clearTimeout(handle)
+  }
+}
+
 export const pairStep: StepDefinition = {
   id: "pair",
   titleKey: "step.pair.title",
@@ -629,7 +865,6 @@ export const pairStep: StepDefinition = {
   async run(ctx) {
     const createServer = require("node:net").createServer
 
-    // 1. Get or create host identity
     ctx.say("step.pair.loading_identity")
     const store = new PairStore()
     const identity = await store.identity()
@@ -638,114 +873,92 @@ export const pairStep: StepDefinition = {
     const existing = store.load()
     if (existing?.deviceAltIrk) {
       ctx.say("step.pair.already_paired")
-      // Clear the old pairing so we can pair again
+      // Only this side is cleared: the device keeps its own record either way, and pairing again
+      // replaces it.
       store.clear()
     }
 
-    // 2. Create TCP listener
     const server = createServer()
-
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject)
       server.listen({ port: 0, host: "0.0.0.0" }, () => resolve())
     })
     const port: number = (server as any).address().port
 
-    // 3. Generate random PIN
+    // Made here rather than when the device dials in: the code has to be readable before the person
+    // leaves for Settings, and it is the same six digits the device will ask for.
     const pin = Math.floor(100000 + Math.random() * 900000).toString()
 
-    // 4. Publish pairable host
-    ctx.say("step.pair.publishing")
-    const txt = pairableHostTxt({
-      name: "SideInstaller",
-      identifier: identity.identifier,
-      model: "Mac17,7",
-      altIrk: identity.altIrk,
-    })
+    // From here on the person is in Settings, so the script has to outlive the app going away.
+    const held = await holdOpenWhileInSettings(ctx)
 
     let published: any = null
+    let socket: any = null
+    let paired = false
+    let device = ""
+
     try {
-      published = await publishPairableHost({
-        info: { name: "SideInstaller", identifier: identity.identifier, model: "Mac17,7", altIrk: identity.altIrk },
-        port,
-        includePeerToPeer: true,
+      ctx.say("step.pair.publishing")
+      try {
+        published = await publishPairableHost({
+          info: { name: "SideInstaller", identifier: identity.identifier, model: "Mac17,7", altIrk: identity.altIrk },
+          port,
+          includePeerToPeer: true,
+        })
+        ctx.say("step.pair.published", { port: published.port })
+      } catch (e) {
+        throw new Error(`Failed to publish pairable host: ${e}`)
+      }
+
+      // Before asking anyone to look for it: is the advertisement really on the network? A publish
+      // that resolves only means the system took the registration.
+      ctx.say("step.pair.browsing")
+      const visible = await seesOwnPairableHost(identity.identifier)
+      ctx.say(visible ? "step.pair.browseFound" : "step.pair.browseMissing", undefined, visible ? "ok" : "warn")
+
+      const noCard = await ctx.surface?.start(pin) ?? null
+      if (noCard !== null) ctx.say(noCard.key, { message: noCard.message ?? "" }, "warn")
+      ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
+
+      const connected = new Promise<any>((resolve, reject) => {
+        server.once("connection", (incoming: any) => resolve(incoming))
+        server.once("error", reject)
       })
-      ctx.say("step.pair.published", { port: published.port })
-    } catch (e) {
-      try { server.close() } catch {}
-      throw new Error(`Failed to publish pairable host: ${e}`)
-    }
-
-    // 5. Wait for device connection (90s timeout)
-    ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
-
-    const connected = new Promise<any>((resolve, reject) => {
-      server.once("connection", (socket: any) => resolve(socket))
-      server.once("error", reject)
-    })
-
-    let timeoutHandle: number | null = null
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => {
-        reject(new Error("Device connection timed out after 90s"))
-      }, 90000)
-    })
-
-    let socket: any
-    try {
-      socket = await Promise.race([connected, timeoutPromise])
-      if (timeoutHandle !== null) clearTimeout(timeoutHandle)
+      socket = await withDeadline(connected, 90_000, "Device connection timed out after 90s")
       ctx.say("step.pair.device_connected")
-    } catch (e) {
-      if (timeoutHandle !== null) clearTimeout(timeoutHandle)
-      try { published.stop() } catch {}
+
+      // The device is at its code prompt now, which is the moment worth drawing attention to a card
+      // the person is not looking at.
+      await ctx.surface?.prompt(pin)
+      ctx.say("step.pair.running_setup")
+      const peer = new SocketPeer(socket)
+      const host = new PairSetupHost({
+        identity,
+        signingKey,
+        pin,
+        onPin: displayedPin => {
+          ctx.say("step.pair.pin_displayed", { pin: displayedPin })
+        },
+        verifyDeviceSignature: true,
+      })
+
+      const outcome = await withDeadline(host.run(peer), 90_000, "pair-setup timed out after 90s")
+
+      store.save(outcome.file)
+      // The install step registers this device with the team, so the UDID has to outlive the step.
+      Storage.set("device.udid", outcome.device.udid)
+      device = outcome.device.name.length > 0 ? outcome.device.name : "iPhone"
+      Storage.set("device.name", device)
+      ctx.say("step.pair.paired", { deviceName: outcome.device.name, udid: outcome.device.udid })
+      paired = true
+    } finally {
+      // Whatever happened, the card goes and nothing is left listening or advertising.
+      await ctx.surface?.finish(paired, device)
+      try { socket?.destroy() } catch {}
+      try { published?.stop() } catch {}
       try { server.close() } catch {}
-      throw e
+      if (held) await releaseHeldScript()
     }
-
-    // 6. Run pair-setup
-    ctx.say("step.pair.running_setup")
-    const peer = new SocketPeer(socket)
-    const host = new PairSetupHost({
-      identity,
-      signingKey,
-      pin,
-      onPin: displayedPin => {
-        ctx.say("step.pair.pin_displayed", { pin: displayedPin })
-      },
-      verifyDeviceSignature: true,
-    })
-
-    let setupTimeoutHandle: number | null = null
-    const setupTimeoutPromise = new Promise<never>((_, reject) => {
-      setupTimeoutHandle = setTimeout(() => {
-        reject(new Error("pair-setup timed out after 90s"))
-      }, 90000)
-    })
-
-    let paired: Awaited<ReturnType<PairSetupHost["run"]>>
-    try {
-      paired = await Promise.race([host.run(peer), setupTimeoutPromise])
-      if (setupTimeoutHandle !== null) clearTimeout(setupTimeoutHandle)
-    } catch (e) {
-      if (setupTimeoutHandle !== null) clearTimeout(setupTimeoutHandle)
-      try { socket.destroy() } catch {}
-      try { published.stop() } catch {}
-      try { server.close() } catch {}
-      throw e
-    }
-
-    // 7. Save pairing file
-    store.save(paired.file)
-    // The install step registers this device with the team, so the UDID has to outlive the step.
-    Storage.set("device.udid", paired.device.udid)
-    Storage.set("device.name", paired.device.name.length > 0 ? paired.device.name : "iPhone")
-    ctx.say("step.pair.paired", { deviceName: paired.device.name, udid: paired.device.udid })
-
-    // Cleanup
-    try { socket.destroy() } catch {}
-    try { published.stop() } catch {}
-    try { server.close() } catch {}
   },
 }
 
@@ -767,6 +980,41 @@ function appInfoAt(appPath: string): { identifier: string, version: string, name
 }
 
 /**
+ * SideStore's rolling "latest" release, standing in for the question "which app to install".
+ *
+ * `unpackIpa` works on a file and this step used to ask for a path. `install.ipaURL` in `Storage`
+ * overrides it without a code change; the question goes back when the choice matters again.
+ */
+export const DEFAULT_IPA_URL = "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa"
+
+export interface DownloadedIpa {
+  path: string
+  bytes: number
+}
+
+/**
+ * Fetches an archive to the temporary directory and says where it landed.
+ *
+ * The synchronous write is deliberate: `writeAsBytes` returns a promise, and an unawaited one writes
+ * nothing at all (see `dev/test-sign.ts`), which would show up much later as an empty archive.
+ */
+export async function downloadIpa(url: string, ctx: EngineContext): Promise<DownloadedIpa> {
+  const manager: any = (globalThis as any).FileManager
+  if (manager === undefined) throw new StepError("install.noFileManager")
+
+  ctx.say("install.downloading", { url })
+  const response: any = await fetch(url, { timeout: 120 })
+  if (response.status !== 200) throw new StepError("install.downloadFailed", { status: response.status })
+
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.length === 0) throw new StepError("install.downloadedEmpty")
+
+  const path = `${manager.temporaryDirectory}/${url.split("/").pop() ?? "app.ipa"}`
+  manager.writeAsBytesSync(path, bytes)
+  return { path, bytes: bytes.length }
+}
+
+/**
  * The last gate: put the signed application on the device.
  *
  * It is the only step that needs everything the others produced — a live reflection, an account with
@@ -781,8 +1029,9 @@ export const installStep: StepDefinition = {
   guideKey: "step.install.guide",
   async run(ctx) {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
-    const address = (Storage.get<string>("reflection.address") ?? "").trim()
-    if (address === "") throw new StepError("install.noReflection")
+    // The reflection is re-checked rather than trusted: it is the one of these that can stop being
+    // true on its own, and `Connection refused` at the device link is what that looks like.
+    const address = await reflectionForDevice(ctx)
     const udid = (Storage.get<string>("device.udid") ?? "").trim()
     if (udid === "") throw new StepError("install.notPaired")
     const deviceName = (Storage.get<string>("device.name") ?? "iPhone").trim()
@@ -791,13 +1040,14 @@ export const installStep: StepDefinition = {
     const teamId = (Storage.get<string>("developer.teamId") ?? "").trim()
     if (teamId === "") throw new StepError("install.noTeam")
 
-    // 1. the IPA. Asked for rather than searched for: which app to install is a decision, and this
-    // project does not download one yet.
-    const remembered = (Storage.get<string>("install.ipaPath") ?? "").trim()
-    const chosen = await ask(ctx, "install.ipa.title", remembered, false)
-    if (chosen === null || chosen.trim() === "") throw new StepError("install.cancelled")
-    const ipaPath = chosen.trim()
-    Storage.set("install.ipaPath", ipaPath)
+    // 1. the archive. Downloaded rather than asked for, for now — see `DEFAULT_IPA_URL`.
+    const url = (Storage.get<string>("install.ipaURL") ?? "").trim() || DEFAULT_IPA_URL
+    const downloaded = await downloadIpa(url, ctx)
+    const ipaPath = downloaded.path
+    ctx.say("install.downloaded", {
+      megabytes: (downloaded.bytes / (1024 * 1024)).toFixed(1),
+      path: ipaPath,
+    })
 
     const manager: any = (globalThis as any).FileManager
     if (manager === undefined) throw new StepError("install.noFileManager")
@@ -827,6 +1077,9 @@ export const installStep: StepDefinition = {
     const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
     const profile = parseProvisioningProfile(reply.encodedProfile)
     ctx.say("install.profile", { name: profile.name ?? reply.filename })
+    // What the signature will claim, next to what the profile grants: an install that fails with
+    // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
+    reportEntitlements(ctx, profile, identifier)
     if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
       // The profile is the device's own account of who may run this app, so this is worth saying
       // before the device has to say it.
@@ -841,9 +1094,16 @@ export const installStep: StepDefinition = {
     ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
       name: certificateLabel(identity.certificate),
     })
+    const chain = profile.developerCertificates.filter(certificate =>
+      !sameBytes(certificate, identity.certificateDer))
+    ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
     const signed = signBundle(unpacked.appPath, {
       profile,
       certificate: identity.certificateDer,
+      // The profile carries the chain the device checks the signature against — this one has the
+      // developer certificate and the WWDR intermediate — and the reference signer puts the whole
+      // thing in the CMS. Ours carried the leaf alone, which is one thing `0xe8008016` can mean.
+      chain,
       privateKey: key,
       identifier,
       onBundle: (path, bundleIdentifier) => ctx.say("install.signedBundle", {

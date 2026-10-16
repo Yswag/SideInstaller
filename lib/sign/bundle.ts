@@ -199,7 +199,8 @@ export interface SignedBundle {
  *
  *   * the application — the identifier it was given, the profile, and the entitlements cut for it;
  *   * an app extension — the identifier derived from its host's, a copy of the host's profile (a host
- *     reads an extension's copy back), and the host's entitlements;
+ *     reads an extension's copy back), and the profile's entitlements **cut for that extension's own
+ *     identifier**;
  *   * a framework — neither a profile nor anything but an empty entitlements dictionary;
  *   * a `.dylib` — signed on its own, under its own file name;
  *   * and every nested bundle's files, executable and envelope are sealed into its host's envelope.
@@ -223,8 +224,6 @@ interface HostContext {
   identifierBefore: string
   /** The host's profile, copied into each extension. */
   profile: Bytes
-  /** The host's entitlements, which each extension is signed with. */
-  entitlements: PlistDict
 }
 
 function signOne(
@@ -255,13 +254,24 @@ function signOne(
       ? nestedBundleIdentifier(options.identifier, host.identifierBefore, wasIdentifier)
       : wasIdentifier
 
-  // What this bundle is signed with. The application's own entitlements are also what every nested
-  // bundle inherits, extensions included; a framework gets an empty dictionary rather than nothing,
-  // because the reference signer always writes slot 5.
-  const inherited = host === null
-    ? entitlementsFor(options.profile, identifier)
-    : host.entitlements
-  const signedEntitlements: PlistDict = host === null || isExtension ? inherited : {}
+  // What this bundle is signed with: the profile's entitlements, cut for the identifier the *profile*
+  // covers.
+  //
+  // That is the application's identifier for an extension too — an extension does not claim its own.
+  // Apple's own signed appex does claim its own (`…SideStore.AltWidget`, measured on the release), but
+  // its profile is a *team* profile whose `application-identifier` is a wildcard, so any App ID the
+  // team owns is covered. The profile the portal hands out here is scoped to one App ID
+  // (`6HGT5G4D3S.com.SideStore.…`), and an extension claiming something else is refused with
+  // `0xe8008015` — "a valid provisioning profile for this executable was not found". The reference
+  // signer does the same, and says so in its comment. Covering each extension individually would mean
+  // registering an App ID and downloading a profile per extension.
+  //
+  // A framework gets an empty dictionary rather than nothing, because the reference signer always
+  // writes slot 5.
+  const signedEntitlements: PlistDict =
+    host === null || isExtension
+      ? entitlementsFor(options.profile, host === null ? identifier : options.identifier)
+      : {}
   const profile = host === null ? options.profile.raw : host.profile
   const carriesProfile = host === null || isExtension
 
@@ -269,7 +279,7 @@ function signOne(
   // host was before this run, which is what it derives its own identifier from.
   const childResults = nestedBefore.map(relative =>
     signOne(`${bundlePath}/${relative}`, options, {
-      identifierBefore: wasIdentifier, profile, entitlements: inherited,
+      identifierBefore: wasIdentifier, profile,
     }))
   const nested: SignedBundle[] = childResults.map(result => result.signed)
 
@@ -316,6 +326,7 @@ function signOne(
     codeResources: envelopeBytes,
     certificate: options.certificate,
     chain: options.chain,
+    teamId: options.profile.teamIdentifier,
     privateKey: options.privateKey,
     identifier,
     ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
@@ -356,6 +367,7 @@ function signLibrary(path: string, relative: string, options: SignBundleOptions)
     codeResources: null,
     certificate: options.certificate,
     chain: options.chain,
+    teamId: options.profile.teamIdentifier,
     privateKey: options.privateKey,
     identifier,
     ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
@@ -372,6 +384,8 @@ export interface SignExecutableOptions {
   codeResources: Bytes | null
   certificate: Bytes
   chain?: Bytes[]
+  /** The signing team, which goes into the CodeDirectory. Null or absent leaves it out. */
+  teamId?: string | null
   privateKey: RsaPrivateKey
   identifier: string
   signingTime?: Date
@@ -423,6 +437,7 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
     },
     cms,
     flags: 0,
+    ...(options.teamId != null ? { teamId: options.teamId } : {}),
     file,
     infoPlist: options.infoPlist,
     codeResources: options.codeResources,

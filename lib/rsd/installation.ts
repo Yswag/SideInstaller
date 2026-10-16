@@ -33,17 +33,42 @@ export interface InstallStatus {
  * and trusting the status would report a broken install as progress.
  */
 export function readInstallStatus(dict: PlistDict): InstallStatus {
-  const error = dict.ErrorDescription
   const percent = dict.PercentComplete
   const status = dict.Status
   return {
     done: false,
-    error: typeof error === "string" ? error : null,
+    error: failureFrom(dict),
     // installation_proxy reports the percent as a plist real, so `typeof === "number"` would
     // have dropped every progress update.
     percent: plistNumber(percent),
     status: typeof status === "string" ? status : "",
   }
+}
+
+/**
+ * The device's own words for a reply it refused, read the way the reference reader reads them: any
+ * `Error` at all — a string or a code — makes the reply a failure, and `ErrorString`
+ * names it when the code alone would not.
+ *
+ * Waiting for `ErrorDescription` alone means a refusal that carries only a code is read as another
+ * progress line, and the install loop spins until the link drops instead of stopping with the
+ * device's reason.
+ */
+function failureFrom(dict: PlistDict): string | null {
+  const error = dict.Error
+  const description = dict.ErrorDescription
+  const named: string | null =
+    typeof error === "string" && error.length > 0 ? error
+      : typeof error === "number" ? String(error)
+        : null
+
+  if (named === null) {
+    // No `Error` key: a bare description is still a failure, and nothing else is.
+    return typeof description === "string" && description.length > 0 ? description : null
+  }
+  const detail = dict.ErrorString
+  const message = typeof detail === "string" && detail.length > 0 ? detail : named
+  return typeof description === "string" && description.length > 0 ? `${message} (${description})` : message
 }
 
 /** The install command, with the one option this project passes. */
@@ -60,10 +85,6 @@ export function lookupCommand(bundleIds?: string[]): PlistDict {
   const options: PlistDict = { ApplicationType: "Any" }
   if (bundleIds !== undefined && bundleIds.length > 0) options.BundleIDs = bundleIds
   return { Command: "Lookup", ClientOptions: options }
-}
-
-export function browseCommand(applicationType = "User"): PlistDict {
-  return { Command: "Browse", ClientOptions: { ApplicationType: applicationType } }
 }
 
 /**
@@ -129,11 +150,6 @@ export class InstallationProxy {
     const apps = await this.lookup([bundleId])
     return Object.prototype.hasOwnProperty.call(apps, bundleId)
   }
-}
-
-/** Uninstalls by identifier. Kept separate because it takes a different field name. */
-export async function uninstallCommand(bundleId: string): Promise<PlistDict> {
-  return { Command: "Uninstall", ApplicationIdentifier: bundleId }
 }
 
 export type { PlistValue }

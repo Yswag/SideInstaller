@@ -7,12 +7,15 @@ import {
   useObservable, useState, useEffect,
 } from "scripting"
 import { createEngine, type Engine, type StepState, type StepDefinition } from "../engine"
+// The pairing code needs a surface a person in Settings can still read, and a Live Activity is one;
+// the engine is told nothing about how it is drawn.
+import { createPairingSurface } from "../../live_activity"
 import {
   t, subscribeToLocale, getPreference, getLocale, setPreference,
   availableLocales, localeName, type LocalePreference, type LocaleId, type TranslationKey,
 } from "../i18n"
 
-const engine: Engine = createEngine({ t })
+const engine: Engine = createEngine({ t, surface: createPairingSurface() })
 
 // `as const`, not `Record<…, string>`: foregroundStyle wants a colour literal, and an
 // explicit Record annotation widens these to plain `string`.

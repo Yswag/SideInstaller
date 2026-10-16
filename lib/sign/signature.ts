@@ -254,10 +254,14 @@ export class CodeDirectory {
       throw new SignatureError("the special slots run before the start of the CodeDirectory")
     }
 
+    // A `teamOffset` of zero means "no team", not "the team is at byte zero" — reading it as an
+    // offset picks up the CodeDirectory's own magic as a string.
+    const teamIdOffset = version >= 0x20200 && has(FIELD.teamOffset, 4)
+      ? readU32be(bytes, at + FIELD.teamOffset) : 0
     return new CodeDirectory(
-      bytes, at, fields,
+      bytes, at, { ...fields, teamIdOffset: teamIdOffset === 0 ? null : teamIdOffset },
       cString(bytes, at + identifierOffset),
-      fields.teamIdOffset === null ? null : cString(bytes, at + fields.teamIdOffset),
+      teamIdOffset === 0 ? null : cString(bytes, at + teamIdOffset),
     )
   }
 

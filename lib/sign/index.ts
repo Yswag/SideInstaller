@@ -25,7 +25,7 @@ export type { RsaPublicKey } from "./asn1"
 
 // --- profile --------------------------------------------------------------------------------
 
-export { parseProvisioningProfile, ProvisioningError } from "./provisioning"
+export { parseProvisioningProfile, entitlementsFor, ProvisioningError } from "./provisioning"
 export type { ProvisioningProfile } from "./provisioning"
 
 // --- signing --------------------------------------------------------------------------------

@@ -107,9 +107,15 @@ export function buildCodeDirectory(options: CodeDirectoryOptions): Bytes {
   const pageSizeLog2 = options.pageSizeLog2 ?? DEFAULT_PAGE_SIZE_LOG2
 
   const identifierBytes = concat(new TextEncoder().encode(options.identifier), new Uint8Array([0]))
+  // A team id is a second NUL-terminated string between the identifier and the special slots, and
+  // `teamOffset` says where it starts. Zero means "none" — which is what the artifact this project
+  // reproduces byte for byte has, so leaving it out stays byte-identical.
+  const teamId = options.teamId ?? null
+  const teamBytes = teamId === null ? new Uint8Array(0) : concat(new TextEncoder().encode(teamId), new Uint8Array([0]))
+  const teamOffset = teamId === null ? 0 : CODE_DIRECTORY_HEADER_SIZE + identifierBytes.length
   const specialBytes = options.specialSlotCount * hashSize
   const headerSize = CODE_DIRECTORY_HEADER_SIZE
-  const hashOffset = headerSize + identifierBytes.length + specialBytes
+  const hashOffset = headerSize + identifierBytes.length + teamBytes.length + specialBytes
   const length = hashOffset + options.codeSlots.length * hashSize
 
   const header = new Uint8Array(headerSize)
@@ -134,9 +140,10 @@ export function buildCodeDirectory(options: CodeDirectoryOptions): Bytes {
   header[0x25] = options.hashType
   header[0x26] = 0 // platform
   header[0x27] = pageSizeLog2
-  // 0x28 spare2, 0x2c scatterOffset, 0x30 teamOffset, 0x34 spare3, 0x38 codeLimit64 — all zero
-  // unless a team id is present. The team id would be appended after the identifier, which is a
-  // layout this project does not need (the profile carries the team).
+  put32(0x2c, 0) // scatterOffset
+  put32(0x30, teamOffset)
+  put32(0x34, 0) // spare3
+  put32(0x38, 0) // codeLimit64; the 32-bit codeLimit is what this project signs
   put64(0x40, options.executableSegment.base)
   put64(0x48, options.executableSegment.limit)
   put64(0x50, options.executableSegment.flags)
@@ -163,7 +170,7 @@ export function buildCodeDirectory(options: CodeDirectoryOptions): Bytes {
     codeSlots.set(hash, index * hashSize)
   })
 
-  return concat(header, identifierBytes, specials, codeSlots)
+  return concat(header, identifierBytes, teamBytes, specials, codeSlots)
 }
 
 /**
@@ -228,6 +235,12 @@ export interface SignatureBlobsInput {
   cms: Bytes | null
   pageSizeLog2?: number
   flags: number
+  /**
+   * The signing team, written into the CodeDirectory (and appended after the identifier). The
+   * reference signer always sets it; omit it and the field is zero, which is what the artifact this
+   * project reproduces byte for byte has.
+   */
+  teamId?: string | null
   sliceBase?: number
   /** The file the page hashes are taken from, signature excluded. */
   file: Bytes
@@ -302,6 +315,7 @@ export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsO
         input.file, algorithm, input.codeLimit, input.sliceBase ?? 0, input.pageSizeLog2,
       ),
       specialSlotCount: slotCount,
+      ...(input.teamId != null ? { teamId: input.teamId } : {}),
     })
   }
 

@@ -43,13 +43,10 @@ function parseService(name: string, entry: unknown): RsdService | null {
   const dict = entry as Record<string, unknown>
 
   // A string on the wire; parsed rather than assumed to be an integer.
-  const portValue = dict.Port
-  const port = typeof portValue === "string"
-    ? Number.parseInt(portValue, 10)
-    : typeof portValue === "number" ? portValue : Number.NaN
+  const port = asInteger(dict.Port)
 
   const entitlement = dict.Entitlement
-  if (typeof entitlement !== "string" || !Number.isInteger(port) || port <= 0 || port > 65535) {
+  if (typeof entitlement !== "string" || port === null || !Number.isInteger(port) || port <= 0 || port > 65535) {
     return null
   }
 
@@ -63,24 +60,91 @@ function parseService(name: string, entry: unknown): RsdService | null {
     port,
     entitlement,
     usesRemoteXpc: props.UsesRemoteXPC === true,
-    serviceVersion: typeof props.ServiceVersion === "number" ? props.ServiceVersion : 0,
+    serviceVersion: asInteger(props.ServiceVersion) ?? 0,
     features: Array.isArray(props.Features)
       ? props.Features.filter((f): f is string => typeof f === "string")
       : [],
   }
 }
 
+/** 2**53 - 1: the largest integer a double holds exactly. */
+const MAX_EXACT_INTEGER = 9007199254740991n
+
+/**
+ * An XPC integer as a JavaScript number.
+ *
+ * Both of XPC's integer types arrive as `bigint`, and everything the handshake reads — a protocol
+ * version, a service version — is a small number: narrowing here is what keeps `typeof x ===
+ * "number"` meaning what it says. Before this, a reply carrying `MessagingProtocolVersion` as an XPC
+ * integer reached the parser as a bigint and was rejected as a *missing* field on a real device,
+ * while every synthetic reply (a hand-built JavaScript object) passed.
+ *
+ * A value a double cannot hold exactly stays a bigint rather than being rounded —
+ * `RemoteXPCVersionFlags` is one.
+ */
+function asNumber(value: bigint): number | bigint {
+  return value >= -MAX_EXACT_INTEGER && value <= MAX_EXACT_INTEGER ? Number(value) : value
+}
+
+/**
+ * A field that has more than one spelling on the wire, as a number or null.
+ *
+ * `Port` arrives as a string, `ServiceVersion` as a signed or unsigned integer, and neither is
+ * guaranteed to stay that way; the reference reader has the same tolerance in one place per field.
+ */
+function asInteger(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null
+  if (typeof value === "bigint") return Number(value)
+  if (typeof value === "string") {
+    const parsed = Number.parseInt(value, 10)
+    return Number.isNaN(parsed) ? null : parsed
+  }
+  return null
+}
+
+/** How a field that failed to parse is best described: absent is not the same as the wrong type. */
+function describeField(value: unknown): string {
+  if (value === undefined) return "absent"
+  if (value === null) return "null"
+  if (Array.isArray(value)) return "an array"
+  if (value instanceof Uint8Array) return `${value.length} bytes`
+  return `a ${typeof value}`
+}
+
+/** A 16-byte uuid in the form Rust's `Uuid::to_string()` gives it: lower case, hyphenated. */
+function uuidToString(bytes: Bytes): string {
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/**
+ * The device's RSD UUID as text, however it arrived.
+ *
+ * It comes as XPC's uuid type (and `toPlain` has already turned that into the string form), but a
+ * reply that spells the same value out has to work as well — the field is read the same way either.
+ */
+function asUuid(value: unknown): string | null {
+  if (typeof value === "string" && value.length > 0) return value
+  if (value instanceof Uint8Array && value.length === 16) return uuidToString(value)
+  return null
+}
+
 /** Converts the XPC object tree into plain JS so callers do not carry the tags around. */
 export function toPlain(value: XpcValue): unknown {
   switch (value.type) {
     case "null": return null
-    case "bool":
     case "int64":
     case "uint64":
+      return asNumber(value.value)
+    case "uuid":
+      // A device sends its RSD identity as XPC's uuid type. The reference reader never sees those
+      // bytes: its decoder turns a uuid into a string on the way out, which is why its own
+      // `as_string()` lookup works — and this one has to do the same, or the field reads as an object.
+      return uuidToString(value.value)
+    case "bool":
     case "double":
     case "string":
     case "date":
-    case "uuid":
     case "data":
       return value.value
     case "array":
@@ -190,15 +254,21 @@ export function parseHandshake(dict: Record<string, unknown>): RsdHandshake {
   }
   if (services.size === 0) throw new Error("rsd: the handshake carried no usable services")
 
-  const version = dict.MessagingProtocolVersion
-  if (typeof version !== "number") throw new Error("rsd: the handshake had no MessagingProtocolVersion")
+  const version = asInteger(dict.MessagingProtocolVersion)
+  if (version === null) {
+    // Naming what arrived matters: "absent" and "a bigint" need different fixes, and this message
+    // used to say "no MessagingProtocolVersion" for both.
+    throw new Error(`rsd: the handshake's MessagingProtocolVersion was ${describeField(dict.MessagingProtocolVersion)}, not an integer`)
+  }
 
-  const uuid = dict.UUID
-  if (typeof uuid !== "string") throw new Error("rsd: the handshake had no UUID")
+  const uuid = asUuid(dict.UUID)
+  if (uuid === null) {
+    throw new Error(`rsd: the handshake's UUID was ${describeField(dict.UUID)}, not a uuid or string`)
+  }
 
   const properties = dict.Properties
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
-    throw new Error("rsd: the handshake had no Properties")
+    throw new Error(`rsd: the handshake's Properties were ${describeField(dict.Properties)}, not a dictionary`)
   }
 
   return {

@@ -110,36 +110,63 @@ export const zhHant: Catalog = {
   "identity.revoke.button": "撤銷",
 
   "step.pair.title": "與這台 iPhone 配對",
-  "step.pair.summary": "顯示驗證碼，然後在「設定」中確認",
+  "step.pair.summary": "驗證碼會出現在動態島，再在「設定」中確認",
   "step.pair.guide":
     "這台 iPhone 必須先信任這個腳本，才會接受任何操作。\n\n" +
-    "1. 點「繼續」——畫面會顯示六位數驗證碼並保持在畫面上。\n" +
+    "1. 點「繼續」——六位數驗證碼會出現在動態島（鎖定畫面也有）。\n" +
     "2. 打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
     "3. 找到下方的可配對主機並輸入驗證碼。",
   "step.pair.loading_identity": "正在載入配對身分…",
   "step.pair.already_paired": "發現舊的配對檔案，已清除。",
   "step.pair.publishing": "正在發布配對主機…",
   "step.pair.published": "配對主機已在 port {port} 上發布。",
+  "step.pair.browsing": "正在確認這則廣播是否真的能被搜尋到…",
+  "step.pair.browseFound": "這則廣播有回應（同一台自己去搜尋也找得到）。",
+  "step.pair.browseMissing":
+    "同一台自己去搜尋時沒有任何回應，所以「設定」裡現在還找不到這台主機。可能是廣播沒真的發布出去，" +
+    "或 Scripting 沒有「本地網路」權限（設定 › Scripting › 本地網路）。",
+  "step.pair.keepAlive": "已請系統在你去「設定」時保持腳本繼續執行。",
+  "step.pair.keepAliveMissing":
+    "這個版本沒有背景保持執行，你去「設定」時 App 可能被系統暫停。",
+  "step.pair.keepAliveFailed": "無法在背景保持腳本執行（{reason}）。",
   "step.pair.waiting_device": "等待裝置連線（識別碼：{identifier}，驗證碼：{pin}）",
   "step.pair.device_connected": "裝置已連線。",
   "step.pair.running_setup": "正在執行配對…",
   "step.pair.pin_displayed": "顯示驗證碼：{pin}",
   "step.pair.paired": "已配對：{deviceName}（{udid}）",
 
+  "activity.pair.title": "配對驗證碼",
+  "activity.pair.enter": "現在輸入這組驗證碼",
+  "activity.pair.where": "設定 › 隱私權與安全性 › 開發者模式",
+  "activity.pair.alert.title": "配對驗證碼",
+  "activity.pair.alert.body": "在「設定」的提示中輸入這組數字。",
+  "activity.pair.paired": "已配對",
+  "activity.pair.done": "已與 {device} 配對",
+  "activity.pair.failed": "配對未完成",
+  "activity.pair.retry": "詳見 App 的日誌。",
+  "activity.pair.disabled":
+    "這個 App 的「即時動態」是關閉的，所以驗證碼只在這份日誌裡。請到「設定」›「Scripting」›「即時動態」打開。",
+  "activity.pair.notForeground":
+    "App 已經在背景時就來不及升起卡片了，所以驗證碼只在這份日誌裡。請再跑一次這個步驟，等動態島出現驗證碼後再去「設定」。",
+  "activity.pair.refused": "系統拒絕了這張卡片（{message}），所以驗證碼只在這份日誌裡。",
+
   "step.install.title": "安裝 SideStore",
   "step.install.summary": "把 IPA 簽好，再從裝置連線裝上去",
   "step.install.guide":
-    "你指定的 .ipa 會用你自己的開發憑證簽署，再安裝到這台手機已配對的裝置上。\n" +
-    "這個腳本不幫你下載任何東西：.ipa 要自己帶來。",
+    "目前固定下載 SideStore 的最新版，用你自己的開發憑證簽好，再安裝到這台手機已配對的裝置上。\n" +
+    "要換別的 .ipa，改 `Storage` 的 `install.ipaURL` 即可。",
 
-  "install.noReflection": "找不到反射位址，沒有東西可以連到裝置。請重跑第一個步驟。",
+  "install.noReflection": "反射沒有回復，所以連不到裝置。請重新啟動 VPN（或重跑第一個步驟）再試一次。",
+  "install.reflectionGone": "反射已經不是 active 了（{status}，先前是 {address}）。連裝置之前先把它重新拉起來。",
   "install.notPaired": "這台手機還沒跟裝置配對。請先跑配對步驟。",
   "install.noTeam": "沒有存下開發團隊。請先跑簽名身分步驟。",
   "install.noFileManager": "這個建置沒有檔案權限，讀不到 IPA。",
   "install.noBundleId": "那個 IPA 的 Info.plist 沒有 CFBundleIdentifier。",
-  "install.ipa.title": "要安裝的 .ipa 路徑",
-  "install.cancelled": "已取消：沒有給 IPA。",
   "install.ipaMissing": "{path} 沒有這個檔案。",
+  "install.downloading": "正在下載 {url}…",
+  "install.downloaded": "已下載 {megabytes} MB 到 {path}。",
+  "install.downloadFailed": "下載失敗，HTTP {status}。",
+  "install.downloadedEmpty": "下載回來的檔案是空的。",
   "install.unpacking": "正在解開 {path}…",
   "install.unpacked": "已解開 {identifier} {version}。",
   "install.deviceAdded": "已把這台 iPhone 註冊到你的團隊（{udid}）。",
@@ -147,6 +174,9 @@ export const zhHant: Catalog = {
   "install.appIdAdded": "已建立 App ID {identifier}。",
   "install.appIdKnown": "App ID {identifier} 已經存在。",
   "install.profile": "已取得它的描述檔「{name}」。",
+  "install.entitlementsAgree": "簽名宣稱的 entitlements 與描述檔授予的完全一致。",
+  "install.certificateChain": "以團隊「{team}」簽名，並帶上描述檔鏈裡的 {count} 張額外憑證。",
+  "install.entitlementsDiffer": "簽名宣稱了 {count} 項描述檔沒授予的東西——裝置就是因此拒收簽名（0xe8008016）。",
   "install.profileWithoutDevice":
     "那個描述檔沒有列出這台 iPhone（{udid}）。Apple 不知道這台裝置之前，裝置會拒絕安裝。",
   "install.signedBundle": "已簽署 {path}（識別碼 {identifier}）。",

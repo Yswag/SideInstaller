@@ -4,7 +4,7 @@
 // request/response pipe, and the "u32 big-endian length then an XML plist" protocol that the
 // `.shim.remote` services use for their check-in and their commands.
 import type { Bytes } from "../util"
-import { concat, fromUtf8, readU32be, u32be, utf8 } from "../util"
+import { concat, fromUtf8, readU32be, toHex, u32be, utf8 } from "../util"
 import { parsePlist, writeXml, type PlistDict, type PlistValue } from "../util"
 
 /**
@@ -51,6 +51,49 @@ export class SocketStream implements ByteStream {
     await new Promise<void>((resolve, reject) => {
       this.socket.write(view, (error?: Error) => (error ? reject(error) : resolve()))
     })
+  }
+}
+
+/**
+ * The most the tunnel's connection takes in one call.
+ *
+ * Scripting documents reads and writes through `openRSDTunnel` as bounded to 16384 bytes, while the
+ * AFC layer above chunks at 1 MiB because that is what libimobiledevice uses over a real socket
+ * (`afc.ts`'s `AFC_MAX_TRANSFER`). The bound belongs to the transport, so it is applied here rather
+ * than by shrinking every protocol's packet size: a protocol writes its packet, this splits it.
+ *
+ * A write larger than this is what a real device rejected: the upload finished its first (small)
+ * file and the next operation came back with a native error that named no size at all.
+ */
+export const TUNNEL_MAX_TRANSFER = 16384
+
+/** The shape `VPN.localDevVPN.openRSDTunnel(...).connect({port})` hands back. */
+export interface TunnelConnection {
+  read(maximum: number): Promise<Bytes | null>
+  write(bytes: Bytes | ArrayBuffer): Promise<void>
+  close?(): Promise<void>
+}
+
+/**
+ * The tunnel's connection as a `ByteStream`.
+ *
+ * Writes are split at the transport's bound; the receiver reassembles them, and every protocol here
+ * is a byte stream rather than a message stream, so a split inside a packet is safe.
+ */
+export class TunnelStream implements ByteStream {
+  constructor(private readonly connection: TunnelConnection) {}
+
+  async read(maximum = TUNNEL_MAX_TRANSFER): Promise<Bytes | null> {
+    const chunk = await this.connection.read(Math.min(maximum, TUNNEL_MAX_TRANSFER))
+    if (chunk === null) return null
+    return chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+  }
+
+  async write(bytes: Bytes | ArrayBuffer): Promise<void> {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    for (let offset = 0; offset < view.length; offset += TUNNEL_MAX_TRANSFER) {
+      await this.connection.write(view.subarray(offset, offset + TUNNEL_MAX_TRANSFER))
+    }
   }
 }
 
@@ -157,9 +200,23 @@ export class PlistStream {
       if (reader.buffered < 4 + length) return null
       reader.take(4)
       const body = reader.take(length)
-      const parsed = parsePlist(fromUtf8(body))
+      // Bytes, never text: this service mixes XML and binary plists (the reference reads both with one
+      // parser), and a binary body decoded as UTF-8 cannot be recovered afterwards — which is how a
+      // real install ended with "the frame was not a dictionary" while its bytes were a fine plist.
+      // The hex is here because that failure was diagnosable only by guesswork without it.
+      let parsed: PlistValue
+      try {
+        parsed = parsePlist(body)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(
+          `plist stream: a ${length}-byte frame starting ${toHex(body.subarray(0, 8))} would not parse: ${reason}`,
+        )
+      }
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || parsed instanceof Uint8Array) {
-        throw new Error("plist stream: the frame was not a dictionary")
+        throw new Error(
+          `plist stream: a ${length}-byte frame starting ${toHex(body.subarray(0, 8))} was not a dictionary`,
+        )
       }
       return parsed as PlistDict
     })

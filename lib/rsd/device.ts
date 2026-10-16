@@ -10,7 +10,7 @@
 import { PairStore, PairVerifyClient, SocketPeer, StreamChannel } from "../rpp"
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
-import type { ByteStream } from "./stream"
+import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
 
 /** remoted's remote-pairing port, which the reflection carries. */
 export const REMOTED_PORT = 49152
@@ -18,8 +18,25 @@ export const REMOTED_PORT = 49152
 /** What `VPN.localDevVPN.openRSDTunnel(...)` hands back, as far as this needs it. */
 export interface RsdTunnel {
   getState(): Promise<{ state?: string, serverAddress?: string, rsdPort?: number }>
-  connect(options: { port: number }): Promise<ByteStream> | ByteStream
+  connect(options: { port: number }): Promise<TunnelConnection> | TunnelConnection
   close(): Promise<void>
+}
+
+/**
+ * One connection on the tunnel, with the call it was for named in any failure.
+ *
+ * The native layer's errors describe the session, not the service being dialled — "RSD requires a
+ * valid numeric reflection address, port, 32-byte pairing key and valid tunnel options" came out of
+ * a service connection, and reads as if the tunnel itself were misconfigured. The service name and
+ * its port are the two facts that tell the difference.
+ */
+async function connectOn(tunnel: RsdTunnel, port: number, label: string): Promise<TunnelConnection> {
+  try {
+    return await tunnel.connect({ port })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`opening ${label} (port ${port}): ${message}`)
+  }
 }
 
 export interface OpenDeviceOptions {
@@ -61,10 +78,18 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   say("connecting to remoted")
   const net = require("node:net")
   const socket = net.createConnection({ host: options.address, port: REMOTED_PORT })
-  await within(timeoutMs, "connecting to remoted", new Promise<void>((resolve, reject) => {
-    socket.once("connect", () => resolve())
-    socket.once("error", reject)
-  }))
+  try {
+    await within(timeoutMs, `connecting to remoted at ${options.address}:${REMOTED_PORT}`,
+      new Promise<void>((resolve, reject) => {
+        socket.once("connect", () => resolve())
+        socket.once("error", reject)
+      }))
+  } catch (error) {
+    // The bare socket error ("Connection refused") names no target, and this is the dial whose failure
+    // most often means the reflection underneath it is gone.
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`remoted at ${options.address}:${REMOTED_PORT} could not be reached: ${message}`)
+  }
 
   const peer = new SocketPeer(socket)
   const verified = await within(timeoutMs, "pair-verify",
@@ -93,9 +118,9 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   say(`tunnel up — RSD on port ${state.rsdPort} at ${state.serverAddress ?? options.address}`)
 
   // 4. the control connection, whose reply carries the service table. The UUID is ours to pick.
-  const control = await tunnel.connect({ port: state.rsdPort })
+  const control = new TunnelStream(await connectOn(tunnel, state.rsdPort, "the RSD control connection"))
   const handshake = await within(timeoutMs, "the RSD handshake",
-    RsdClient.connect(control as ByteStream, randomBytes(16) as Bytes))
+    RsdClient.connect(control, randomBytes(16) as Bytes))
   say(`the device advertised ${handshake.services.size} services`)
 
   try { socket.destroy() } catch { /* remoted may have closed it already */ }
@@ -104,7 +129,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
     handshake,
     open: async serviceName => {
       const service = requireService(handshake, serviceName)
-      return tunnel.connect({ port: service.port }) as Promise<ByteStream>
+      return new TunnelStream(await connectOn(tunnel, service.port, serviceName))
     },
     close: async () => {
       try { await tunnel.close() } catch { /* the tunnel may be gone already */ }

@@ -8,6 +8,7 @@ export { StreamChannel, createListenerPort } from "./stream"
 export {
   publishPairableHost,
   pairableHostTxt,
+  seesOwnPairableHost,
   PAIRABLE_HOST_TYPE,
   TXT_KEYS_EXPECTED,
 } from "./bonjour"
