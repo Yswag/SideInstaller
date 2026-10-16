@@ -41,7 +41,7 @@ export const RESOURCE_RULES2: PlistDict = {
 }
 
 /** What a rule says about a path. */
-export type RuleVerdict = "hash" | "omit"
+export type RuleVerdict = "hash" | "omit" | "optional"
 
 interface Rule {
   pattern: RegExp
@@ -81,12 +81,15 @@ export function ruleFor(rules: Rule[], path: string): Rule | null {
   return rules.find(rule => rule.pattern.test(path)) ?? null
 }
 
-/** Whether a path is hashed into `files` / `files2`, or omitted by the table. */
+/** Whether a path is hashed into `files` / `files2`, omitted, or hashed with an `optional` mark. */
 export function verdictFor(table: "rules" | "rules2", path: string): RuleVerdict {
   const rules = table === "rules" ? COMPILED_RULES : COMPILED_RULES2
   const rule = ruleFor(rules, path)
   if (rule === null) return "hash"
-  return rule.omit ? "omit" : "hash"
+  if (rule.omit) return "omit"
+  // The stock tables mark a `.lproj` entry optional, which is written into the envelope as a flag
+  // on the digest rather than left out.
+  return rule.optional ? "optional" : "hash"
 }
 
 export interface ResourceEntry {
@@ -133,18 +136,31 @@ export function buildCodeResources(entries: ResourceEntry[]): CodeResourcesResul
     }
 
     // `rules` governs `files`.
-    if (verdictFor("rules", entry.path) === "omit") {
+    const inFiles = verdictFor("rules", entry.path)
+    if (inFiles === "omit") {
       omittedFromFiles.push(entry.path)
+    } else if (inFiles === "optional") {
+      // An optional file is one the bundle may legitimately not have at run time (a localization,
+      // say), so its digest is advisory: a dictionary with `optional` set, as in the reference
+      // signer's `insert_hash`.
+      files[entry.path] = { hash: sha1(entry.bytes), optional: true }
+      hashed++
     } else {
       files[entry.path] = sha1(entry.bytes)
       hashed++
     }
 
     // `rules2` governs `files2`, independently of the first table.
-    if (verdictFor("rules2", entry.path) === "omit") {
+    const inFiles2 = verdictFor("rules2", entry.path)
+    if (inFiles2 === "omit") {
       omittedFromFiles2.push(entry.path)
+    } else if (inFiles2 === "optional") {
+      files2[entry.path] = { hash: sha1(entry.bytes), hash2: sha256(entry.bytes), optional: true }
+      hashed2++
     } else {
-      files2[entry.path] = { hash2: sha256(entry.bytes) }
+      // Both digests: the reference signer writes `hash` alongside `hash2` in every entry, and a
+      // reader on an older system reads the SHA-1 one.
+      files2[entry.path] = { hash: sha1(entry.bytes), hash2: sha256(entry.bytes) }
       hashed2++
     }
   }

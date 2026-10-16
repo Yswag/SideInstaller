@@ -33,9 +33,40 @@ export interface ExecutableSegment {
   flags: bigint
 }
 
-/** The flag value a real signer uses for an executable. */
-export const EXEC_SEG_FLAGS_EXECUTABLE = 0x11n
+/**
+ * The `execSegFlags` bits, as the reference signer names and composes them
+ * (`apple-codesign-quick`'s `signature.rs`). 0x11 for an executable whose entitlements allow
+ * unsigned code is 0x1 | 0x10, which is the combination measured on real artifacts.
+ */
+export const EXEC_SEG_FLAGS_MAIN_BINARY = 0x1n
+export const EXEC_SEG_FLAGS_ALLOW_UNSIGNED = 0x10n
 export const EXEC_SEG_FLAGS_LIBRARY = 0x0n
+
+/** Entitlements that add a bit to `execSegFlags`, and the bit each adds. */
+const EXEC_SEG_FLAG_FOR_ENTITLEMENT: Array<[string, bigint]> = [
+  ["get-task-allow", EXEC_SEG_FLAGS_ALLOW_UNSIGNED],
+  ["run-unsigned-code", EXEC_SEG_FLAGS_ALLOW_UNSIGNED],
+  ["com.apple.private.cs.debugger", 0x20n],
+  ["dynamic-codesigning", 0x40n],
+  ["com.apple.private.skip-library-validation", 0x80n],
+  ["com.apple.private.amfi.can-load-cdhash", 0x100n],
+  ["com.apple.private.amfi.can-execute-cdhash", 0x200n],
+]
+
+/**
+ * What goes in `execSegFlags`: the binary's own kind, plus what its entitlements permit.
+ *
+ * The reference signer's `entitlement_exec_flags`. "Main binary" here means the Mach-O is an
+ * executable at all — a framework's binary or a dylib gets no MAIN_BINARY bit, whatever bundle it
+ * sits in.
+ */
+export function execSegFlagsFor(entitlements: PlistDict, isExecutable: boolean): bigint {
+  let flags = isExecutable ? EXEC_SEG_FLAGS_MAIN_BINARY : EXEC_SEG_FLAGS_LIBRARY
+  for (const [key, flag] of EXEC_SEG_FLAG_FOR_ENTITLEMENT) {
+    if (entitlements[key] === true) flags |= flag
+  }
+  return flags
+}
 
 /** The hashType values this project emits, and the matching hashSize. */
 export const HASH_TYPE_SHA1 = 1
@@ -179,8 +210,16 @@ export function specialSlotHash(algorithm: HashAlgorithm, blob: Bytes): Bytes {
 
 export interface SignatureBlobsInput {
   identifier: string
-  /** The XML entitlements dictionary. */
+  /**
+   * The XML entitlements dictionary. Always written, even when empty: the reference signer writes
+   * slot 5 for every binary, an empty dictionary included.
+   */
   entitlements: PlistDict
+  /**
+   * Whether the DER entitlements go in slot 7 too. The reference signer writes them for executables
+   * only, so a framework's binary or a dylib has slot 5 but no slot 7.
+   */
+  derEntitlements: boolean
   /** The requirements blob, or null to omit it. */
   requirements: Bytes | null
   codeLimit: number
@@ -214,26 +253,26 @@ export interface SignatureBlobsOutput {
 
 /**
  * Builds the whole superblob: a SHA-1 primary CodeDirectory, a SHA-256 alternate, requirements,
- * entitlements (XML and DER), optionally the Info.plist and the resource envelope, and optionally
- * the CMS.
+ * entitlements (XML, and DER when the binary is an executable), optionally the Info.plist and the
+ * resource envelope, and optionally the CMS.
  *
  * The two-code-directory layout is what the real IPA carries, so it is what gets written. The
  * SHA-1 one is first and is the one a CMS signs over.
  *
- * `nSpecialSlots` is the highest populated slot number, which is the rule the Apple-signed
- * framework in the IPA follows: it has an Info.plist, a requirement and a resource envelope, and
- * reports three special slots.
+ * `nSpecialSlots` is the highest populated slot number: 7 for an executable, 5 for anything else.
  */
 export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsOutput {
-  const entitlementsXml = writeXml(input.entitlements)
-  const xmlBlob = entitlementsBlob(entitlementsXml)
-  const derBlob = derEntitlementsBlob(input.entitlements as Record<string, never>)
+  const xmlBlob = entitlementsBlob(writeXml(input.entitlements))
+  const derBlob = input.derEntitlements
+    ? derEntitlementsBlob(input.entitlements as Record<string, never>)
+    : null
 
   const slotNumbers: number[] = []
   if (input.infoPlist != null) slotNumbers.push(1)
   if (input.requirements !== null) slotNumbers.push(2)
   if (input.codeResources != null) slotNumbers.push(3)
-  slotNumbers.push(5, 7) // the entitlements are always present
+  slotNumbers.push(5)
+  if (derBlob !== null) slotNumbers.push(7)
   const slotCount = Math.max(...slotNumbers)
 
   const cdhashSHA1 = buildOne(HASH_TYPE_SHA1)
@@ -245,7 +284,7 @@ export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsO
     if (input.requirements !== null) map.set(2, specialSlotHash(algorithm, input.requirements))
     if (input.codeResources != null) map.set(3, specialSlotHash(algorithm, input.codeResources))
     map.set(5, specialSlotHash(algorithm, xmlBlob))
-    map.set(7, specialSlotHash(algorithm, derBlob))
+    if (derBlob !== null) map.set(7, specialSlotHash(algorithm, derBlob))
     return map
   }
 
@@ -273,9 +312,11 @@ export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsO
     [0, primary],
     [2, input.requirements ?? wrapBlob(CS_MAGIC.requirements, new Uint8Array(0))],
     [5, xmlBlob],
-    [7, derBlob],
-    [0x1000, alternate],
   ]
+  // Only an executable has DER entitlements, which is what the reference signer does and what makes
+  // an Apple-signed framework report three special slots while an app reports seven.
+  if (derBlob !== null) blobs.push([7, derBlob])
+  blobs.push([0x1000, alternate])
   if (input.cms !== null) blobs.push([0x10000, wrapBlob(CS_MAGIC.blobWrapper, input.cms)])
 
   // Offsets are from the start of the superblob, and the index comes first.

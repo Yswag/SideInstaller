@@ -16,7 +16,7 @@
 // operator wants a value operand and the signer writes an empty one. Reproducing it byte for byte
 // is the point; inventing a "correct" value would produce a requirement no other signer agrees with.
 import type { Bytes } from "../util"
-import { concat } from "../util"
+import { concat, u32be } from "../util"
 
 /** The requirement opcodes used in the encoded expression. */
 export const REQ_OP = {
@@ -90,6 +90,24 @@ function lengthPrefixed(bytes: Bytes, streamLength: number): Bytes {
 }
 
 // MARK: - the expression
+
+/**
+ * The requirements blob the reference signer writes: a `CSMAGIC_REQUIREMENTS` superblob with **no
+ * entries at all** — magic, a length of 12, and a count of 0 (`apple-codesign-quick`'s
+ * `signature.rs::empty_requirements_blob`, which is all it is).
+ *
+ * Signers disagree here: zsign and Apple both write the designated-requirement expression above, and
+ * what a device makes of the difference is not something this project can measure. Signing follows
+ * the reference; `buildDesignatedRequirement` stays because reproducing the real blobs is how the
+ * opcode encoding above was established.
+ */
+export function emptyRequirements(): Bytes {
+  const out = new Uint8Array(12)
+  out.set(u32be(CSMAGIC_REQUIREMENTS), 0)
+  out.set(u32be(12), 4)
+  out.set(u32be(0), 8)
+  return out
+}
 
 export interface DesignatedRequirementOptions {
   /** The bundle executable's name. Not the bundle identifier. */

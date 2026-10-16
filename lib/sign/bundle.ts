@@ -12,18 +12,25 @@
 import { Bytes } from "../util"
 import { asDict, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { attachSignature, codeSignatureOffset } from "./attach"
-import { MachO } from "./macho"
+import { MachO, MH_FILE_TYPE } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
 import { buildCmsSignature } from "./cms"
-import { buildDesignatedRequirement } from "./requirements"
+import { emptyRequirements } from "./requirements"
 import type { RsaPrivateKey } from "./rsa"
-import { buildSignatureBlobs, EXEC_SEG_FLAGS_EXECUTABLE } from "./writer"
+import { buildSignatureBlobs, execSegFlagsFor } from "./writer"
 import {
   entitlementsFor, nestedBundleIdentifier, type ProvisioningProfile,
 } from "./provisioning"
 
-/** A directory that is itself a signable bundle. */
-const BUNDLE_EXTENSIONS = [".app", ".appex", ".framework", ".bundle", ".xpc"]
+/**
+ * The two directories whose children are nested code bundles.
+ *
+ * The rule is the reference implementation's (`isideload`'s `bundle.rs`): app extensions live under
+ * `PlugIns/` and frameworks under `Frameworks/`, and nothing else is a nested bundle. A `.bundle`
+ * full of resources is not one, whatever it is named: Apple seals its files with the host's
+ * envelope, and there is nothing inside it to sign anyway.
+ */
+const CODE_BUNDLE_PARENTS = ["PlugIns", "Frameworks"]
 
 export class BundleError extends Error {
   constructor(message: string) {
@@ -67,9 +74,16 @@ export function rewriteBundleIdentifier(info: PlistDict, identifier: string): Pl
   return { ...info, CFBundleIdentifier: identifier }
 }
 
-/** Whether a directory name is a bundle this signer should descend into. */
-export function isBundleDirectory(name: string): boolean {
-  return BUNDLE_EXTENSIONS.some(extension => name.endsWith(extension))
+/**
+ * Whether a directory is a nested code bundle this signer descends into.
+ *
+ * `parent` names the directory holding it — only a direct child of `PlugIns/` or `Frameworks/`
+ * qualifies — and it has to carry an `Info.plist` to be a bundle at all. Those are the reference
+ * implementation's own two filters. Anything else is walked like an ordinary directory, so its files
+ * end up sealed by the host's envelope.
+ */
+function isCodeBundle(parent: string, path: string): boolean {
+  return CODE_BUNDLE_PARENTS.includes(parent) && fs().existsSync(`${path}/Info.plist`)
 }
 
 export interface BundleLayout {
@@ -79,6 +93,8 @@ export interface BundleLayout {
   resources: ResourceEntry[]
   /** Nested bundle directories, relative paths. Signed first, and NOT listed in the envelope. */
   nested: string[]
+  /** `.dylib` files anywhere in the bundle, relative paths: signed on their own, and sealed too. */
+  libraries: string[]
 }
 
 /**
@@ -94,16 +110,21 @@ export interface BundleLayout {
  * of that entry could not be measured from the artifacts available here. Listing the files inside
  * instead would be a guess, and a wrong guess about what is sealed is worse than a documented
  * omission.
+ *
+ * Only the children of `PlugIns/` and `Frameworks/` count as nested — anything else is walked like
+ * an ordinary directory, so its files are sealed by the host's envelope.
  */
 export function collectResources(bundlePath: string, executableName: string): {
   resources: ResourceEntry[]
   nested: string[]
+  libraries: string[]
 } {
   const manager = fs()
   const resources: ResourceEntry[] = []
   const nested: string[] = []
+  const libraries: string[] = []
 
-  const walk = (relative: string) => {
+  const walk = (relative: string, parent: string) => {
     const absolute = relative === "" ? bundlePath : `${bundlePath}/${relative}`
     // Sorted so the walk does not depend on the order the file system happens to report.
     const names = (manager.readDirectorySync(absolute) as string[]).slice().sort()
@@ -112,19 +133,26 @@ export function collectResources(bundlePath: string, executableName: string): {
       if (name === "_CodeSignature" || name === "CodeResources") continue
       const childRelative = relative === "" ? name : `${relative}/${name}`
       if (manager.isDirectorySync(`${bundlePath}/${childRelative}`)) {
-        if (isBundleDirectory(name)) nested.push(childRelative)
-        else walk(childRelative)
+        if (isCodeBundle(parent, `${bundlePath}/${childRelative}`)) {
+          nested.push(childRelative)
+        } else {
+          walk(childRelative, name)
+        }
         continue
       }
       if (childRelative === executableName) continue // sealed by the CodeDirectory, not here
+      // A `.dylib` is signed in its own right AND sealed as a resource — the reference signer's
+      // `should_hash_resource` only exempts files *inside* a nested bundle, not the dylib itself.
+      if (name.endsWith(".dylib")) libraries.push(childRelative)
       resources.push({ path: childRelative, bytes: readBytes(`${bundlePath}/${childRelative}`) })
     }
   }
-  walk("")
+  walk("", "")
 
   resources.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   nested.sort()
-  return { resources, nested }
+  libraries.sort()
+  return { resources, nested, libraries }
 }
 
 /** What a bundle contains right now: the executable name plus everything `collectResources` finds. */
@@ -148,11 +176,6 @@ export interface SignBundleOptions {
   identifier: string
   /** Fixed in tests so the output is reproducible. */
   signingTime?: Date
-  /**
-   * The profile a nested bundle should be signed with. Defaults to the same profile, which is only
-   * right when that profile's identifier is a wildcard.
-   */
-  profileForNested?: (bundleIdentifier: string) => ProvisioningProfile
   /** Called after each bundle is signed, for progress. */
   onBundle?: (path: string, identifier: string) => void
 }
@@ -164,20 +187,51 @@ export interface SignedBundle {
   originalIdentifier: string
   cdhash: string
   nested: SignedBundle[]
+  /** The identifiers the `.dylib` files in this bundle were signed under. */
+  libraries: string[]
 }
 
 /**
- * Signs a bundle in place.
+ * Signs a bundle in place, nested bundles first.
  *
- * `originalHostIdentifier` and `originalIdentifier` let a nested bundle work out what its new
- * identifier should be, since a plugin's identifier is derived from its host's rather than chosen.
+ * What each kind of bundle is given is the reference implementation's rule (`isideload`'s `sign.rs`
+ * over `apple-codesign-quick`'s `bundle.rs`) rather than a per-case guess:
+ *
+ *   * the application — the identifier it was given, the profile, and the entitlements cut for it;
+ *   * an app extension — the identifier derived from its host's, a copy of the host's profile (a host
+ *     reads an extension's copy back), and the host's entitlements;
+ *   * a framework — neither a profile nor anything but an empty entitlements dictionary;
+ *   * a `.dylib` — signed on its own, under its own file name;
+ *   * and every nested bundle's files, executable and envelope are sealed into its host's envelope.
  */
-export function signBundle(
+export function signBundle(bundlePath: string, options: SignBundleOptions): SignedBundle {
+  return signOne(bundlePath, options, null).signed
+}
+
+/** A signed bundle, plus what it contributes to the envelope of the bundle holding it. */
+interface SignedBundleResult {
+  signed: SignedBundle
+  contributions: ResourceEntry[]
+}
+
+/** `_CodeSignature`, where a bundle's envelope lives. */
+const CODE_SIGNATURE_DIR = "_CodeSignature"
+
+/** What a nested bundle takes from the bundle it sits in. */
+interface HostContext {
+  /** The identifier the host had before this run; a plugin's identifier is derived from it. */
+  identifierBefore: string
+  /** The host's profile, copied into each extension. */
+  profile: Bytes
+  /** The host's entitlements, which each extension is signed with. */
+  entitlements: PlistDict
+}
+
+function signOne(
   bundlePath: string,
   options: SignBundleOptions,
-  originalHostIdentifier?: string,
-  originalIdentifier?: string,
-): SignedBundle {
+  host: HostContext | null,
+): SignedBundleResult {
   // The executable name and the nested bundles come from the Info.plist as it is now; the
   // resource list is gathered AFTER the writes below, because the envelope has to seal the bytes
   // that will actually be in the bundle.
@@ -190,37 +244,74 @@ export function signBundle(
   if (wasIdentifier === undefined) {
     throw new BundleError(`${bundlePath}/Info.plist has no CFBundleIdentifier`)
   }
-  const nestedBefore = collectResources(bundlePath, executableName).nested
+  const layoutBefore = collectResources(bundlePath, executableName)
+  const nestedBefore = layoutBefore.nested
 
-  const identifier = originalHostIdentifier !== undefined && originalIdentifier !== undefined
-    ? nestedBundleIdentifier(options.identifier, originalHostIdentifier, originalIdentifier)
-    : options.identifier
+  // An extension's identifier follows its host's; a framework keeps its own.
+  const isExtension = bundlePath.endsWith(".appex")
+  const identifier = host === null
+    ? options.identifier
+    : isExtension
+      ? nestedBundleIdentifier(options.identifier, host.identifierBefore, wasIdentifier)
+      : wasIdentifier
 
-  // 1. nested bundles first, so the outer envelope sees their final bytes.
-  const nested: SignedBundle[] = nestedBefore.map(relative =>
-    signBundle(`${bundlePath}/${relative}`, options, identifier, wasIdentifier))
+  // What this bundle is signed with. The application's own entitlements are also what every nested
+  // bundle inherits, extensions included; a framework gets an empty dictionary rather than nothing,
+  // because the reference signer always writes slot 5.
+  const inherited = host === null
+    ? entitlementsFor(options.profile, identifier)
+    : host.entitlements
+  const signedEntitlements: PlistDict = host === null || isExtension ? inherited : {}
+  const profile = host === null ? options.profile.raw : host.profile
+  const carriesProfile = host === null || isExtension
 
-  // 2. Info.plist, because slot 1 hashes it.
-  const infoAfter = rewriteBundleIdentifier(infoBefore, identifier)
-  const infoBytes = new TextEncoder().encode(writeXml(infoAfter))
-  writeBytes(`${bundlePath}/Info.plist`, infoBytes)
+  // 1. nested bundles first, so the outer envelope sees their final bytes. Each is told what its
+  // host was before this run, which is what it derives its own identifier from.
+  const childResults = nestedBefore.map(relative =>
+    signOne(`${bundlePath}/${relative}`, options, {
+      identifierBefore: wasIdentifier, profile, entitlements: inherited,
+    }))
+  const nested: SignedBundle[] = childResults.map(result => result.signed)
 
-  // 3. the profile the entitlements come from.
-  writeBytes(`${bundlePath}/embedded.mobileprovision`, options.profile.raw)
+  // 2. the `.dylib` files, which are signed in their own right.
+  const libraries = layoutBefore.libraries.map(relative =>
+    signLibrary(`${bundlePath}/${relative}`, relative, options))
 
-  // 4. the resource envelope, gathered now that the bundle is in its final shape.
+  // 3. Info.plist, because slot 1 hashes it. Written only when the identifier actually moves, so a
+  // framework's file keeps the bytes it shipped with.
+  if (identifier !== wasIdentifier) {
+    writeBytes(`${bundlePath}/Info.plist`,
+      new TextEncoder().encode(writeXml(rewriteBundleIdentifier(infoBefore, identifier))))
+  }
+
+  // 4. the profile, which only the application and its extensions carry.
+  if (carriesProfile) writeBytes(`${bundlePath}/embedded.mobileprovision`, profile)
+
+  // 5. the resource envelope, gathered now that the bundle is in its final shape. Whatever an
+  // earlier signer left in `_CodeSignature` goes first: a stray `ResourceRules.plist` would survive
+  // unsealed, and a device reads that as a sealed resource gone missing.
+  const infoBytes = readBytes(`${bundlePath}/Info.plist`)
   const layout = collectResources(bundlePath, executableName)
-  const envelope = buildCodeResources(layout.resources)
+  // A nested bundle's files are sealed one by one, re-rooted under this bundle, and so are its
+  // executable and its own envelope. The reference signer's `merge_sub_bundle_resources` does
+  // exactly this; leaving them out was this project's own guess, and it was wrong.
+  const sealed: ResourceEntry[] = [...layout.resources]
+  childResults.forEach((result, index) => {
+    for (const entry of result.contributions) {
+      sealed.push({ path: `${nestedBefore[index]}/${entry.path}`, bytes: entry.bytes })
+    }
+  })
+  const envelope = buildCodeResources(sealed)
   const envelopeBytes = new TextEncoder().encode(writeXml(envelope.envelope))
-  const codeSignatureDir = `${bundlePath}/_CodeSignature`
-  if (!fs().existsSync(codeSignatureDir)) fs().createDirectorySync(codeSignatureDir, true)
+  const codeSignatureDir = `${bundlePath}/${CODE_SIGNATURE_DIR}`
+  if (fs().existsSync(codeSignatureDir)) fs().removeSync(codeSignatureDir)
+  fs().createDirectorySync(codeSignatureDir, true)
   writeBytes(`${codeSignatureDir}/CodeResources`, envelopeBytes)
 
-  // 5. the executable, last.
+  // 6. the executable, last.
   const executablePath = `${bundlePath}/${executableName}`
-  const entitlements = entitlementsFor(options.profile, identifier)
   const signed = signExecutable(executablePath, {
-    entitlements,
+    entitlements: signedEntitlements,
     infoPlist: infoBytes,
     codeResources: envelopeBytes,
     certificate: options.certificate,
@@ -232,27 +323,67 @@ export function signBundle(
 
   options.onBundle?.(bundlePath, identifier)
 
+  // What this bundle gives the envelope of the bundle it sits in.
+  const contributions: ResourceEntry[] = [
+    ...layout.resources,
+    { path: executableName, bytes: readBytes(executablePath) },
+    { path: `${CODE_SIGNATURE_DIR}/CodeResources`, bytes: envelopeBytes },
+  ]
+
   return {
-    path: bundlePath,
-    identifier,
-    originalIdentifier: wasIdentifier,
-    cdhash: signed.cdhash,
-    nested,
+    signed: {
+      path: bundlePath,
+      identifier,
+      originalIdentifier: wasIdentifier,
+      cdhash: signed.cdhash,
+      nested,
+      libraries,
+    },
+    contributions,
   }
 }
 
+/**
+ * Signs one `.dylib` in place, the way the reference signer does: the file's own name is its
+ * identifier (`TweakLoader.dylib`, extension and all), it carries an empty entitlements dictionary,
+ * and it has neither an `Info.plist` nor a resource envelope of its own — it is a file, not a bundle.
+ */
+function signLibrary(path: string, relative: string, options: SignBundleOptions): string {
+  const identifier = relative.slice(relative.lastIndexOf("/") + 1)
+  signExecutable(path, {
+    entitlements: {},
+    infoPlist: null,
+    codeResources: null,
+    certificate: options.certificate,
+    chain: options.chain,
+    privateKey: options.privateKey,
+    identifier,
+    ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
+  })
+  return identifier
+}
+
 export interface SignExecutableOptions {
-  /** What the app is allowed to do, normally taken from the profile. */
+  /** What the binary is allowed to do: the profile's entitlements, or an empty dictionary. */
   entitlements: PlistDict
-  /** `Info.plist`, for slot 1. */
-  infoPlist: Bytes
-  /** `_CodeSignature/CodeResources`, for slot 3. */
-  codeResources: Bytes
+  /** `Info.plist`, for slot 1. Null for a file that is not a bundle, such as a dylib. */
+  infoPlist: Bytes | null
+  /** `_CodeSignature/CodeResources`, for slot 3. Null for a file that is not a bundle. */
+  codeResources: Bytes | null
   certificate: Bytes
   chain?: Bytes[]
   privateKey: RsaPrivateKey
   identifier: string
   signingTime?: Date
+}
+
+/**
+ * `execSegFlags` by what the file IS, which is what a real signer writes: an executable that may run
+ * unsigned code is 0x11, a library is 0. Both were measured off real artifacts, and the reference
+ * signer composes the same bits from the entitlements.
+ */
+function execSegFlagsForFile(entitlements: PlistDict, fileType: number): bigint {
+  return execSegFlagsFor(entitlements, (MH_FILE_TYPE as Record<number, string>)[fileType] === "executable")
 }
 
 /**
@@ -272,27 +403,23 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
   const text = macho.segments.find(segment => segment.name === "__TEXT")
   if (text === undefined) throw new BundleError("this Mach-O has no __TEXT segment")
 
-  // Where the signature will go, which is what `codeLimit` must be.
-  const location = codeSignatureOffset(macho)
-  if (!location.exists) {
-    throw new BundleError(
-      `${path} has no LC_CODE_SIGNATURE to replace; adding one needs a new load command, which ` +
-      `this does not do`,
-    )
-  }
-  const codeLimit = location.offset
+  // Where the signature goes, which is what `codeLimit` must be. A binary that has never been
+  // signed gets its `LC_CODE_SIGNATURE` installed by the attach step.
+  const codeLimit = codeSignatureOffset(macho).offset
 
-  const requirement = buildDesignatedRequirement({ identifier: options.identifier })
+  // The reference signer writes an empty requirements superblob; see `emptyRequirements`.
+  const requirement = emptyRequirements()
 
   const blobsFor = (cms: Bytes | null) => buildSignatureBlobs({
     identifier: options.identifier,
     entitlements: options.entitlements,
+    derEntitlements: (MH_FILE_TYPE as Record<number, string>)[macho.header.fileType] === "executable",
     requirements: requirement,
     codeLimit,
     executableSegment: {
       base: text.fileOffset,
       limit: text.fileSize,
-      flags: EXEC_SEG_FLAGS_EXECUTABLE,
+      flags: execSegFlagsForFile(options.entitlements, macho.header.fileType),
     },
     cms,
     flags: 0,

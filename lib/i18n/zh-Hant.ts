@@ -127,11 +127,34 @@ export const zhHant: Catalog = {
   "step.pair.paired": "已配對：{deviceName}（{udid}）",
 
   "step.install.title": "安裝 SideStore",
-  "step.install.summary": "下載、簽署，然後安裝",
+  "step.install.summary": "把 IPA 簽好，再從裝置連線裝上去",
   "step.install.guide":
-    "應用程式會從 SideStore 的發行版下載，用你自己的開發憑證簽署，\n" +
-    "再透過裝置連線安裝。",
-  "step.install.blocked": "正在等待傳輸與簽署模組。",
+    "你指定的 .ipa 會用你自己的開發憑證簽署，再安裝到這台手機已配對的裝置上。\n" +
+    "這個腳本不幫你下載任何東西：.ipa 要自己帶來。",
+
+  "install.noReflection": "找不到反射位址，沒有東西可以連到裝置。請重跑第一個步驟。",
+  "install.notPaired": "這台手機還沒跟裝置配對。請先跑配對步驟。",
+  "install.noTeam": "沒有存下開發團隊。請先跑簽名身分步驟。",
+  "install.noFileManager": "這個建置沒有檔案權限，讀不到 IPA。",
+  "install.noBundleId": "那個 IPA 的 Info.plist 沒有 CFBundleIdentifier。",
+  "install.ipa.title": "要安裝的 .ipa 路徑",
+  "install.cancelled": "已取消：沒有給 IPA。",
+  "install.ipaMissing": "{path} 沒有這個檔案。",
+  "install.unpacking": "正在解開 {path}…",
+  "install.unpacked": "已解開 {identifier} {version}。",
+  "install.deviceAdded": "已把這台 iPhone 註冊到你的團隊（{udid}）。",
+  "install.deviceKnown": "這台 iPhone 已經註冊過了（{udid}）。",
+  "install.appIdAdded": "已建立 App ID {identifier}。",
+  "install.appIdKnown": "App ID {identifier} 已經存在。",
+  "install.profile": "已取得它的描述檔「{name}」。",
+  "install.profileWithoutDevice":
+    "那個描述檔沒有列出這台 iPhone（{udid}）。Apple 不知道這台裝置之前，裝置會拒絕安裝。",
+  "install.signedBundle": "已簽署 {path}（識別碼 {identifier}）。",
+  "install.signed": "已簽署 {bundles} 個 bundle、{libraries} 支 dylib。",
+  "install.connecting": "正在開啟裝置連線（{address}）…",
+  "install.progress": "{phase}：{percent}%",
+  "install.installed": "{bundle} 已安裝（上傳 {files} 個檔案）。",
+  "install.done": "{name} {version} 已經在你手機上了。",
 
   "tools.planned": "尚未移植",
   "tools.note":

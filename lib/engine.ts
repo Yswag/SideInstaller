@@ -13,12 +13,15 @@ import {
   selectIdentity, signInForDeveloperToken, verdictFor,
   type DeveloperCertificate, type ProvisioningUrls, type Team,
 } from "./apple"
-import { signBundle } from "./sign"
-import { unpackIpa } from "./util"
+import { signBundle, parseProvisioningProfile } from "./sign"
 import {
-  PairSetupHost, PairStore, SocketPeer, PAIRABLE_HOST_TYPE,
+  AfcClient, InstallationProxy, SERVICES, deployBundle, openDeviceLink,
+} from "./rsd"
+import {
+  PairSetupHost, PairStore, SocketPeer,
   pairableHostTxt, publishPairableHost,
 } from "./rpp"
+import { asDict, parsePlist, str, unpackIpa } from "./util"
 
 export type StepId = string
 
@@ -36,6 +39,8 @@ export type Translate = (key: TranslationKey, params?: Record<string, string | n
 
 export interface EngineContext {
   say: (key: TranslationKey, params?: Record<string, string | number>, level?: LogLevel) => void
+  /** Raw device output, which no catalogue should pretend to phrase. Redacted, like everything else. */
+  sayRaw: (text: string, level?: LogLevel) => void
   /** Resolves a catalogue key, for the bits that build their own text. */
   t: Translate
   /** Absolute path of the project directory, for modules that need to write files. */
@@ -209,6 +214,7 @@ export class Engine {
 
     const ctx: EngineContext = {
       say: (key, params, level) => this.say(key, params, level),
+      sayRaw: (text, level) => this.sayRaw(text, level),
       t: this.t,
       directory: this.directory,
     }
@@ -458,6 +464,9 @@ export const reflectionStep: StepDefinition = {
         : s.resolvedAddresses?.length ? s.resolvedAddresses : s.addresses ?? []
       const v4 = pool.find(a => /^\d+\.\d+\.\d+\.\d+$/.test(a))
       if (s.effectiveStatus === "active" && v4 !== undefined) {
+        // The gates after this one need the address: the tunnel and remoted are reached at the
+        // reflection, not at the loopback alias.
+        Storage.set("reflection.address", v4)
         ctx.say("reflection.activeAt", { address: v4 }, "ok")
         return
       }
@@ -728,6 +737,9 @@ export const pairStep: StepDefinition = {
 
     // 7. Save pairing file
     store.save(paired.file)
+    // The install step registers this device with the team, so the UDID has to outlive the step.
+    Storage.set("device.udid", paired.device.udid)
+    Storage.set("device.name", paired.device.name.length > 0 ? paired.device.name : "iPhone")
     ctx.say("step.pair.paired", { deviceName: paired.device.name, udid: paired.device.udid })
 
     // Cleanup
@@ -737,16 +749,137 @@ export const pairStep: StepDefinition = {
   },
 }
 
+/**
+ * What an IPA says about itself: enough to cut an App ID for it and to report what was installed.
+ * Read the way the signer reads it, from the unpacked `Info.plist`.
+ */
+function appInfoAt(appPath: string): { identifier: string, version: string, name: string } {
+  const manager: any = (globalThis as any).FileManager
+  if (manager === undefined) throw new StepError("install.noFileManager")
+  const raw = manager.readAsBytesSync(`${appPath}/Info.plist`)
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+  const info = asDict(parsePlist(bytes))
+  const identifier = str(info, "CFBundleIdentifier")
+  if (identifier === undefined) throw new StepError("install.noBundleId")
+  const version = str(info, "CFBundleShortVersionString") ?? "?"
+  const name = str(info, "CFBundleDisplayName") ?? str(info, "CFBundleName") ?? identifier
+  return { identifier, version, name }
+}
+
+/**
+ * The last gate: put the signed application on the device.
+ *
+ * It is the only step that needs everything the others produced — a live reflection, an account with
+ * a certificate, a paired device — and the only one that spends Apple's quota. The App ID it cuts
+ * is `<the IPA's bundle id>.<team id>`, which is the identifier a sideloaded app is known by and
+ * what makes the plugins' identifiers follow it.
+ */
 export const installStep: StepDefinition = {
   id: "install",
   titleKey: "step.install.title",
   summaryKey: "step.install.summary",
   guideKey: "step.install.guide",
-  blockedKey: "step.install.blocked",
   async run(ctx) {
-    // TODO: This needs reflectionStep to store the reflected IP
-    // TODO: Need to understand the openRSDTunnel API
-    throw new Error("installStep: architecture refactor in progress — check back after boundaries are settled")
+    // What the steps before this one left behind. Each of these is a fact the person can go and fix.
+    const address = (Storage.get<string>("reflection.address") ?? "").trim()
+    if (address === "") throw new StepError("install.noReflection")
+    const udid = (Storage.get<string>("device.udid") ?? "").trim()
+    if (udid === "") throw new StepError("install.notPaired")
+    const deviceName = (Storage.get<string>("device.name") ?? "iPhone").trim()
+    const email = (Storage.get<string>("signin.email") ?? "").trim()
+    if (email === "") throw new StepError("identity.noAccount")
+    const teamId = (Storage.get<string>("developer.teamId") ?? "").trim()
+    if (teamId === "") throw new StepError("install.noTeam")
+
+    // 1. the IPA. Asked for rather than searched for: which app to install is a decision, and this
+    // project does not download one yet.
+    const remembered = (Storage.get<string>("install.ipaPath") ?? "").trim()
+    const chosen = await ask(ctx, "install.ipa.title", remembered, false)
+    if (chosen === null || chosen.trim() === "") throw new StepError("install.cancelled")
+    const ipaPath = chosen.trim()
+    Storage.set("install.ipaPath", ipaPath)
+
+    const manager: any = (globalThis as any).FileManager
+    if (manager === undefined) throw new StepError("install.noFileManager")
+    if (!manager.existsSync(ipaPath)) throw new StepError("install.ipaMissing", { path: ipaPath })
+
+    // 2. unpack it, and learn what it calls itself.
+    ctx.say("install.unpacking", { path: ipaPath })
+    const unpacked = await unpackIpa(ipaPath, `${manager.temporaryDirectory}/sideinstaller-install`)
+    const app = appInfoAt(unpacked.appPath)
+    ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
+
+    // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
+    // only place in the flow that spends the account's quota.
+    const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+    const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
+    if (client === null) throw new StepError("identity.noSession", { email })
+
+    const identifier = `${app.identifier}.${teamId}`
+    const registration = await client.ensureDeviceRegistered(teamId, deviceName, udid)
+    ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
+
+    const listing = await client.listAppIds(teamId)
+    const known = listing.appIds.find(appId => appId.identifier === identifier)
+    const appId = known ?? await client.addAppId(teamId, identifier, app.name)
+    ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
+
+    const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
+    const profile = parseProvisioningProfile(reply.encodedProfile)
+    ctx.say("install.profile", { name: profile.name ?? reply.filename })
+    if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
+      // The profile is the device's own account of who may run this app, so this is worth saying
+      // before the device has to say it.
+      ctx.say("install.profileWithoutDevice", { udid }, "warn")
+    }
+
+    // 4. sign it, with the certificate that belongs to the key this account already has.
+    const { key } = await loadOrCreateSigningKey(email)
+    const identity = await ensureSigningIdentity(client, teamId, key, {
+      onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
+    })
+    ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
+      name: certificateLabel(identity.certificate),
+    })
+    const signed = signBundle(unpacked.appPath, {
+      profile,
+      certificate: identity.certificateDer,
+      privateKey: key,
+      identifier,
+      onBundle: (path, bundleIdentifier) => ctx.say("install.signedBundle", {
+        path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
+        identifier: bundleIdentifier,
+      }),
+    })
+    ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
+
+    // 5. the tunnel, then the two services an install uses: AFC to stage the bundle and
+    // installation_proxy to ask for it to be installed.
+    ctx.say("install.connecting", { address })
+    const device = await openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
+    try {
+      const afc = await AfcClient.connect(await device.open(SERVICES.afc), "afc")
+      const installer = await InstallationProxy.connect(
+        await device.open(SERVICES.installationProxy), "installer")
+
+      let lastDecile = -1
+      const deployed = await deployBundle(unpacked.appPath, afc, installer, {
+        bundleName: unpacked.bundleName,
+        onProgress: (phase, done, total) => {
+          // One line per tenth: enough to see it moving, not enough to bury the log.
+          if (total <= 0) return
+          const decile = Math.floor((done / total) * 10)
+          if (decile === lastDecile) return
+          lastDecile = decile
+          ctx.say("install.progress", { percent: decile * 10, phase })
+        },
+      })
+      ctx.say("install.installed", { bundle: unpacked.bundleName, files: deployed.files })
+    } finally {
+      await device.close()
+    }
+
+    ctx.say("install.done", { name: app.name, version: app.version }, "ok")
   },
 }
 

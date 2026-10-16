@@ -17,6 +17,24 @@ export const FAT_CIGAM = 0xbebafeca
 export const LC_SEGMENT = 0x1
 export const LC_SEGMENT_64 = 0x19
 export const LC_CODE_SIGNATURE = 0x1d
+export const LC_UUID = 0x1b
+
+/**
+ * The file's `LC_UUID` as lowercase hex, or null when it has none.
+ *
+ * A real signer puts it in the identifier of a binary that has no bundle: LiveContainer's own
+ * `TweakLoader.dylib` shipped as `TweakLoader-55554944adee1f7e97a0346b93e412bab55cbbd0`, whose tail
+ * is exactly this value.
+ */
+export function machoUuid(macho: MachO, bytes: Bytes): string | null {
+  const command = macho.commands.find(entry => entry.command === LC_UUID)
+  if (command === undefined || command.size < 24) return null
+  const at = macho.base + command.offset + 8
+  if (at + 16 > bytes.length) return null
+  let out = ""
+  for (let i = 0; i < 16; i++) out += bytes[at + i].toString(16).padStart(2, "0")
+  return out
+}
 
 /** The file types worth naming. */
 export const MH_FILE_TYPE = {
@@ -74,6 +92,13 @@ export class MachO {
     readonly header: MachOHeader,
     readonly commands: LoadCommand[],
     readonly segments: Segment[],
+    /**
+     * The lowest section offset in the slice, or null when no section has one.
+     *
+     * Room for a new load command ends here: the header and its commands live inside the first
+     * segment, and a section's data is what follows. Slice-relative, like every other Mach-O offset.
+     */
+    readonly firstSectionOffset: number | null,
   ) {}
 
   /**
@@ -137,6 +162,11 @@ export class MachO {
 
     const commands: LoadCommand[] = []
     const segments: Segment[] = []
+    let firstSectionOffset: number | null = null
+    const noteSection = (offset: number) => {
+      if (offset <= 0) return
+      if (firstSectionOffset === null || offset < firstSectionOffset) firstSectionOffset = offset
+    }
     let at = base + headerSize
     for (let i = 0; i < header.nCommands; i++) {
       const command = u32(at)
@@ -147,30 +177,43 @@ export class MachO {
       commands.push({ command, offset: at - base, size })
 
       if (command === LC_SEGMENT_64 && is64) {
+        const sections = u32(at + 64)
         segments.push({
           name: fromUtf8(file.subarray(at + 8, at + 24)).replace(/\0.*$/, ""),
           vmAddress: u64(at + 24),
           vmSize: u64(at + 32),
           fileOffset: u64(at + 40),
           fileSize: u64(at + 48),
-          sections: u32(at + 64),
+          sections,
           commandOffset: at - base,
         })
+        // section_64: sectname 16 + segname 16 + addr/size 8+8, then `offset` as a u32.
+        for (let s = 0; s < sections; s++) {
+          const section = at + 72 + s * 80
+          if (section + 52 > file.length) break
+          noteSection(u32(section + 48))
+        }
       } else if (command === LC_SEGMENT && !is64) {
+        const sections = u32(at + 48)
         segments.push({
           name: fromUtf8(file.subarray(at + 8, at + 24)).replace(/\0.*$/, ""),
           vmAddress: BigInt(u32(at + 24)),
           vmSize: BigInt(u32(at + 28)),
           fileOffset: BigInt(u32(at + 32)),
           fileSize: BigInt(u32(at + 36)),
-          sections: u32(at + 48),
+          sections,
           commandOffset: at - base,
         })
+        for (let s = 0; s < sections; s++) {
+          const section = at + 56 + s * 68
+          if (section + 44 > file.length) break
+          noteSection(u32(section + 40))
+        }
       }
       at += size
     }
 
-    return new MachO(file, base, header, commands, segments)
+    return new MachO(file, base, header, commands, segments, firstSectionOffset)
   }
 
   /** The LC_CODE_SIGNATURE payload location, in FILE offsets (not slice-relative). */

@@ -124,14 +124,39 @@ export const en = {
   "step.pair.running_setup": "Running pair-setup…",
   "step.pair.pin_displayed": "PIN displayed: {pin}",
   "step.pair.paired": "Paired: {deviceName} ({udid})",
-  "step.pair.blocked": "Waiting on the pairing module.",
 
   "step.install.title": "Install SideStore",
-  "step.install.summary": "Download, sign, then install",
+  "step.install.summary": "Sign the IPA, then install it over the device link",
   "step.install.guide":
-    "The app is downloaded from the SideStore release, signed with your own development\n" +
-    "certificate, then installed over the device link.",
-  "step.install.blocked": "Waiting on the transport and signing modules.",
+    "The .ipa you point at is signed with your own development certificate and installed on the\n" +
+    "device this phone is paired with. Nothing is downloaded for you: bring the .ipa yourself.",
+
+  "install.noReflection":
+    "The reflected address is missing, so there is nothing to reach the device at. Run the first " +
+    "step again.",
+  "install.notPaired": "This phone is not paired with the device yet. Run the pairing step first.",
+  "install.noTeam": "No developer team is stored. Run the signing-identity step first.",
+  "install.noFileManager": "This build has no file access, so the IPA cannot be read.",
+  "install.noBundleId": "That IPA's Info.plist has no CFBundleIdentifier.",
+  "install.ipa.title": "Path of the .ipa to install",
+  "install.cancelled": "Cancelled: no IPA was given.",
+  "install.ipaMissing": "There is no file at {path}.",
+  "install.unpacking": "Unpacking {path}…",
+  "install.unpacked": "Unpacked {identifier} {version}.",
+  "install.deviceAdded": "Registered this iPhone with your team ({udid}).",
+  "install.deviceKnown": "This iPhone was already registered ({udid}).",
+  "install.appIdAdded": "Created the App ID {identifier}.",
+  "install.appIdKnown": "The App ID {identifier} already exists.",
+  "install.profile": "Took the profile “{name}” for it.",
+  "install.profileWithoutDevice":
+    "That profile does not list this iPhone ({udid}). The device will refuse the install unless " +
+    "Apple has been told about it.",
+  "install.signedBundle": "Signed {path} as {identifier}.",
+  "install.signed": "Signed {bundles} bundle(s) and {libraries} dylib(s).",
+  "install.connecting": "Opening the device link at {address}…",
+  "install.progress": "{phase}: {percent}%",
+  "install.installed": "{bundle} is installed ({files} files uploaded).",
+  "install.done": "{name} {version} is on your iPhone.",
 
   "tools.planned": "Not ported yet",
   "tools.note":

@@ -1,0 +1,127 @@
+// Reaching the device: the RSD tunnel, and one connection per service.
+//
+// The transport is the app's, not ours — `VPN.localDevVPN.openRSDTunnel` speaks TLS-PSK over the
+// reflection, and what it returns has `connect({ port })`, a byte pipe to a port on the device.
+// Getting there takes the three steps `dev/probe-pair.ts` proved on a real device: pair-verify
+// against remoted on 49152, `createListener` for a port the device opens for us, then the tunnel.
+//
+// The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
+// table, and every service after that is another `connect({ port })` to a port from that table.
+import { PairStore, PairVerifyClient, SocketPeer, StreamChannel } from "../rpp"
+import { randomBytes, type Bytes } from "../util"
+import { RsdClient, requireService, type RsdHandshake } from "./rsd"
+import type { ByteStream } from "./stream"
+
+/** remoted's remote-pairing port, which the reflection carries. */
+export const REMOTED_PORT = 49152
+
+/** What `VPN.localDevVPN.openRSDTunnel(...)` hands back, as far as this needs it. */
+export interface RsdTunnel {
+  getState(): Promise<{ state?: string, serverAddress?: string, rsdPort?: number }>
+  connect(options: { port: number }): Promise<ByteStream> | ByteStream
+  close(): Promise<void>
+}
+
+export interface OpenDeviceOptions {
+  /** The reflected IPv4 alias, which is where remoted and the tunnel are reached. */
+  address: string
+  /** How long any single step may take. */
+  stepTimeoutMs?: number
+  /** Progress, in the caller's words. */
+  onStep?: (message: string) => void
+}
+
+export interface DeviceLink {
+  /** The service table the device answered with. */
+  handshake: RsdHandshake
+  /** A fresh connection to one service, by the name the table uses (`SERVICES.*`). */
+  open: (serviceName: string) => Promise<ByteStream>
+  /** Closes the tunnel. The caller's other connections die with it. */
+  close: () => Promise<void>
+}
+
+/**
+ * Opens the tunnel to the paired device and does the RSD handshake.
+ *
+ * The pairing file has to be the one `pairStep` saved: pair-verify authenticates the host by the
+ * key inside it, and the device by the IRK it kept.
+ */
+export async function openDeviceLink(options: OpenDeviceOptions): Promise<DeviceLink> {
+  const timeoutMs = options.stepTimeoutMs ?? 20_000
+  const say = options.onStep ?? (() => {})
+  const store = new PairStore()
+
+  const file = store.load()
+  if (file === null) throw new Error("this device is not paired: there is no pairing file to verify with")
+  const identity = await store.identity()
+  const signingKey = await store.signingKey(identity)
+
+  // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK, which is
+  // a convention, not a derivation: dev/probe-pair.ts confirmed it on a real device.
+  say("connecting to remoted")
+  const net = require("node:net")
+  const socket = net.createConnection({ host: options.address, port: REMOTED_PORT })
+  await within(timeoutMs, "connecting to remoted", new Promise<void>((resolve, reject) => {
+    socket.once("connect", () => resolve())
+    socket.once("error", reject)
+  }))
+
+  const peer = new SocketPeer(socket)
+  const verified = await within(timeoutMs, "pair-verify",
+    new PairVerifyClient({ file, signingKey }, peer).run())
+  say("pair-verified")
+
+  // 2. the port the device opens for the tunnel.
+  const channel = await StreamChannel.connect(verified.preSharedKey, peer)
+  const listenerPort = await within(timeoutMs, "createListener",
+    channel.createListener(verified.preSharedKey))
+  say(`the device opened a tunnel listener on ${listenerPort}`)
+
+  // 3. the tunnel itself.
+  const vpn: any = (globalThis as any).VPN
+  if (vpn === undefined) throw new Error("this build has no VPN API")
+  const tunnel: RsdTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
+    vpn.localDevVPN.openRSDTunnel({
+      host: options.address,
+      port: listenerPort,
+      preSharedKey: verified.preSharedKey,
+    }))
+  const state = await tunnel.getState()
+  if (typeof state.rsdPort !== "number") {
+    throw new Error(`the tunnel reported no RSD port: ${JSON.stringify(state)}`)
+  }
+  say(`tunnel up — RSD on port ${state.rsdPort} at ${state.serverAddress ?? options.address}`)
+
+  // 4. the control connection, whose reply carries the service table. The UUID is ours to pick.
+  const control = await tunnel.connect({ port: state.rsdPort })
+  const handshake = await within(timeoutMs, "the RSD handshake",
+    RsdClient.connect(control as ByteStream, randomBytes(16) as Bytes))
+  say(`the device advertised ${handshake.services.size} services`)
+
+  try { socket.destroy() } catch { /* remoted may have closed it already */ }
+
+  return {
+    handshake,
+    open: async serviceName => {
+      const service = requireService(handshake, serviceName)
+      return tunnel.connect({ port: service.port }) as Promise<ByteStream>
+    },
+    close: async () => {
+      try { await tunnel.close() } catch { /* the tunnel may be gone already */ }
+    },
+  }
+}
+
+/**
+ * A step cannot be allowed to hang: `setTimeout` inside a socket callback is refused by the
+ * runtime, so the timer is armed here, before anything async starts, and cancelled after.
+ */
+function within<T>(ms: number, label: string, work: Promise<T>): Promise<T> {
+  let handle: number | null = null
+  const timeout = new Promise<never>((_, reject) => {
+    handle = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)
+  })
+  return Promise.race([work, timeout]).finally(() => {
+    if (handle !== null) clearTimeout(handle)
+  })
+}
