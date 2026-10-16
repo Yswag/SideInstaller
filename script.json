@@ -1,0 +1,9 @@
+{
+  "name": "SideInstaller",
+  "icon": "arrow.down.app.fill",
+  "color": "#0A84FF",
+  "version": "0.1.0",
+  "runInApp": true,
+  "description": "Sign in with an Apple ID and install SideStore directly on this iPhone. Inspired by SideInstaller by FrizzleM.",
+  "author": { "name": "" }
+}

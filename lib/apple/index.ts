@@ -1,0 +1,34 @@
+// The apple package's public surface — the only thing outside `lib/apple` should import.
+//
+// One seam: sign an Apple ID in, and keep using what that produced. Reach an anisette server for
+// the device-attestation identity Apple demands, sign in on GrandSlam for a developer token, spend
+// that token at the developer portal — and remember it between runs, because a token belongs to the
+// anisette identity it was issued for.
+//
+// Everything else in this directory is implementation, deliberately unexported here: the SRP legs,
+// the plist and JSON body helpers, the anisette slot table, app-token parsing, the portal's request
+// envelopes. Tests that need those reach in directly from `dev/`.
+//
+// `identity.ts` — the signing key, and the certificate Apple issues for it — is not part of this
+// surface yet: nothing outside `dev/` calls it. It joins when the install pipeline needs it.
+
+// --- why the calls can fail --------------------------------------------------------------------
+
+export { AppleHttpError, GrandSlamError } from "./http"
+
+// --- anisette: the device-attestation identity, and the headers built from it -------------------
+
+export { AnisetteServer, anisetteCandidates, GSA_CLIENT_INFO, GSA_USER_AGENT, selectIdentity } from "./anisette"
+export type { ProvisioningUrls } from "./anisette"
+
+// --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
+
+export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken } from "./grandslam"
+
+// --- the developer portal, opened with a token --------------------------------------------------
+
+export { PortalClient } from "./portal"
+
+// --- the session between runs ------------------------------------------------------------------
+
+export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } from "./session"
