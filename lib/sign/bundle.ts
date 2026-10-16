@@ -10,7 +10,7 @@
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
-import { asDict, parsePlist, str, writeXml, type PlistDict } from "../util"
+import { asDict, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { attachSignature, codeSignatureOffset } from "./attach"
 import { MachO, MH_FILE_TYPE } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
@@ -170,6 +170,7 @@ export interface SignBundleOptions {
   profile: ProvisioningProfile
   /** The signer's certificate, DER. */
   certificate: Bytes
+  /** Certificates the signer's chain can be built from, DER, in any order. */
   chain?: Bytes[]
   privateKey: RsaPrivateKey
   /** The identifier to give this bundle. */
@@ -412,6 +413,7 @@ export interface SignExecutableOptions {
   /** `_CodeSignature/CodeResources`, for slot 3. Null for a file that is not a bundle. */
   codeResources: Bytes | null
   certificate: Bytes
+  /** Certificates the signer's chain can be built from, DER, in any order. */
   chain?: Bytes[]
   /** The signing team, which goes into the CodeDirectory. Null or absent leaves it out. */
   teamId?: string | null
@@ -473,14 +475,26 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
   })
 
   const provisional = blobsFor(null)
+  const primaryCodeDirectory = provisional.primaryCodeDirectory
+  const alternateCodeDirectory = provisional.alternateCodeDirectory
   const cms = buildCmsSignature({
-    content: provisional.primaryCodeDirectory,
+    // Both CodeDirectories, so the Apple attributes can name a SHA-1 and a SHA-256 digest of the
+    // same binary. Neither depends on the CMS, which is why the provisional build's two are the
+    // final ones.
+    codeDirectories: [
+      { algorithm: "sha1", bytes: primaryCodeDirectory },
+      { algorithm: "sha256", bytes: alternateCodeDirectory },
+    ],
     certificate: options.certificate,
     ...(options.chain !== undefined ? { chain: options.chain } : {}),
     privateKey: options.privateKey,
     ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
   })
   const blobs = blobsFor(cms.cms)
+  if (!equal(blobs.primaryCodeDirectory, primaryCodeDirectory)
+    || !equal(blobs.alternateCodeDirectory, alternateCodeDirectory)) {
+    throw new BundleError("the CMS changed the CodeDirectory it signs, so the signature would not verify")
+  }
 
   const attached = attachSignature({ file, signature: blobs.superblob })
   if (attached.codeLimit !== codeLimit) {

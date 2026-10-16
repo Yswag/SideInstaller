@@ -262,6 +262,8 @@ export interface SignatureBlobsOutput {
   cdhashSHA256: string
   /** The primary (SHA-1) CodeDirectory's bytes, which is what the CMS signs. */
   primaryCodeDirectory: Bytes
+  /** The SHA-256 alternate's bytes, which the CMS attests to alongside the primary. */
+  alternateCodeDirectory: Bytes
 }
 
 /**
@@ -356,6 +358,7 @@ export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsO
     cdhashSHA1: hex(hashOf("sha1", primary)),
     cdhashSHA256: hex(hashOf("sha256", alternate)),
     primaryCodeDirectory: primary,
+    alternateCodeDirectory: alternate,
   }
 }
 
