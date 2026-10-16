@@ -180,6 +180,10 @@ export const en = {
   "install.deviceKnown": "This iPhone was already registered ({udid}).",
   "install.appIdAdded": "Created the App ID {identifier}.",
   "install.appIdKnown": "The App ID {identifier} already exists.",
+  "install.appGroup": "Registered the App Group {identifier}.",
+  "install.appGroupAssigned": "Gave it to {appId}, so the profile grants it.",
+  "install.appGroupNotGranted":
+    "The profile came back without the App Group {identifier} (it grants: {granted}), so an app that keeps its data in a group will not launch.",
   "install.profile": "Took the profile “{name}” for it.",
   "install.entitlementsAgree": "The signature claims exactly what the profile grants.",
   "install.certificateChain":
@@ -195,7 +199,29 @@ export const en = {
   "install.connecting": "Opening the device link at {address}…",
   "install.progress": "{phase}: {percent}%",
   "install.installed": "{bundle} is installed ({files} files uploaded).",
+  "install.pairingNoTarget":
+    "Nothing in the pairing table is a file {app} reads, so none was written.",
+  "install.pairingMissing": "There is no pairing file to write. Run the pairing step first.",
+  "install.pairingWriting": "Writing {app}'s pairing file to /Documents/{path}…",
+  "install.pairingWritten": "{app} read the pairing file back: {bytes} bytes verified.",
+  "install.pairingFailed": "Couldn't write {app}'s pairing file: {reason}",
+  "install.pairingSettings":
+    "Pointed {app} at its {protocol} pairing file ({files} newer-format file(s)) and wrote /{preferences}.",
+  "install.pairingSettingsNote":
+    "{app} reads these settings as it is installed, so one that has already run picks them up when it is reinstalled or after a restart.",
+  "install.pairingLockdownIncomplete":
+    "The lockdown record lacks {keys}, so only the RPPairing record was handed over.",
+  "install.pairingNewerFormatFailed":
+    "Couldn't hand {app} the pairing file in the newer format: {reason}",
+  "install.accountWritten":
+    "Handed {app} the signing certificate: /Documents/{path} ({bytes} bytes). It imports and deletes it on first launch.",
+  "install.accountFailed":
+    "Couldn't hand {app} the signing certificate: {reason} It is installed and ready, but it will ask to resign itself on first sign-in.",
+  "install.accountNoIdentity":
+    "No provisioned anisette identity is stored, so no certificate was handed to {app}.",
   "install.done": "{name} {version} is on your iPhone.",
+  "install.trust":
+    "Before it can open: Settings › General › VPN & Device Management › your Apple ID › Trust, then open {name} from the Home Screen.",
 
   "tools.planned": "Not ported yet",
   "tools.note":

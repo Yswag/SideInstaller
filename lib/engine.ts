@@ -8,18 +8,21 @@ import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
   AnisetteServer, AppleHttpError, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
-  PortalClient, anisetteCandidates, clearSession, ensureSigningIdentity, fetchUrlBag,
-  isCredentialRejection, isSessionUsable, loadOrCreateSigningKey, loadSession, saveSession,
-  selectIdentity, signInForDeveloperToken, verdictFor,
-  type DeveloperCertificate, type ProvisioningUrls, type Team,
+  PortalClient, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
+  ensureSigningIdentity, fetchUrlBag, isCredentialRejection, isSessionUsable,
+  loadOrCreateSigningKey, loadSession, saveSession, selectIdentity, sideconfBytes,
+  signInForDeveloperToken, verdictFor,
+  type AnisetteIdentity, type DeveloperCertificate, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
 import {
-  AfcClient, InstallationProxy, SERVICES, deployBundle, openDeviceLink,
+  AfcClient, InstallationProxy, SERVICES, deployBundle, documentsPrefix, openDeviceLink,
+  pairingTargetFor, preferencesPath, seedPairingFile, writeIntoDocuments,
+  type DeviceLink, type SeedOutcome,
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
-  publishPairableHost, seesOwnPairableHost,
+  pairingFileToXml, publishPairableHost, seesOwnPairableHost,
 } from "./rpp"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
 
@@ -979,11 +982,53 @@ function appInfoAt(appPath: string): { identifier: string, version: string, name
   return { identifier, version, name }
 }
 
+/** The strings in a plist array, with anything else left out. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []
+}
+
 /**
- * SideStore's rolling "latest" release, standing in for the question "which app to install".
+ * Whether this app is a LiveContainer build carrying SideStore as its guest.
  *
- * `unpackIpa` works on a file and this step used to ask for a path. `install.ipaURL` in `Storage`
- * overrides it without a code change; the question goes back when the choice matters again.
+ * The guest's SideStore asks for the group it was built with, so that one is registered for it.
+ */
+function carriesSideStoreGuest(appPath: string): boolean {
+  const manager: any = (globalThis as any).FileManager
+  const guest = `${appPath}/Frameworks/SideStoreApp.framework/Info.plist`
+  if (manager === undefined || !manager.existsSync(guest)) return false
+  const raw = manager.readAsBytesSync(guest)
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+  const identifier = str(asDict(parsePlist(bytes)), "CFBundleIdentifier")
+  return identifier === SIDE_STORE_IDENTIFIER
+}
+
+const SIDE_STORE_IDENTIFIER = "com.SideStore.SideStore"
+
+/** The group to register for an app installed as `identifier` (`group.<identifier>`, as upstream). */
+function appGroupIdentifier(identifier: string, teamId: string, guest: boolean): string {
+  return guest ? `group.${SIDE_STORE_IDENTIFIER}.${teamId}` : `group.${identifier}`
+}
+
+/**
+ * What to write as `ALTAppGroups`, or undefined for an app that does not read the key.
+ *
+ * Those apps find their group container through it, because a re-signed app is registered under a
+ * group its own code was not built with.
+ */
+function altAppGroupsFor(
+  appIdentifier: string, groupIdentifier: string, guest: boolean,
+): string[] | undefined {
+  const readsTheKey = guest || appIdentifier === SIDE_STORE_IDENTIFIER
+    || appIdentifier === "com.rileytestut.AltStore"
+  return readsTheKey ? [groupIdentifier] : undefined
+}
+
+/**
+ * SideStore's newest release, standing in for the question "which app to install".
+ *
+ * `install.ipaURL` in `Storage` overrides it without a code change. The nightly
+ * (`releases/download/nightly/SideStore.ipa`) is the build that reads the split pairing files; this
+ * is the build a person without this project gets, and one they have run on iOS 27.
  */
 export const DEFAULT_IPA_URL = "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa"
 
@@ -1071,12 +1116,31 @@ export const installStep: StepDefinition = {
 
     const listing = await client.listAppIds(teamId)
     const known = listing.appIds.find(appId => appId.identifier === identifier)
-    const appId = known ?? await client.addAppId(teamId, identifier, app.name)
+    let appId = known ?? await client.addAppId(teamId, identifier, app.name)
     ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
+
+    // The App Group, registered and assigned before the profile is cut: a profile only grants
+    // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
+    // data in a group crashes on launch without it.
+    const guest = carriesSideStoreGuest(unpacked.appPath)
+    const groupIdentifier = appGroupIdentifier(identifier, teamId, guest)
+    const group = await client.ensureAppGroup(teamId, app.name, groupIdentifier)
+    ctx.say("install.appGroup", { identifier: group.identifier })
+    appId = await client.ensureAppGroupCapability(teamId, appId)
+    await client.assignAppGroup(teamId, group, appId.appIdId)
+    ctx.say("install.appGroupAssigned", { appId: appId.identifier })
 
     const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
     const profile = parseProvisioningProfile(reply.encodedProfile)
     ctx.say("install.profile", { name: profile.name ?? reply.filename })
+    // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
+    const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
+    if (!granted.includes(group.identifier)) {
+      ctx.say("install.appGroupNotGranted", {
+        identifier: group.identifier, granted: granted.join(", ") || "none",
+      }, "warn")
+    }
+    const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, guest)
     // What the signature will claim, next to what the profile grants: an install that fails with
     // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
     reportEntitlements(ctx, profile, identifier)
@@ -1087,7 +1151,7 @@ export const installStep: StepDefinition = {
     }
 
     // 4. sign it, with the certificate that belongs to the key this account already has.
-    const { key } = await loadOrCreateSigningKey(email)
+    const { key, jwk } = await loadOrCreateSigningKey(email)
     const identity = await ensureSigningIdentity(client, teamId, key, {
       onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
     })
@@ -1106,6 +1170,7 @@ export const installStep: StepDefinition = {
       chain,
       privateKey: key,
       identifier,
+      altAppGroups,
       onBundle: (path, bundleIdentifier) => ctx.say("install.signedBundle", {
         path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
         identifier: bundleIdentifier,
@@ -1135,12 +1200,122 @@ export const installStep: StepDefinition = {
         },
       })
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: deployed.files })
+
+      // Both services are done with, and a tunnel allows four connections at a time: the container
+      // writes below open one each.
+      await afc.disconnect()
+      await installer.disconnect()
+
+      await seedPairing(device, identifier, app.name, ctx, udid, {
+        email,
+        jwk,
+        certificateDer: identity.certificateDer,
+        // What the archive is protected with, and what the file says it is: AltStore-family apps
+        // expect the certificate's machine id, and the file carries whatever this is either way.
+        password: identity.certificate.machineId ?? MACHINE_NAME,
+        anisette: client.anisette.identity,
+      })
     } finally {
       await device.close()
     }
 
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
+    // The original app's own guide ends here, and it is not decoration: iOS opens no
+    // development-signed app until its certificate is trusted.
+    ctx.say("install.trust", { name: app.name }, "warn")
   },
+}
+
+/** What the account hand-off needs, all of it produced earlier in the step. */
+interface SeedAccount {
+  email: string
+  jwk: RsaJwk
+  certificateDer: Bytes
+  /** The archive's password, which the file carries for the app that imports it. */
+  password: string
+  anisette: AnisetteIdentity
+}
+
+/**
+ * Writes this device's pairing file into the app that was just installed.
+ *
+ * The bundle id is the one the app was signed and installed as, and a vend for anything else comes
+ * back as `ApplicationLookupFailed` from the device.
+ */
+async function seedPairing(
+  device: DeviceLink,
+  bundleId: string,
+  displayName: string,
+  ctx: EngineContext,
+  udid: string,
+  account: SeedAccount,
+): Promise<void> {
+  const target = pairingTargetFor(displayName, bundleId)
+  if (target === null) {
+    ctx.say("install.pairingNoTarget", { app: displayName })
+    return
+  }
+
+  const file = new PairStore().load()
+  if (file === null) throw new StepError("install.pairingMissing")
+
+  ctx.say("install.pairingWriting", { app: target.name, path: target.relativePath })
+  let seeded: SeedOutcome
+  try {
+    seeded = await seedPairingFile({
+      link: device,
+      bundleId,
+      target,
+      xml: pairingFileToXml(file),
+      udid,
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new StepError("install.pairingFailed", { app: target.name, reason })
+  }
+  ctx.say("install.pairingWritten", { app: target.name, bytes: seeded.bytes })
+
+  if (target.sideStoreHome !== null && seeded.activeProtocol !== null) {
+    ctx.say("install.pairingSettings", {
+      app: target.name,
+      protocol: seeded.activeProtocol,
+      files: seeded.files.length,
+      preferences: preferencesPath(target.sideStoreHome, bundleId),
+    })
+    // The app reads these settings as it is installed, so one that has already run picks them up on
+    // its next reinstall or after a restart.
+    ctx.say("install.pairingSettingsNote", { app: target.name })
+  }
+  if (seeded.missingLockdownKeys.length > 0) {
+    ctx.say("install.pairingLockdownIncomplete", { keys: seeded.missingLockdownKeys.join(", ") }, "warn")
+  }
+  if (seeded.error !== null) {
+    ctx.say("install.pairingNewerFormatFailed", { app: target.name, reason: seeded.error }, "warn")
+  }
+
+  // The certificate hand-off, last, as the original does it: without it SideStore revokes the
+  // certificate that signed it and makes its own on first sign-in.
+  if (target.sideStoreHome === null) return
+  if (account.anisette.adiPb.length === 0) {
+    ctx.say("install.accountNoIdentity", { app: target.name }, "warn")
+    return
+  }
+  const relative = `${documentsPrefix(target.sideStoreHome)}${SIDECONF_FILE_NAME}`
+  try {
+    const bytes = sideconfBytes({
+      email: account.email,
+      certificateDer: account.certificateDer,
+      jwk: account.jwk,
+      password: account.password,
+      anisetteIdentifier: account.anisette.identifier,
+      anisetteAdiBlob: account.anisette.adiPb,
+    })
+    await writeIntoDocuments(device, bundleId, relative, bytes)
+    ctx.say("install.accountWritten", { app: target.name, path: relative, bytes: bytes.length })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    ctx.say("install.accountFailed", { app: target.name, reason }, "warn")
+  }
 }
 
 export const defaultSteps: StepDefinition[] = [

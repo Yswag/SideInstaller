@@ -9,7 +9,28 @@ export { openDeviceLink, REMOTED_PORT, type DeviceLink, type RsdTunnel } from ".
 export { RsdClient, requireService, type RsdHandshake, type RsdService } from "./rsd"
 
 // AFC — file transfer
-export { AfcClient, uploadTree, parseFileInfo } from "./afc"
+export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo } from "./afc"
+
+// house_arrest — another app's container, as an AFC volume
+export { HouseArrestClient, withAppContainer, type ContainerScope, type ServiceOpener } from "./housearrest"
+export { listContainer, readFromDocuments, updateContainerPlist, writeIntoDocuments } from "./container"
+
+// Seeding another app with the pairing file
+export {
+  LOCKDOWN_FILE_NAME,
+  PAIRING_TARGETS,
+  REMOTE_FILE_NAME,
+  documentsPrefix,
+  pairingTargetFor,
+  preferencesPath,
+  seedPairingFile,
+  splitPairingRecords,
+  type PairingTarget,
+  type SeedOutcome,
+  type SideStoreHome,
+  type SplitOutcome,
+  type SplitRecords,
+} from "./pairing"
 
 // Deploy & install
 export { deployBundle, describeBundle } from "./deploy"

@@ -20,7 +20,7 @@ export { AppleHttpError, GrandSlamError } from "./http"
 // --- anisette: the device-attestation identity, and the headers built from it -------------------
 
 export { AnisetteServer, anisetteCandidates, GSA_CLIENT_INFO, GSA_USER_AGENT, selectIdentity } from "./anisette"
-export type { ProvisioningUrls } from "./anisette"
+export type { AnisetteIdentity, ProvisioningUrls } from "./anisette"
 
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 
@@ -29,12 +29,21 @@ export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken 
 // --- the developer portal, opened with a token --------------------------------------------------
 
 export { PortalClient } from "./portal"
-export type { DeveloperCertificate, Team } from "./portal"
+export type { AppGroup, AppId, DeveloperCertificate, Team } from "./portal"
 
 // --- the signing identity: the key we keep, and the certificate Apple issues for it -------------
 
-export { ensureSigningIdentity, loadOrCreateSigningKey } from "./identity"
+export { ensureSigningIdentity, loadOrCreateSigningKey, MACHINE_NAME } from "./identity"
 
 // --- the session between runs ------------------------------------------------------------------
 
 export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } from "./session"
+
+// --- the account hand-off: what SideStore imports to reuse our certificate ---------------------
+
+export { buildSideconf, sideconfBytes, SIDECONF_FILE_NAME } from "./sideconf"
+export type { SideconfOptions } from "./sideconf"
+
+// --- what a caller writes with: the sign package's key types -----------------------------------
+
+export type { RsaJwk } from "../sign"

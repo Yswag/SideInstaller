@@ -23,6 +23,11 @@ export type { CsrAttribute, CsrKey } from "./csr"
 export { certificatePublicKey } from "./asn1"
 export type { RsaPublicKey } from "./asn1"
 
+// --- the key, as a PKCS#12 SideStore can import --------------------------------------------
+
+export { buildPkcs12, completeRsaNumbers, pkcs12Key, MAC_ITERATIONS, PBKDF2_ITERATIONS, PKCS12_ID_MAC } from "./p12"
+export type { Pkcs12Options, RsaNumbers } from "./p12"
+
 // --- profile --------------------------------------------------------------------------------
 
 export { parseProvisioningProfile, entitlementsFor, ProvisioningError } from "./provisioning"

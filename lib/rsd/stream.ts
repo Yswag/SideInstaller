@@ -14,6 +14,11 @@ import { parsePlist, writeXml, type PlistDict, type PlistValue } from "../util"
 export interface ByteStream {
   read(maximum?: number): Promise<Bytes | null>
   write(bytes: Bytes | ArrayBuffer): Promise<void>
+  /**
+   * Closes this connection without touching the tunnel. A tunnel allows four connections at a
+   * time, so a service that is done is closed rather than held to the end of the step.
+   */
+  close?(): Promise<void>
 }
 
 /** Adapts a node:net socket to `ByteStream`, for tests and for any non-tunnel use. */
@@ -94,6 +99,10 @@ export class TunnelStream implements ByteStream {
     for (let offset = 0; offset < view.length; offset += TUNNEL_MAX_TRANSFER) {
       await this.connection.write(view.subarray(offset, offset + TUNNEL_MAX_TRANSFER))
     }
+  }
+
+  async close(): Promise<void> {
+    if (this.connection.close !== undefined) await this.connection.close()
   }
 }
 

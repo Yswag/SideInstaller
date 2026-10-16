@@ -39,6 +39,15 @@ export const AFC_OPCODE = {
 
 export type AfcOpcode = typeof AFC_OPCODE[keyof typeof AFC_OPCODE]
 
+/** AFC's own status codes, as the device numbers them (the reference's `AfcError`). */
+export const AFC_ERROR = {
+  InvalidArg: 7n,
+  ObjectNotFound: 8n,
+  ObjectIsDir: 9n,
+  PermDenied: 10n,
+  ObjectExists: 16n,
+} as const
+
 export const AFC_MODE = {
   RdOnly: 0x01n,
   Rw: 0x02n,
@@ -162,6 +171,11 @@ export class AfcClient {
   /** Wraps an already-open AFC connection (house_arrest hands one back after a vend). */
   static fromStream(stream: ByteStream): AfcClient {
     return new AfcClient(stream)
+  }
+
+  /** Closes the connection this client reads and writes on, when the transport has one. */
+  async disconnect(): Promise<void> {
+    if (this.stream.close !== undefined) await this.stream.close()
   }
 
   private async request(operation: number, headerPayload: Bytes, payload?: Bytes): Promise<AfcPacket> {

@@ -111,6 +111,11 @@ export class InstallationProxy {
     return new InstallationProxy(stream)
   }
 
+  /** Closes the connection, when the transport has one. */
+  async disconnect(): Promise<void> {
+    if (this.stream.close !== undefined) await this.stream.close()
+  }
+
   /**
    * Installs a bundle already uploaded to `/PublicStaging`, streaming progress until the device
    * says it is done or reports an error.

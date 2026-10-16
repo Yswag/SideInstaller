@@ -121,6 +121,11 @@ export interface AppId {
   appIdId: string
   identifier: string
   name: string
+  /**
+   * The App ID's capabilities as the portal states them: feature keys to booleans, e.g.
+   * `APG3427HIY` for App Groups. Absent keys mean off.
+   */
+  features: PlistDict
 }
 
 export interface AppIdListing {
@@ -128,6 +133,23 @@ export interface AppIdListing {
   /** How many App IDs the account may hold in total, and how many are left. */
   maxQuantity: number | null
   availableQuantity: number | null
+}
+
+/**
+ * The portal's capability key for App Groups on an App ID (`app_ids.rs`: `ensure_group_feature`).
+ *
+ * Without it the App ID may not hold a group at all, and the profile cut from it grants no
+ * `com.apple.security.application-groups` whatever was assigned.
+ */
+export const APP_GROUP_FEATURE = "APG3427HIY"
+
+/** A team's App Group, as the portal lists it. */
+export interface AppGroup {
+  name: string | null
+  /** The identifier that was asked for. */
+  identifier: string
+  /** The portal's own name for it, which is what an assignment and a profile carry. */
+  applicationGroup: string
 }
 
 /** A `.mobileprovision` straight from the portal. */
@@ -160,6 +182,28 @@ function dictEntry(entry: unknown): PlistDict | null {
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)
     || entry instanceof Uint8Array) return null
   return entry as PlistDict
+}
+
+/** An App ID out of any reply that carries one (`listAppIds`'s entries, `addAppId`, `updateAppId`). */
+function parseAppId(dict: PlistDict, fallbackIdentifier: string, fallbackName: string): AppId {
+  const id = str(dict, "appIdId")
+  if (id === undefined) throw new Error("the portal replied with an App ID that has no id")
+  return {
+    appIdId: id,
+    identifier: str(dict, "identifier") ?? fallbackIdentifier,
+    name: str(dict, "name") ?? fallbackName,
+    features: dictField(dict, "features") ?? {},
+  }
+}
+
+/** An App Group out of a reply that carries one. */
+function parseAppGroup(dict: PlistDict, fallbackIdentifier: string): AppGroup {
+  const identifier = str(dict, "identifier") ?? fallbackIdentifier
+  return {
+    name: str(dict, "name") ?? null,
+    identifier,
+    applicationGroup: str(dict, "applicationGroup") ?? identifier,
+  }
 }
 
 export class PortalClient {
@@ -359,10 +403,8 @@ export class PortalClient {
     for (const entry of listField(response, "appIds") ?? []) {
       const appId = dictEntry(entry)
       if (appId === null) continue
-      const id = str(appId, "appIdId")
-      const identifier = str(appId, "identifier")
-      if (id === undefined || identifier === undefined) continue
-      appIds.push({ appIdId: id, identifier, name: str(appId, "name") ?? "" })
+      if (str(appId, "identifier") === undefined) continue
+      appIds.push(parseAppId(appId, "", ""))
     }
     return {
       appIds,
@@ -378,16 +420,69 @@ export class PortalClient {
    * invalid, which is the opposite of what 35 means from `addDevice`.
    */
   async addAppId(teamId: string, identifier: string, name: string): Promise<AppId> {
-    const created: PlistDict = await this.action("addAppId", {
+    const created = dictEntry(await this.action("addAppId", {
       teamId, identifier, name: normalizeAppIdName(name),
-    }, "appId", describeAppIdError)
-    const id = str(created, "appIdId")
-    if (id === undefined) throw new Error("the portal created an App ID without an id")
-    return {
-      appIdId: id,
-      identifier: str(created, "identifier") ?? identifier,
-      name: str(created, "name") ?? normalizeAppIdName(name),
+    }, "appId", describeAppIdError))
+    if (created === null) throw new Error("the portal created an App ID and replied with something else")
+    return parseAppId(created, identifier, normalizeAppIdName(name))
+  }
+
+  // MARK: - App Groups
+
+  /**
+   * The team's App Groups.
+   *
+   * A profile only grants `com.apple.security.application-groups` when the group exists **and** is
+   * assigned to the App ID the profile is cut for, so an app that keeps its data in one needs this
+   * to have happened before its profile is downloaded.
+   */
+  async listAppGroups(teamId: string): Promise<AppGroup[]> {
+    const entries = await this.action("listApplicationGroups", { teamId }, "applicationGroupList")
+    const out: AppGroup[] = []
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const group = dictEntry(entry)
+      if (group === null) continue
+      if (str(group, "identifier") === undefined) continue
+      out.push(parseAppGroup(group, ""))
     }
+    return out
+  }
+
+  async addAppGroup(teamId: string, identifier: string, name: string): Promise<AppGroup> {
+    const created = dictEntry(await this.action("addApplicationGroup", {
+      teamId, name: normalizeAppIdName(name), identifier,
+    }, "applicationGroup"))
+    if (created === null) throw new Error("the portal created an App Group and replied with something else")
+    return parseAppGroup(created, identifier)
+  }
+
+  /** The team's group with this identifier, created when the team has none. */
+  async ensureAppGroup(teamId: string, name: string, identifier: string): Promise<AppGroup> {
+    const groups = await this.listAppGroups(teamId)
+    const existing = groups.find(group => group.identifier === identifier)
+    return existing ?? await this.addAppGroup(teamId, identifier, name)
+  }
+
+  /**
+   * Turns the App Groups capability on for one App ID and returns it as it now stands.
+   *
+   * The portal states an App ID's capabilities as feature keys, and assigning a group to an App ID
+   * that may not hold one leaves the profile without it.
+   */
+  async ensureAppGroupCapability(teamId: string, appId: AppId): Promise<AppId> {
+    if (appId.features[APP_GROUP_FEATURE] === true) return appId
+    const updated = dictEntry(await this.action("updateAppId", {
+      teamId, appIdId: appId.appIdId, [APP_GROUP_FEATURE]: true,
+    }, "appId"))
+    if (updated === null) throw new Error("the portal updated an App ID and replied with something else")
+    return parseAppId(updated, appId.identifier, appId.name)
+  }
+
+  /** Puts the group on the App ID. The next profile cut for it grants the group. */
+  async assignAppGroup(teamId: string, group: AppGroup, appIdId: string): Promise<void> {
+    await this.call("assignApplicationGroupToAppId", {
+      teamId, applicationGroups: group.applicationGroup, appIdId,
+    })
   }
 
   /**

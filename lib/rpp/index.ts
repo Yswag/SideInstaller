@@ -3,7 +3,7 @@
 
 export { PairSetupHost, type RPPeer, SocketPeer } from "./pairsetup"
 export { PairVerifyClient } from "./pairverify"
-export { PairStore } from "./pairstore"
+export { PairStore, pairingFileToXml, pairingFileFromXml, type PairingFile } from "./pairstore"
 export { StreamChannel, createListenerPort } from "./stream"
 export {
   publishPairableHost,

@@ -173,6 +173,10 @@ export const zhHant: Catalog = {
   "install.deviceKnown": "這台 iPhone 已經註冊過了（{udid}）。",
   "install.appIdAdded": "已建立 App ID {identifier}。",
   "install.appIdKnown": "App ID {identifier} 已經存在。",
+  "install.appGroup": "已註冊 App Group {identifier}。",
+  "install.appGroupAssigned": "已把它指定給 {appId}，描述檔才會授予。",
+  "install.appGroupNotGranted":
+    "描述檔回來時沒有 App Group {identifier}（它授予的是：{granted}），資料放在 group 裡的 app 會開不起來。",
   "install.profile": "已取得它的描述檔「{name}」。",
   "install.entitlementsAgree": "簽名宣稱的 entitlements 與描述檔授予的完全一致。",
   "install.certificateChain": "以團隊「{team}」簽名，並帶上描述檔鏈裡的 {count} 張額外憑證。",
@@ -184,7 +188,28 @@ export const zhHant: Catalog = {
   "install.connecting": "正在開啟裝置連線（{address}）…",
   "install.progress": "{phase}：{percent}%",
   "install.installed": "{bundle} 已安裝（上傳 {files} 個檔案）。",
+  "install.pairingNoTarget": "配對表裡沒有 {app} 讀的檔名，所以沒有寫入任何檔案。",
+  "install.pairingMissing": "沒有配對檔可寫。請先跑配對步驟。",
+  "install.pairingWriting": "把 {app} 的配對檔寫到 /Documents/{path}…",
+  "install.pairingWritten": "{app} 讀回了配對檔：已驗證 {bytes} bytes。",
+  "install.pairingFailed": "寫不進 {app} 的配對檔：{reason}",
+  "install.pairingSettings":
+    "已把 {app} 指向它的 {protocol} 配對檔（{files} 個新格式檔）並寫入 /{preferences}。",
+  "install.pairingSettingsNote":
+    "{app} 是在安裝時讀這些設定的，所以已經跑過的要在重裝之後、或重開機之後才會拿到。",
+  "install.pairingLockdownIncomplete":
+    "lockdown 記錄缺 {keys}，所以只交了 RPPairing 那一份。",
+  "install.pairingNewerFormatFailed":
+    "沒能把配對檔用新格式交給 {app}：{reason}",
+  "install.accountWritten":
+    "已把簽名憑證交給 {app}：/Documents/{path}（{bytes} bytes）。它會在首次開啟時匯入並刪掉那個檔。",
+  "install.accountFailed":
+    "沒能把簽名憑證交給 {app}：{reason} 它已經裝好、可以用，但首次登入時會要求重新簽自己。",
+  "install.accountNoIdentity":
+    "沒有存下已 provision 的 anisette 身分，所以沒有把憑證交給 {app}。",
   "install.done": "{name} {version} 已經在你手機上了。",
+  "install.trust":
+    "開啟前要先信任：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任，再從主畫面開 {name}。",
 
   "tools.planned": "尚未移植",
   "tools.note":

@@ -176,6 +176,15 @@ export interface SignBundleOptions {
   identifier: string
   /** Fixed in tests so the output is reproducible. */
   signingTime?: Date
+  /**
+   * The App Groups this bundle's AltStore-family readers should use, written as `ALTAppGroups` into
+   * the app's and each extension's `Info.plist`.
+   *
+   * A re-signed app is registered under a new group (`group.<id>.<team>`), while the group its code
+   * asks for is the one it was built with, so the two only meet through this key. Frameworks and
+   * dylibs are not given it.
+   */
+  altAppGroups?: string[]
   /** Called after each bundle is signed, for progress. */
   onBundle?: (path: string, identifier: string) => void
 }
@@ -287,11 +296,12 @@ function signOne(
   const libraries = layoutBefore.libraries.map(relative =>
     signLibrary(`${bundlePath}/${relative}`, relative, options))
 
-  // 3. Info.plist, because slot 1 hashes it. Written only when the identifier actually moves, so a
-  // framework's file keeps the bytes it shipped with.
-  if (identifier !== wasIdentifier) {
-    writeBytes(`${bundlePath}/Info.plist`,
-      new TextEncoder().encode(writeXml(rewriteBundleIdentifier(infoBefore, identifier))))
+  // 3. Info.plist, because slot 1 hashes it. Written when the identifier moves, and whenever a key
+  // has to go in — a framework's file keeps the bytes it shipped with either way.
+  const infoAfter = withAltAppGroups(infoBefore, options, host, isExtension)
+  if (identifier !== wasIdentifier || infoAfter !== infoBefore) {
+    writeBytes(`${bundlePath}/Info.plist`, new TextEncoder().encode(writeXml(
+      identifier === wasIdentifier ? infoAfter : rewriteBundleIdentifier(infoAfter, identifier))))
   }
 
   // 4. the profile, which only the application and its extensions carry.
@@ -352,6 +362,25 @@ function signOne(
     },
     contributions,
   }
+}
+
+/**
+ * The `Info.plist` to seal, with `ALTAppGroups` in it when the app asks for one.
+ *
+ * The application and its extensions both read the key, each from its own `Info.plist`; a framework
+ * gets nothing. The reference implementation writes it for the apps that carry this convention
+ * (`AltStore`, `SideStore`, and a LiveContainer build holding SideStore).
+ */
+function withAltAppGroups(
+  info: PlistDict,
+  options: SignBundleOptions,
+  host: HostContext | null,
+  isExtension: boolean,
+): PlistDict {
+  const groups = options.altAppGroups
+  if (groups === undefined || groups.length === 0) return info
+  if (host !== null && !isExtension) return info
+  return { ...info, ALTAppGroups: [...groups] }
 }
 
 /**
