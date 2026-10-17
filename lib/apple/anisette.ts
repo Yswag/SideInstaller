@@ -2,6 +2,7 @@
 // checks. The ADI library behind it is a closed Apple component, so a volunteer server
 // runs it and this side only ever handles base64, SHA-256 and JSON.
 import { Bytes, fromBase64, fromUtf8, randomBytes, toBase64, toHex } from "../util"
+import { isLocalAnisette } from "./local-anisette"
 import { PlistDict, asDict, parsePlist } from "../util"
 import { hashWith } from "../util"
 import { AppleHttpError, HeaderMap, HeaderSource, requireStr, send, xmlBytes } from "./http"
@@ -271,13 +272,33 @@ function isStockClientInfo(info: string): boolean {
  * A server that hands out something else made it for the library it runs, as the Windows-ADI
  * servers do and the macOS-ADI ones, and keeps it.
  */
-export function clientInfoToUse(advertised: AnisetteClientInfo): AnisetteClientInfo {
+export function clientInfoToUse(advertised: AnisetteClientInfo, shape: SignInShape = "xcode"): AnisetteClientInfo {
   const client = (advertised.clientInfo ?? "").trim()
+  // The TestFlight shape is the one the machine on this device was made for: it keeps the
+  // description that machine advertises.
+  if (shape === "testflight") {
+    if (client === "") return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
+    const own = (advertised.userAgent ?? "").trim()
+    return { clientInfo: client, userAgent: own === "" ? GSA_USER_AGENT : own }
+  }
   if (client === "" || client.includes("<Android;") || isStockClientInfo(client)) {
     return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
   }
   const userAgent = (advertised.userAgent ?? "").trim()
   return { clientInfo: client, userAgent: userAgent === "" ? GSA_USER_AGENT : userAgent }
+}
+
+// MARK: - the shape of a sign-in
+
+/**
+ * What a sign-in tells Apple it is. `xcode` is the shape this app has always sent; `testflight`
+ * is the one the desktop tool that signs in today sends, and it is what the machine that runs on
+ * this device is: an Android device presenting itself over iTunes as TestFlight.
+ */
+export type SignInShape = "xcode" | "testflight"
+
+export function signInShape(server: string): SignInShape {
+  return isLocalAnisette(server) ? "testflight" : "xcode"
 }
 
 function toWebSocketUrl(server: string): string {
@@ -374,6 +395,8 @@ export interface ProvisioningUrls {
 export class AnisetteServer implements HeaderSource {
   readonly url: string
   readonly clientInfo: AnisetteClientInfo
+  /** Which shape a sign-in through this server takes; see `SignInShape`. */
+  readonly shape: SignInShape
   /** Kept because the 2FA pages are the only ones that send `X-Apple-I-MD-RINFO`. */
   routingInfo = "0"
   /** The slot `selectIdentity` chose this server's identity under, for a session to record. */
@@ -383,10 +406,11 @@ export class AnisetteServer implements HeaderSource {
   private cachedHeaders: HeaderMap | null = null
   private cachedAt = 0
 
-  private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity) {
+  private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity, shape: SignInShape) {
     this.url = url.replace(/\/+$/, "")
     this.clientInfo = clientInfo
     this.identity = identity
+    this.shape = shape
   }
 
   /**
@@ -402,7 +426,9 @@ export class AnisetteServer implements HeaderSource {
     if (typeof payload.client_info !== "string" || typeof payload.user_agent !== "string") {
       throw new Error(`${url} is not an anisette v3 server (no client_info)`)
     }
-    return new AnisetteServer(url, clientInfoToUse({ clientInfo: payload.client_info, userAgent: payload.user_agent }), identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) })
+    const shape = signInShape(url)
+    const advertised = clientInfoToUse({ clientInfo: payload.client_info, userAgent: payload.user_agent }, shape)
+    return new AnisetteServer(url, advertised, identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) }, shape)
   }
 
   get deviceId(): string {

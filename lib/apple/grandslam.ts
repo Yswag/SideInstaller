@@ -2,7 +2,7 @@
 import { Bytes, concat, fromUtf8, toBase64, utf8 } from "../util"
 import { PlistDict, PlistValue, str } from "../util"
 import { SRPClient, SRP_GROUP_2048, applePasswordKey, hashWith } from "../util"
-import { AnisetteServer } from "./anisette"
+import { AnisetteServer, type SignInShape } from "./anisette"
 import {
   AppleHttpError, AppleRequest, AppleResponse, GrandSlamError, HeaderMap, HeaderSource,
   bodyExcerpt, checkGrandSlamStatus, dictField, grandSlamResponse, intField, bytesField, parseBarePlist,
@@ -19,6 +19,10 @@ export const APP_INFO = "com.apple.gs.xcode.auth"
 export const XCODE_AUTH_APP = "com.apple.gs.xcode.auth"
 /** What the URL-bag lookup and the /auth pages fall back to (see the Python port's notes). */
 export const GSA_MAC_CLIENT_INFO = "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+
+/** The app the TestFlight shape signs in as; see `SignInShape`. */
+const TESTFLIGHT_APP_NAME = "TestFlight"
+const TESTFLIGHT_BUNDLE_ID = "com.apple.TestFlight"
 export const GSA_BAG_KEYS = [
   "gsService", "midStartProvisioning", "midFinishProvisioning",
   "trustedDeviceSecondaryAuth", "secondaryAuth", "validateCode",
@@ -88,7 +92,18 @@ export function bagIsComplete(bag: UrlBag): boolean {
   return (bag["gsService"] ?? "").startsWith("https://gsa.apple.com/")
 }
 
-export function baseHeaders(clientInfo: string, userAgent: string, plist = true): HeaderMap {
+export function baseHeaders(clientInfo: string, userAgent: string, plist = true, shape: SignInShape = "xcode"): HeaderMap {
+  if (shape === "testflight") {
+    const headers: HeaderMap = { "User-Agent": userAgent }
+    if (plist) {
+      headers["Content-Type"] = "text/x-xml-plist"
+      headers["Accept"] = "*/*"
+    }
+    headers["X-Apple-AK-Context-Type"] = "itunes"
+    headers["X-Apple-I-Client-Bundle-Id"] = TESTFLIGHT_BUNDLE_ID
+    headers["X-MMe-Client-Info"] = clientInfo
+    return headers
+  }
   const headers: HeaderMap = {}
   if (plist) {
     headers["Content-Type"] = "text/x-xml-plist"
@@ -138,7 +153,19 @@ async function lookupBag(clientInfo: string, userAgent: string): Promise<UrlBag>
  * The client-provided data. These really are the strings "true"/"false", not plist booleans
  * — isideload sends them that way and Apple accepts it.
  */
-export function clientProvidedData(anisetteHeaders: HeaderMap): PlistDict {
+export function clientProvidedData(anisetteHeaders: HeaderMap, shape: SignInShape = "xcode"): PlistDict {
+  if (shape === "testflight") {
+    return {
+      bootstrap: true,
+      pbe: false,
+      svct: "itunesstore",
+      loc: "en_US",
+      ...anisetteHeaders,
+      "X-Apple-I-Client-Time": new Date().toISOString().replace(/\.\d{3}Z$/, ""),
+      "X-Apple-Client-App-Name": TESTFLIGHT_APP_NAME,
+      "X-Apple-I-Client-Bundle-Id": TESTFLIGHT_BUNDLE_ID,
+    }
+  }
   return {
     bootstrap: "true",
     icscrec: "true",
@@ -384,11 +411,21 @@ export class GrandSlam {
   url(key: string): string {
     const value = this.bag[key]
     if (value === undefined) throw new Error(`Apple's URL bag has no '${key}' entry`)
-    return value
+    return this.endpoint(value)
+  }
+
+  /**
+   * Where a request actually goes. The bag hands out `gsa.apple.com`, which is the host the Xcode
+   * shape talks to; the TestFlight shape is answered on `gsd.apple.com` — the other host the
+   * desktop tool's own list allows — and `gsa` answers that shape with its 503 page.
+   */
+  private endpoint(url: string): string {
+    if (this.anisette.shape !== "testflight") return url
+    return url.replace("//gsa.apple.com/", "//gsd.apple.com/")
   }
 
   baseHeaders(plist = true): HeaderMap {
-    return baseHeaders(this.clientInfo, this.userAgent, plist)
+    return baseHeaders(this.clientInfo, this.userAgent, plist, this.anisette.shape)
   }
 
   /**
@@ -425,13 +462,13 @@ export class GrandSlam {
       this.plist(this.url("gsService"), buildInitRequest(email, srp.aPub, cpd), undefined, headers)
 
     let anisetteHeaders = frozenAnisetteHeaders ?? await this.anisette.headers()
-    let cpd = clientProvidedData(anisetteHeaders)
+    let cpd = clientProvidedData(anisetteHeaders, this.anisette.shape)
     let response = await send2(cpd, frozenAnisetteHeaders)
     const status = dictField(response, "Status") ?? response
     const sim = resyncToken(status)
     if (sim !== null) {
       anisetteHeaders = await this.anisette.headersAfterResync(sim)
-      cpd = clientProvidedData(anisetteHeaders)
+      cpd = clientProvidedData(anisetteHeaders, this.anisette.shape)
       response = await send2(cpd, frozenAnisetteHeaders)
     }
     return { response: checkGrandSlamStatus(response), cpd, anisetteHeaders }
@@ -456,7 +493,7 @@ export class GrandSlam {
       buildAppTokensRequest(
         session.adsid, name, session.context,
         appTokenChecksum(session.sessionKey, session.adsid, name),
-        clientProvidedData(anisetteHeaders), session.idmsToken,
+        clientProvidedData(anisetteHeaders, this.anisette.shape), session.idmsToken,
       ),
       undefined,
       anisetteHeaders,

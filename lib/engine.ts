@@ -12,6 +12,7 @@ import {
   ensureSigningIdentity, fetchAnisetteServers, fetchUrlBag, isCredentialRejection, isSessionUsable,
   importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveAnisettePick, saveSession, savedAnisettePick,
   selectIdentity, sideconfBytes,
+  localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam,
   signInForDeveloperToken, verdictFor,
   type AnisetteIdentity, type AnisetteServerEntry, type AppToken, type DeveloperCertificate,
@@ -672,6 +673,22 @@ async function loadAnisetteServers(ctx: { say: EngineContext["say"] }): Promise<
   return servers
 }
 
+/**
+ * The server on this device, started on first use. It goes first in the candidate order: it is
+ * the only one that cannot be somebody else's to take down, and the machine it runs is the one
+ * the working desktop tool provisions with. A failure here is not fatal — the list behind it is.
+ */
+async function localAnisetteFirst(ctx: { say: EngineContext["say"] }): Promise<string[]> {
+  if (localAnisetteIsRunning()) return [localAnisetteUrl()]
+  try {
+    const url = await startLocalAnisette()
+    return [url]
+  } catch (error) {
+    ctx.say("signin.anisetteLocalFailed", { message: error instanceof Error ? error.message : String(error) }, "warn")
+    return []
+  }
+}
+
 /** Connect to one anisette server, and bring up an identity it accepts. */
 async function connectAnisette(
   ctx: { say: EngineContext["say"] },
@@ -701,14 +718,24 @@ async function bringUpAnisette(
   preferred: string,
 ): Promise<AnisetteServer> {
   const servers = await loadAnisetteServers(ctx)
+  // A saved token belongs to the machine it was issued to, so a call that names a server keeps
+  // that server first; the local machine only has to be running if it is the one named.
+  if (isLocalAnisette(preferred)) {
+    try {
+      await startLocalAnisette()
+    } catch (error) {
+      ctx.say("signin.anisetteLocalFailed", { message: error instanceof Error ? error.message : String(error) }, "warn")
+    }
+  }
+  const candidates = anisetteCandidates(preferred, servers)
   let lastError = ""
 
-  for (const url of anisetteCandidates(preferred, servers)) {
+  for (const url of candidates) {
     try {
       return await connectAnisette(ctx, bag, provisioning, url)
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
-      ctx.say("signin.anisetteFailed", { server: url }, "warn")
+      ctx.say("signin.anisetteFailed", { server: url, message: lastError }, "warn")
     }
   }
   throw new StepError("signin.noAnisette", { message: lastError })
@@ -1238,7 +1265,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
 
   try {
     const servers = await loadAnisetteServers(ctx)
-    const candidates = anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)
+    const candidates = [...await localAnisetteFirst(ctx), ...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)]
     const refusals = new AppleRefusals(servers)
     const askCode = async (): Promise<string> => {
       const code = await ask(ctx, "signin.code.title", "", false)
@@ -1264,7 +1291,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
         server = await connectAnisette(ctx, bag, provisioning, url)
       } catch (error) {
         lastAnisetteError = textOf(error)
-        ctx.say("signin.anisetteFailed", { server: url }, "warn")
+        ctx.say("signin.anisetteFailed", { server: url, message: lastAnisetteError }, "warn")
         continue
       }
 

@@ -23,7 +23,15 @@ export {
   AnisetteNotProvisionedError, AnisetteServer, AppleRefusals, anisetteCandidates, fetchAnisetteServers,
   GSA_CLIENT_INFO, GSA_USER_AGENT, saveAnisettePick, savedAnisettePick, selectIdentity,
 } from "./anisette"
-export type { AnisetteIdentity, AnisetteServerEntry, ProvisioningUrls } from "./anisette"
+export type { AnisetteIdentity, AnisetteServerEntry, ProvisioningUrls, SignInShape } from "./anisette"
+
+// --- the server that runs on this device, and the shape a sign-in through it takes --------------
+
+export {
+  isLocalAnisette, localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette,
+  LOCAL_CLIENT_INFO, LOCAL_USER_AGENT,
+} from "./local-anisette"
+export { signInShape } from "./anisette"
 
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 

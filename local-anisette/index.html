@@ -1,0 +1,255 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>local anisette probe</title></head>
+<body>
+<pre id="out" style="font: 11px -apple-system; white-space: pre-wrap"></pre>
+<script>
+// Drives lbr77/anisette-js's wasm (Unicorn aarch64) directly: the host calls these from
+// evaluateJavaScript and does the Apple HTTP itself.
+const LIB_PATH = "./anisette";
+const PROV_PATH = "./anisette";
+const DSID = -2n;
+
+const state = { module: null, stores: null, core: null, device: null, session: 0, lines: [] };
+
+function log(line) {
+  const text = String(line);
+  state.lines.push(text);
+  const out = document.getElementById("out");
+  if (out) out.textContent += text + "\n";
+  console.log(text);
+}
+
+function b64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function unb64(text) {
+  const bin = atob(text);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function ensure(name) {
+  const fn = state.module[name];
+  if (typeof fn !== "function") throw new Error("missing export " + name);
+  return fn;
+}
+
+function alloc(bytes) {
+  const ptr = Number(ensure("_malloc")(bytes.length));
+  state.module.HEAPU8.set(bytes, ptr);
+  return ptr;
+}
+
+function allocStr(value) {
+  const size = state.module.lengthBytesUTF8(value) + 1;
+  const ptr = Number(ensure("_malloc")(size));
+  state.module.stringToUTF8(value, ptr, size);
+  return ptr;
+}
+
+function read(ptr, len) {
+  if (!ptr || !len) return new Uint8Array(0);
+  return state.module.HEAPU8.slice(Number(ptr), Number(ptr) + Number(len));
+}
+
+function lastError() {
+  const ptr = Number(ensure("_anisette_last_error_ptr")());
+  const len = Number(ensure("_anisette_last_error_len")());
+  return len === 0 ? "" : new TextDecoder().decode(read(ptr, len));
+}
+
+function ensureDirectories() {
+  // The ADI's stub only accepts mkdir("./anisette") and open("./anisette/adi.pb").
+  const FS = state.module.FS;
+  try { FS.mkdirTree("/anisette") } catch (error) { log(`mkdirTree /anisette: ${error}`) }
+  try { FS.mount(FS.filesystems.IDBFS, {}, "/anisette") } catch (error) { log(`mount IDBFS /anisette: ${error}`) }
+}
+
+async function module() {
+  if (state.module) return state.module;
+  const started = Date.now();
+  state.stores = new Uint8Array(await (await fetch("./libstoreservicescore.so")).arrayBuffer());
+  state.core = new Uint8Array(await (await fetch("./libCoreADI.so")).arrayBuffer());
+  log(`so: storeservicescore ${state.stores.length} B, coreADI ${state.core.length} B (${Date.now() - started} ms)`);
+  const create = (await import("./anisette_rs.js")).default;
+  state.module = await create({ noInitialRun: true, print: log, printErr: log });
+  log(`wasm module ready in ${Date.now() - started} ms`);
+  return state.module;
+}
+
+function writeDevice() {
+  const bytes = new TextEncoder().encode(JSON.stringify(state.device, null, 2));
+  const pathPtr = allocStr(`${LIB_PATH}/device.json`);
+  const dataPtr = alloc(bytes);
+  const ret = Number(ensure("_anisette_fs_write_file")(pathPtr, dataPtr, bytes.length));
+  ensure("_free")(pathPtr);
+  ensure("_free")(dataPtr);
+  if (ret !== 0) throw new Error("fs_write_file: " + lastError());
+}
+
+function initFromBlobs() {
+  const ssPtr = alloc(state.stores);
+  const caPtr = alloc(state.core);
+  const libPtr = allocStr(LIB_PATH);
+  const provPtr = allocStr(PROV_PATH);
+  const idPtr = allocStr(state.device.identifier);
+  const started = Date.now();
+  const ret = Number(ensure("_anisette_init_from_blobs")(
+    ssPtr, state.stores.length, caPtr, state.core.length, libPtr, provPtr, idPtr,
+  ));
+  const ms = Date.now() - started;
+  ensure("_free")(ssPtr); ensure("_free")(caPtr);
+  ensure("_free")(libPtr); ensure("_free")(provPtr); ensure("_free")(idPtr);
+  if (ret !== 0) throw new Error("init_from_blobs: " + lastError());
+  return ms;
+}
+
+window.ani = {
+  jobs: {},
+  seq: 0,
+
+  /** Kick off a job and return its id: evaluateJavaScript does not wait for promises. */
+  run(name, argsJson) {
+    const id = String((this.seq += 1));
+    const job = { done: false, result: "", error: "" };
+    this.jobs[id] = job;
+    const handler = this.handlers[name];
+    Promise.resolve()
+      .then(() => handler.apply(this, JSON.parse(argsJson)))
+      .then(value => { job.result = String(value); })
+      .catch(error => { job.error = String(error && error.message ? error.message : error); })
+      .finally(() => { job.done = true; });
+    return id;
+  },
+
+  /** "" while the job runs, then its result or "ERR: ..." . */
+  poll(id) {
+    const job = this.jobs[id];
+    if (!job) return "ERR: no such job";
+    if (!job.done) return "";
+    return job.error ? "ERR: " + job.error : job.result;
+  },
+
+  handlers: {
+  async init(deviceJson) {
+    const started = Date.now();
+    state.device = JSON.parse(deviceJson);
+    await module();
+    ensureDirectories();
+    writeDevice();
+    const initMs = initFromBlobs();
+    log(`init_from_blobs ok in ${initMs} ms`);
+    return JSON.stringify({ ok: true, totalMs: Date.now() - started, initMs });
+  },
+
+  provisioned() {
+    const ret = Number(ensure("_anisette_is_machine_provisioned")(DSID));
+    return JSON.stringify({ ret, error: ret < 0 ? lastError() : "" });
+  },
+
+  start(spimB64) {
+    const spim = unb64(spimB64);
+    const spimPtr = alloc(spim);
+    const started = Date.now();
+    const ret = Number(ensure("_anisette_start_provisioning")(DSID, spimPtr, spim.length));
+    ensure("_free")(spimPtr);
+    if (ret !== 0) return JSON.stringify({ ok: false, error: lastError() });
+    state.session = Number(ensure("_anisette_get_session")()) >>> 0;
+    const cpim = read(Number(ensure("_anisette_get_cpim_ptr")()), Number(ensure("_anisette_get_cpim_len")()));
+    return JSON.stringify({ ok: true, ms: Date.now() - started, session: state.session, cpim: b64(cpim) });
+  },
+
+  end(ptmB64, tkB64) {
+    const ptm = unb64(ptmB64);
+    const tk = unb64(tkB64);
+    const ptmPtr = alloc(ptm);
+    const tkPtr = alloc(tk);
+    const started = Date.now();
+    const ret = Number(ensure("_anisette_end_provisioning")(state.session >>> 0, ptmPtr, ptm.length, tkPtr, tk.length));
+    ensure("_free")(ptmPtr); ensure("_free")(tkPtr);
+    return JSON.stringify({ ok: ret === 0, ms: Date.now() - started, ret, error: ret === 0 ? "" : lastError() });
+  },
+
+  otp() {
+    // device.json first: the ADI reads its device when it initialises.
+    writeDevice();
+    const initMs = initFromBlobs();
+    const started = Date.now();
+    const ret = Number(ensure("_anisette_request_otp")(DSID));
+    if (ret !== 0) return JSON.stringify({ ok: false, initMs, error: lastError() });
+    const otp = read(Number(ensure("_anisette_get_otp_ptr")()), Number(ensure("_anisette_get_otp_len")()));
+    const mid = read(Number(ensure("_anisette_get_mid_ptr")()), Number(ensure("_anisette_get_mid_len")()));
+    return JSON.stringify({
+      ok: true, initMs, ms: Date.now() - started,
+      otpLength: otp.length, midLength: mid.length,
+      otp: b64(otp), mid: b64(mid),
+    });
+  },
+
+  /** Put a caller-supplied identity and machine state in place, then initialise. */
+  async setState(deviceJson, identifierHex, adiPbB64) {
+    state.device = JSON.parse(deviceJson);
+    if (identifierHex) state.device.identifier = identifierHex;
+    await module();
+    ensureDirectories();
+    writeDevice();
+    if (adiPbB64) state.module.FS.writeFile("/anisette/adi.pb", unb64(adiPbB64));
+    const initMs = initFromBlobs();
+    return JSON.stringify({ ok: true, initMs });
+  },
+
+  /** The machine's provisioning blob, which is what a v3 client stores as `adi_pb`. */
+  readAdiPb() {
+    const bytes = state.module.FS.readFile("/anisette/adi.pb");
+    return JSON.stringify({ ok: true, adiPb: b64(bytes), length: bytes.length });
+  },
+
+  /** One password from the machine as it stands — a fresh machine answers, a used one does not. */
+  otpOnly() {
+    const started = Date.now();
+    const ret = Number(ensure("_anisette_request_otp")(DSID));
+    if (ret !== 0) return JSON.stringify({ ok: false, error: lastError() });
+    const otp = read(Number(ensure("_anisette_get_otp_ptr")()), Number(ensure("_anisette_get_otp_len")()));
+    const mid = read(Number(ensure("_anisette_get_mid_ptr")()), Number(ensure("_anisette_get_mid_len")()));
+    return JSON.stringify({ ok: true, ms: Date.now() - started, otp: b64(otp), mid: b64(mid) });
+  },
+
+  // Two one-time passwords from the same initialised machine, without re-initialising between
+  // them: this is what says whether a fresh password needs a fresh machine.
+  otpTwice() {
+    const rounds = [];
+    for (let round = 1; round <= 2; round++) {
+      const ret = Number(ensure("_anisette_request_otp")(DSID));
+      const otp = read(Number(ensure("_anisette_get_otp_ptr")()), Number(ensure("_anisette_get_otp_len")()));
+      rounds.push({ round, ret, otpLength: otp.length, otp: b64(otp), error: ret === 0 ? "" : lastError() });
+    }
+    return JSON.stringify({ rounds, differ: rounds[0].otp !== rounds[1].otp });
+  },
+  },
+
+  log() { return state.lines.join("\n"); },
+
+  /** What the emulated filesystem looks like right now. */
+  describeFs() {
+    const FS = state.module.FS;
+    const list = (path) => { try { return FS.readdir(path).filter((name) => name !== "." && name !== "..") } catch (error) { return `ERR ${error}` } };
+    const stat = (path) => { try { return FS.stat(path).size } catch { return "absent" } };
+    return JSON.stringify({
+      root: list("/"),
+      anisette: list("/anisette"),
+      deviceJson: stat("/anisette/device.json"),
+      deviceJsonAtRoot: stat("/device.json"),
+      adiPb: stat("/anisette/adi.pb"),
+    });
+  },
+};
+
+log("runtime page ready");
+</script>
+</body>
+</html>
