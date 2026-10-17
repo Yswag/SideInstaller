@@ -2,8 +2,8 @@
 //
 // The transport is the app's, not ours — `VPN.localDevVPN.openRSDTunnel` speaks TLS-PSK over the
 // reflection, and what it returns has `connect({ port })`, a byte pipe to a port on the device.
-// Getting there takes the three steps `dev/probe-pair.ts` proved on a real device: pair-verify
-// against remoted on 49152, `createListener` for a port the device opens for us, then the tunnel.
+// Getting there takes three steps: pair-verify against remoted on 49152, `createListener` for a port
+// the device opens for us, then the tunnel.
 //
 // The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
 // table, and every service after that is another `connect({ port })` to a port from that table.
@@ -73,8 +73,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   const identity = await store.identity()
   const signingKey = await store.signingKey(identity)
 
-  // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK, which is
-  // a convention, not a derivation: dev/probe-pair.ts confirmed it on a real device.
+  // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK.
   say("connecting to remoted")
   const net = require("node:net")
   const socket = net.createConnection({ host: options.address, port: REMOTED_PORT })

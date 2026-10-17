@@ -1,8 +1,6 @@
 // Writing the blobs a signature is made of.
 //
-// `buildCodeDirectory` is written to reproduce a real signer's output byte for byte, and the test
-// checks exactly that against a fixture taken from SideStore's IPA. The layout is measured, not
-// remembered:
+// `buildCodeDirectory` reproduces a real signer's output byte for byte. The layout:
 //
 //   header (88 bytes for version 0x20400) | identifier + NUL | special slots | code slots
 //
@@ -26,9 +24,8 @@ export interface ExecutableSegment {
   base: bigint
   limit: bigint
   /**
-   * 0x11 for an executable (main binary or app extension), 0 for a dylib.
-   *
-   * Measured across all three kinds in a real IPA; 0x1 is CS_EXECSEG_MAIN_BINARY.
+   * 0x11 for an executable (main binary or app extension), 0 for a dylib. 0x1 is
+   * CS_EXECSEG_MAIN_BINARY.
    */
   flags: bigint
 }
@@ -36,7 +33,7 @@ export interface ExecutableSegment {
 /**
  * The `execSegFlags` bits, as the reference signer names and composes them
  * (`apple-codesign-quick`'s `signature.rs`). 0x11 for an executable whose entitlements allow
- * unsigned code is 0x1 | 0x10, which is the combination measured on real artifacts.
+ * unsigned code is 0x1 | 0x10.
  */
 export const EXEC_SEG_FLAGS_MAIN_BINARY = 0x1n
 export const EXEC_SEG_FLAGS_ALLOW_UNSIGNED = 0x10n

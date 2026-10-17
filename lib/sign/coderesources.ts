@@ -1,6 +1,6 @@
 // `_CodeSignature/CodeResources`: the envelope that seals a bundle's resources.
 //
-// Three things about the format, all measured from a real Apple-signed framework in the IPA:
+// Three things about the format:
 //
 //   - `files[name]` is the raw SHA-1 digest; `files2[name]` is `{ hash2: <raw SHA-256> }`;
 //   - the rule tables are emitted verbatim, including the real weights, and they differ between

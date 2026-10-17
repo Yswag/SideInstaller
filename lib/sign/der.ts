@@ -76,8 +76,8 @@ function compareBytes(a: Bytes, b: Bytes): number {
  *
  * Strict DER requires 0xFF for TRUE, and that is the default here. Apple's entitlements encoder
  * instead writes 0x01, which is why `entitlementsToDer` passes `strict: false`: a real signed
- * bundle was measured to contain 0x01, so matching it is what makes the slot hash come out right.
- * iOS accepts either.
+ * bundle carries 0x01, so matching it is what makes the slot hash come out right. iOS accepts
+ * either.
  */
 export function derBoolean(value: boolean, strict = true): Bytes {
   return derEncode(DER_TAG.boolean, new Uint8Array([value ? (strict ? 0xff : 0x01) : 0x00]))

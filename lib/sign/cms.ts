@@ -22,8 +22,8 @@
 //   1.2.840.113635.100.9.1 — an OCTET STRING holding an XML plist `{ cdhashes = [...] }` with one
 //   20-byte hash per CodeDirectory, ending in a newline.
 //
-// Both were measured off the CMS Apple itself put on a shipped app, plist bytes and all: a signer
-// that writes only the RFC 5652 attributes leaves a blob AMFI cannot initialise.
+// Both are what Apple's own CMS carries, plist bytes and all: a signer that writes only the RFC
+// 5652 attributes leaves a blob AMFI cannot initialise.
 import type { Bytes } from "../util"
 import { concat, equal, toHex, utf8 } from "../util"
 import { hashOf, sha256, type HashAlgorithm } from "../util"

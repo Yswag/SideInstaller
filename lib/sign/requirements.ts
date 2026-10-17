@@ -4,8 +4,7 @@
 // **after every length-prefixed string or blob, pad to a multiple of four bytes**. Getting that
 // wrong shifts everything after it.
 //
-// The expression written here is the shape a real signer produces, read back from two artifacts
-// with different identifier lengths so the alignment is exercised:
+// The expression written here is the shape a real signer produces:
 //
 //     And( Ident "<identifier>",
 //          And( AppleGenericAnchor,

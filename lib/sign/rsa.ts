@@ -2,8 +2,7 @@
 //
 // Why not WebCrypto: `crypto.subtle` will happily *verify* RSASSA-PKCS1-v1_5, but signing needs a
 // private key, and this runtime cannot import an RSA private key at all — `node:crypto`'s
-// asymmetric support is absent. A raw modexp over the key's own numbers is the way through, and it
-// was measured byte-identical to WebCrypto's output before this project relied on it.
+// asymmetric support is absent. A raw modexp over the key's own numbers is the way through.
 import type { Bytes } from "../util"
 import { bigIntToBytes, bytesToBigInt, fromBase64Url, fromHex } from "../util"
 import { sha256 } from "../util"

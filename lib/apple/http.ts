@@ -78,11 +78,9 @@ export interface AppleResponse {
  *
  * * **503** is Apple's *edge* refusing the client before GrandSlam ever reads it — its own
  *   HTML page, not a plist, and nothing to do with the password or the anisette data (the same
- *   request with a garbage MID comes back `200` with `ec -80009`). Measured here on 2026-10-16:
- *   the Windows client info the reference insists on got that page for a third of the requests
- *   in one burst, and ten times in a row in another, while the same request moments later was
- *   answered normally. Repeating it is what turns that into a sign-in; when even the repeats are
- *   refused, `grandslam.ts` asks as a Mac instead.
+ *   request with a garbage MID comes back `200` with `ec -80009`). Refusals come in bursts, so
+ *   the same request moments later is often answered normally: repeating it is what turns that
+ *   into a sign-in, and when even the repeats are refused, `grandslam.ts` asks as a Mac instead.
  * * **429** is Apple's rate limit, which the reference retries twice (2 s, then 5 s) and then
  *   gives up on, because a lasting limit only gets longer with every attempt.
  *

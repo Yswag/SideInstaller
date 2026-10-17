@@ -14,8 +14,8 @@ export class PlistUid {
  * rewrites a plist it did not author, such as an app's `Info.plist` before signing it, or an
  * entitlements dictionary that becomes the DER blob in slot 7.
  *
- * Measured origin: Apple writes the resource-rule weights as `<real>1000</real>`, and losing that
- * made a byte-for-byte comparison of a real `CodeResources` impossible.
+ * Apple writes the resource-rule weights as `<real>1000</real>`, so a whole-valued real has to come
+ * back out as a real for a `CodeResources` to compare byte for byte.
  */
 export class PlistReal {
   constructor(readonly value: number) {}
@@ -560,8 +560,8 @@ export function writeXml(value: PlistValue): string {
  * Apple writes a whole-valued real without a decimal point — `<real>1000</real>` — which is what a
  * real `CodeResources` contains for its rule weights, and `String()` produces exactly that.
  *
- * Exponential notation is rejected rather than guessed at: Apple's spelling for those has not been
- * measured here, and emitting a possibly-wrong number is worse than refusing to.
+ * Exponential notation is rejected rather than guessed at: its spelling in a plist is not known, and
+ * emitting a possibly-wrong number is worse than refusing to.
  */
 function formatReal(value: number): string {
   if (!Number.isFinite(value)) throw new Error(`plist: ${value} cannot be written as a real`)
@@ -590,9 +590,9 @@ function writeXmlValue(value: PlistValue, depth: number): string {
   if (value instanceof Uint8Array) {
     const b64 = toBase64(value)
     const lines: string[] = []
-    // The base64 payload is indented to the SAME level as the `<data>` tag, not one deeper.
-    // That is what Apple's own plist writer emits, measured from the CodeResources of a real
-    // signed framework: indenting one level further makes the document a different byte string.
+    // The base64 payload is indented to the SAME level as the `<data>` tag, not one deeper, which is
+    // what Apple's own plist writer emits: indenting one level further makes the document a
+    // different byte string.
     for (let i = 0; i < b64.length; i += 76) lines.push(`${pad(depth)}${b64.slice(i, i + 76)}`)
     return `${p}<data>\n${lines.join("\n")}\n${p}</data>\n`
   }

@@ -180,8 +180,8 @@ function buildAppTokensRequest(adsid: string, app: string, context: Bytes, check
 /**
  * GrandSlam codes that mean the credentials themselves were refused.
  *
- * Apple moved one of these: an unknown Apple ID used to answer -20101 and, as of 2026-10-15,
- * answers -20970 instead (the reference app documents the change). -22406 is also what Apple
+ * Apple moved one of these: an unknown Apple ID used to answer -20101 and now answers -20970
+ * instead (the reference app documents the change). -22406 is also what Apple
  * returns for a *correct* password while it is throttling sign-in attempts, which is why the
  * message that goes with this has to mention waiting.
  */
@@ -320,10 +320,10 @@ export function identityToken(session: { adsid: string, idmsToken: string }): st
 /**
  * Whether Apple refused the client rather than answering it.
  *
- * **Only a 403**, and only one with no `serviceErrors` in it. A 401 does *not* count, and the
- * reference is explicit about why: on 2026-10-15 it measured that these pages answer a **made-up
- * identity token with 401 — "(it was read)" — as a Mac just as much as as a Windows PC**, so it
- * stopped asking them as a Mac at all, and its own test asserts `refuses_client(401, "")` is false.
+ * **Only a 403**, and only one with no `serviceErrors` in it. A 401 does *not* count: these pages
+ * answer a **made-up identity token with 401 — "(it was read)" — as a Mac just as much as as a
+ * Windows PC**, which is why the reference stopped asking them as a Mac at all, and its own test
+ * asserts `refuses_client(401, "")` is false.
  *
  * Which means a 401 from these pages is Apple saying it *read* our identity token and did not accept
  * it. Retrying that as a Mac would only hide the only clue we have.
@@ -479,10 +479,9 @@ export class GrandSlam {
   /**
    * What we sent, in the shape that matters when Apple refuses it.
    *
-   * A 401 from these pages means Apple **read** the identity token and did not accept it (the
-   * reference measured this on 2026-10-15), so the question becomes *what* it read. The token itself
-   * never goes in a message; its length and the account it names are enough to tell "a real token
-   * Apple dislikes" from "an empty one".
+   * A 401 from these pages means Apple **read** the identity token and did not accept it, so the
+   * question becomes *what* it read. The token itself never goes in a message; its length and the
+   * account it names are enough to tell "a real token Apple dislikes" from "an empty one".
    */
   private identitySummary(session: SignInSession): string {
     return `[identity token ${identityToken(session).length} chars for adsid ${JSON.stringify(session.adsid)}` +

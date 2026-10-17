@@ -31,7 +31,7 @@ export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "win.ani.sidestore.io", "a
  * Whether a server runs on Apple's **Windows** ADI library, which is what an identity's library
  * decides: Apple answers a machine id with -45061 when the server that minted it was on the other
  * library, and GrandSlam answers a *Mac* client info with -80045 when the identity came from the
- * Android one (measured twice on 2026-10-16, on `ani.sidestore.zip`).
+ * Android one.
  */
 export function isWindowsAdiServer(url: string): boolean {
   return WINDOWS_ADI_HOSTS.some(host => url.includes(host))
@@ -111,8 +111,8 @@ export interface AnisetteClientInfo {
 
 /**
  * Whether a client info is one Apple's edge refuses outright — its own 503 page, before GrandSlam
- * reads the request. Measured on 2026-10-16 (`dev/probe-gsa-edge.ts`): the two stock strings a
- * stock anisette server advertises are refused **every** time, and so is an Android phone's.
+ * reads the request: the two stock strings a stock anisette server advertises are refused every
+ * time, and so is an Android phone's.
  *
  * A Mac signature at all is refused the same way (`<macOS;`, `<Mac OS X;`), which is why the
  * advertised string is replaced rather than forwarded: a server on the Android ADI library
@@ -129,9 +129,8 @@ function isRefusedClientInfo(info: string): boolean {
  * that one (see `isRefusedClientInfo`) — then a Windows PC.
  *
  * The Windows PC is what the servers on Apple's **Windows** ADI library hand out themselves, and
- * the field answer for 2026-10-16 (Windows endpoints + no legacy client-info strings) as well as
- * the reference's own `client_info_to_use`. A server that advertises something else made it for
- * the library it runs, and keeps it.
+ * what the reference's own `client_info_to_use` answers with. A server that advertises something
+ * else made it for the library it runs, and keeps it.
  */
 export function clientInfoToUse(clientInfo: string | undefined, userAgent: string | undefined): AnisetteClientInfo {
   const info = (clientInfo ?? "").trim()
@@ -336,9 +335,8 @@ export class AnisetteServer implements HeaderSource {
   }
 
   /**
-   * The three headers Apple checks, asked for afresh every time. Measured on this device the
-   * server rotates X-Apple-I-MD on a timer — two back-to-back fetches returned the same
-   * string, one ~45 s later did not — so a repeat here does not mean anything was cached.
+   * The three headers Apple checks, asked for afresh every time: the server rotates X-Apple-I-MD on
+   * a timer, so a repeat here does not mean anything was cached.
    */
   async headers(): Promise<HeaderMap> {
     const { identifier, adiPb } = this.identity

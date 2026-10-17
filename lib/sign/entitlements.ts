@@ -35,8 +35,7 @@ export type EntitlementValue =
  * the default reproduces a real signature byte for byte.
  *
  * A dictionary value becomes a SEQUENCE of its own key/value SEQUENCEs, which is the same shape
- * the top level uses. That nesting is the one case this project has no real-world sample of, so it
- * is written from the specification rather than measured.
+ * the top level uses. That nesting has no sample to match, so it follows the specification.
  */
 export function entitlementsToDer(
   entitlements: Record<string, EntitlementValue>,
@@ -55,9 +54,9 @@ function entitlementValueToDer(
   if (typeof value === "boolean") return derBoolean(value, strictBooleans)
   if (typeof value === "number") return derInteger(value)
   if (value instanceof PlistReal) {
-    // The DER entitlements format has no real type that this project has measured, so a
-    // whole-valued real is written as an integer and anything else is refused rather than guessed
-    // at. Silently truncating would change what the device reads.
+    // The DER entitlements format has no real type, so a whole-valued real is written as an integer
+    // and anything else is refused rather than guessed at. Silently truncating would change what
+    // the device reads.
     if (!Number.isInteger(value.value)) {
       throw new Error(
         `entitlements: ${key} is a non-integer real (${value.value}), whose DER form is unknown`,

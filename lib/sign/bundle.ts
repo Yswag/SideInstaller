@@ -108,11 +108,9 @@ export interface BundleLayout {
  * old bytes and omit the profile, and a device reports that as "a sealed resource is missing or
  * invalid".
  *
- * Nested bundle directories are returned separately and deliberately left OUT of `resources`: the
- * envelope lists a nested bundle as one entry rather than by recursing into it, and the exact shape
- * of that entry could not be measured from the artifacts available here. Listing the files inside
- * instead would be a guess, and a wrong guess about what is sealed is worse than a documented
- * omission.
+ * Nested bundle directories are returned separately and are NOT walked here: the caller signs them
+ * first and seals each of their files, re-rooted under this bundle, into this bundle's envelope, so
+ * listing their files here as well would seal every one of them twice.
  *
  * Only the children of `PlugIns/` and `Frameworks/` count as nested — anything else is walked like
  * an ordinary directory, so its files are sealed by the host's envelope.
@@ -271,8 +269,8 @@ function signOne(
   // covers.
   //
   // That is the application's identifier for an extension too — an extension does not claim its own.
-  // Apple's own signed appex does claim its own (`…SideStore.AltWidget`, measured on the release), but
-  // its profile is a *team* profile whose `application-identifier` is a wildcard, so any App ID the
+  // Apple's own signed appex does claim its own, but its profile is a *team* profile whose
+  // `application-identifier` is a wildcard, so any App ID the
   // team owns is covered. The profile the portal hands out here is scoped to one App ID
   // (`6HGT5G4D3S.com.SideStore.…`), and an extension claiming something else is refused with
   // `0xe8008015` — "a valid provisioning profile for this executable was not found". The reference
@@ -427,8 +425,8 @@ export interface SignExecutableOptions {
 
 /**
  * `execSegFlags` by what the file IS, which is what a real signer writes: an executable that may run
- * unsigned code is 0x11, a library is 0. Both were measured off real artifacts, and the reference
- * signer composes the same bits from the entitlements.
+ * unsigned code is 0x11, a library is 0. The reference signer composes the same bits from the
+ * entitlements.
  */
 function execSegFlagsForFile(entitlements: PlistDict, fileType: number): bigint {
   return execSegFlagsFor(entitlements, (MH_FILE_TYPE as Record<number, string>)[fileType] === "executable")
