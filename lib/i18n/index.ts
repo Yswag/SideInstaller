@@ -3,14 +3,15 @@
 // maps that fall back to English per key, and a missing key shows itself rather than blank.
 import { en, type Catalog, type TranslationKey } from "./en"
 import { zhHant } from "./zh-Hant"
+import { zhHans } from "./zh-Hans"
 
 export type LocaleId = "en" | "zh-Hant" | "zh-Hans"
 export type LocalePreference = "system" | LocaleId
 
-/** Only locales with a real catalogue are offered; `zh-Hans` is intentionally absent for now. */
-const CATALOGS: Partial<Record<LocaleId, Catalog>> = {
+const CATALOGS: Record<LocaleId, Catalog> = {
   en: en as Catalog,
   "zh-Hant": zhHant,
+  "zh-Hans": zhHans,
 }
 
 export const availableLocales = Object.keys(CATALOGS) as LocaleId[]

@@ -1,0 +1,265 @@
+// Simplified Chinese. Typed as a partial catalog, so untranslated keys fall back to English
+// instead of showing a raw key.
+import type { Catalog } from "./en"
+
+export const zhHans: Catalog = {
+  "app.title": "SideInstaller",
+
+  "tab.install": "安装",
+  "tab.tools": "工具",
+
+  "section.advanced": "高级",
+  "section.language": "语言",
+
+  "settings.account": "账号",
+  "settings.account.empty": "还没存 Apple ID。登录之后这台设备会留着 session，下次直接用。",
+  "settings.account.inUse": "使用中",
+  "settings.account.forget": "忘记这个 Apple ID",
+  "settings.account.forgetNote": "只是把这台 iPhone 上保存的 session 删掉，你的 Apple 账号不会受到任何影响。",
+  "settings.account.forgot": "已清除保存的 Apple ID。",
+
+  "settings.connection": "设备连接",
+  "settings.connection.source": "反射来源",
+  "settings.connection.builtIn": "Scripting 自身",
+  "settings.connection.proxyApp": "代理工具提供",
+  "settings.connection.note":
+    "iOS 同时只允许一条 VPN：用 Scripting 自身的 VPN 会顶掉正在运行的代理工具，反过来也一样。" +
+    "选择代理工具时，本程序不会启动任何 VPN。",
+  "settings.connection.host": "对端地址",
+  "settings.connection.hostNote":
+    "反射之下，设备的配对服务与 remoted 响应的地址。除非代理工具反射到其他地址，否则为 {default}。",
+
+  "settings.log.count": "活动日志（{count}）",
+
+  "button.close": "关闭",
+  "button.settings": "设置",
+  "button.done": "完成",
+  "button.continue": "继续 — {title}",
+  "button.allDone": "所有步骤已完成",
+  "button.copy": "复制",
+  "button.clear": "清除",
+
+  "progress.count": "已完成 {done} / {total} 个步骤",
+
+  "log.empty": "暂无活动。",
+  "log.busy": "还有另一个步骤正在执行。",
+  "log.started": "SideInstaller（Scripting 移植版）",
+  "log.stepBegin": "--- {title} ---",
+  "log.stepDone": "{title}：完成",
+  "log.stepFinishedIn": "{title}：耗时 {seconds} 秒",
+  "log.stepFailed": "{title}：{message}",
+  "log.stepBlocked": "{title}：{reason}",
+  "log.skipDone": "{title}：已完成，跳过",
+  "log.stoppedAt": "已在“{title}”停止。",
+  "log.allDone": "所有步骤已完成。",
+
+  "state.pending": "尚未开始",
+  "state.running": "运行中",
+  "state.done": "完成",
+  "state.failed": "失败",
+  "state.blocked": "尚未提供",
+  // "state.skipped" is left untranslated on purpose: nothing sets that state yet, and it
+  // keeps the English-fallback path observable (see dev/test-i18n.ts).
+
+  "step.reflection.title": "设备连接",
+  "step.reflection.summary": "开启本地设备反射",
+  "reflection.vpnWas": "VPN 原本的状态是 {status}",
+  "reflection.vpnStarted": "已启动 VPN：{status}",
+  "reflection.intentOn": "已开启反射",
+  "reflection.activeAt": "反射已在 {address} 生效",
+  "reflection.waiting": "正在等待反射…（{status}）",
+  "reflection.failed": "反射一直没有生效。请确认 LocalDevVPN 正在运行。",
+  "reflection.noApi": "此版本的 Scripting 没有 VPN API。",
+  "reflection.permission": "未取得权限：{list}",
+  "reflection.ownVpnUp": "Scripting 自身的 VPN 仍在连接，而 VPN 配额只有一个——代理工具可能无法启动。",
+  "reflection.intentFailed": "打不开 LocalDevVPN 开关：{message}",
+  "reflection.proxyAt": "反射由代理工具提供，对端 {host}",
+
+  "step.signin.title": "Apple ID",
+  "step.signin.summary": "登录并获取开发者会话",
+  "step.signin.blocked": "正在等待登录模块。",
+  "signin.email.title": "Apple ID",
+  "signin.password.title": "Apple ID 密码",
+  "signin.code.title": "双重认证验证码",
+  "signin.cancelled": "已取消登录。",
+  "signin.reusing": "{email} 的会话仍有效——正在向 Apple 确认…",
+  "signin.staleSession": "已保存的会话被拒（{message}），重新登录。",
+  "signin.rejected": "Apple 拒绝了这组 Apple ID 或密码。请确认账号与密码后再试一次；如果确定没问题，可能是 Apple 暂时限制了登录频次，请稍后再试。（{message}）",
+  "signin.appleRefused": "Apple 登录服务器拒收了本次请求（HTTP 503）。这既不是密码问题也不是 anisette 服务器的问题，更换服务器没有帮助；通常稍等片刻便会自动恢复，请稍后再试。（{message}）",
+  "signin.connectingAnisette": "Anisette：{server}",
+  "signin.anisetteFailed": "此 anisette 服务器不可用：{server}",
+  "signin.noAnisette": "连不上任何 anisette 服务器。{message}",
+  "signin.noProvisioning": "Apple 的 URL bag 里没有 provisioning 接口。",
+  "signin.signingIn": "正在登录 Apple…",
+  "signin.gotToken": "开发者 token 已签发，有效期 {seconds} 秒。",
+  "signin.verified": "Apple 已接受此 token（{teams} 个团队）。",
+  "signin.noTeams": "token 可用，但此账号没有团队——请在 Mac 上打开一次 Xcode，或先同意免费开发者协议。",
+  "signin.saved": "会话已保存，下次运行会自动复用。",
+
+  "step.identity.title": "签名证书",
+  "step.identity.summary": "获取（或复用）签名 App 所需的证书",
+  "identity.noAccount": "请先登录——此步骤会沿用 Apple 返回的会话。",
+  "identity.noSession": "{email} 没有可用的会话。请重新执行 Apple ID 步骤。",
+  "identity.noTeams": "此账号没有开发团队。请先打开一次 Xcode 或同意免费开发者协议，然后再试一次。",
+  "identity.team": "团队：{name}（{teamId}）",
+  "identity.team.title": "要使用哪个团队签名？",
+  "identity.team.message": "此 Apple ID 属于多个团队。",
+  "identity.teamCancelled": "未选择团队，因此未申请证书。",
+  "identity.keyCreated": "{email} 尚未保存过签名私钥，已生成新密钥对。后续 Apple 证书都会绑定此密钥，不会再更换。",
+  "identity.keyReused": "使用 {email} 已保存的签名密钥。",
+  "identity.certificateReused": "Apple 已存在匹配此密钥的证书——复用 {name}，未消耗任何证书名额。",
+  "identity.certificateIssued": "Apple 签发了一张新证书：{name}。",
+  "identity.revoke.title": "要撤销一张证书吗？",
+  "identity.revoke.message": "此账号的证书数量已达上限，Apple 要求先撤销一张旧证书才能继续签发。撤销会导致所有使用该证书签名的 App 无法启动——包括并非由此工具签名的 App。",
+  "identity.revoke.confirm": "确定要撤销 {name} 吗？所有使用此证书签名的 App 都将无法启动。",
+  "identity.revoke.button": "撤销",
+
+  "step.pair.title": "与这台 iPhone 配对",
+  "step.pair.summary": "验证码将显示在灵动岛，请前往“设置”确认",
+  "step.pair.cardSteps":
+    "打开“设置”›“隐私与安全性”›“开发者模式”。\n" +
+    "点击“与 SideInstaller 配对”。\n" +
+    "若提示输入密码，请输入这台 iPhone 的锁屏密码。\n" +
+    "将此处（或灵动岛上）显示的六位数验证码填入“设置”弹出的提示框中。",
+  "step.pair.loading_identity": "正在加载配对身份…",
+  "step.pair.already_paired": "发现旧配对文件，已清理。",
+  "step.pair.publishing": "正在发布配对服务…",
+  "step.pair.published": "配对服务已在端口 {port} 发布。",
+  "step.pair.browsing": "正在确认该广播能否在本地被发现…",
+  "step.pair.browseFound": "该广播已有响应（本机自己也能发现）。",
+  "step.pair.browseMissing":
+    "本机自我发现时未收到响应，因此“设置”中可能暂时搜索不到该主机。可能是广播未成功发布，" +
+    "或 Scripting 缺少“本地网络”权限（设置 › Scripting › 本地网络）。",
+  "step.pair.keepAlive": "已申请后台保活，确保前往“设置”时脚本继续运行。",
+  "step.pair.keepAliveMissing":
+    "此版本不支持后台保活，切换至“设置”时 App 可能会被系统挂起。",
+  "step.pair.keepAliveFailed": "无法在后台保持脚本运行（{reason}）。",
+  "step.pair.waiting_device": "等待设备连接（标识符：{identifier}，验证码：{pin}）",
+  "step.pair.device_connected": "设备已连接。",
+  "step.pair.running_setup": "正在执行配对…",
+  "step.pair.pin_displayed": "显示验证码：{pin}",
+  "step.pair.paired": "已配对：{deviceName}（{udid}）",
+  "step.pair.cancelled": "已取消配对。",
+  "step.pair.fileWriteFailed": "无法写入配对文件：{reason}",
+
+  "activity.pair.title": "配对验证码",
+  "activity.pair.enter": "请输入此验证码",
+  "activity.pair.where": "设置 › 隐私与安全性 › 开发者模式",
+  "activity.pair.alert.title": "配对验证码",
+  "activity.pair.alert.body": "在“设置”的提示框中输入这组数字。",
+  "activity.pair.paired": "已配对",
+  "activity.pair.return": "轻点返回 SideInstaller。",
+  "activity.pair.failed": "配对未完成",
+  "activity.pair.retry": "详情请查看 App 内日志。",
+  "activity.pair.disabled":
+    "此 App 的“实时活动”权限已关闭，因此验证码仅显示在此日志中。请前往“设置”›“Scripting”›“实时活动”开启。",
+  "activity.pair.notForeground":
+    "App 切换到后台时无法拉起实时活动卡片，验证码仅记录在此日志中。请重新运行此步骤，等待灵动岛出现验证码后再前往“设置”。",
+  "activity.pair.refused": "系统拒绝了实时活动请求（{message}），验证码仅显示在此日志中。",
+
+  "step.install.title": "安装 SideStore",
+  "step.install.summary": "签名 IPA 并通过设备通道完成安装",
+  "install.noReflection": "反射未恢复，无法连接设备。请重新开启 VPN（或重试第一步）。" ,
+  "install.reflectionGone": "反射已失效（{status}，此前为 {address}）。请在连接设备前重新拉起反射。",
+  "install.notPaired": "尚未与此设备完成配对。请先执行配对步骤。",
+  "install.noTeam": "未保存开发团队。请先执行签名身份步骤。",
+  "install.noFileManager": "当前环境缺少文件权限，无法读取 IPA。",
+  "install.noBundleId": "该 IPA 的 Info.plist 中缺少 CFBundleIdentifier。",
+  "install.ipaMissing": "{path} 文件不存在。",
+  "install.downloading": "正在下载 {url}…",
+  "install.downloaded": "已下载 {megabytes} MB 至 {path}。",
+  "install.downloadFailed": "下载失败，HTTP {status}。",
+  "install.downloadedEmpty": "下载的文件内容为空。",
+  "install.unpacking": "正在解包 {path}…",
+  "install.unpacked": "已解包 {identifier} {version}。",
+  "install.deviceAdded": "已将这台 iPhone 注册到你的开发团队（{udid}）。",
+  "install.deviceKnown": "这台 iPhone 已经注册过了（{udid}）。",
+  "install.appIdAdded": "已创建 App ID {identifier}。",
+  "install.appIdKnown": "App ID {identifier} 已存在。",
+  "install.appGroup": "已注册 App Group {identifier}。",
+  "install.appGroupAssigned": "已将其分配给 {appId}，描述文件方可授权。",
+  "install.appGroupNotGranted":
+    "返回的描述文件未包含 App Group {identifier}（其授予的是：{granted}），依赖该 group 的 App 将无法启动。",
+  "install.profile": "已获取描述文件“{name}”。",
+  "install.entitlementsAgree": "签名声明的 entitlements 与描述文件授予的内容完全一致。",
+  "install.certificateChain": "使用团队“{team}”签名，并附带描述文件链中的 {count} 张附加证书。",
+  "install.entitlementsDiffer": "签名声明了 {count} 项描述文件未授予的权限——设备通常因此拒绝安装（0xe8008016）。",
+  "install.profileWithoutDevice":
+    "该描述文件未包含这台 iPhone（{udid}）。在 Apple 记录该设备之前，系统会拒绝安装。",
+  "install.signedBundle": "已签名 {path}（标识符 {identifier}）。",
+  "install.signed": "已完成签名：{bundles} 个 bundle、{libraries} 个 dylib。",
+  "install.connecting": "正在建立设备连接（{address}）…",
+  "install.progress": "{phase}：{percent}%",
+  "install.installed": "{bundle} 安装完成（已上传 {files} 个文件）。",
+  "install.pairingNoTarget": "配对映射表中没有 {app} 所需的文件名，因此未写入任何文件。",
+  "install.pairingMissing": "没有可用的配对文件。请先运行配对步骤。",
+  "install.pairingWriting": "正在将 {app} 的配对文件写入 /Documents/{path}…",
+  "install.pairingWritten": "{app} 已读取配对文件：校验通过 {bytes} 字节。",
+  "install.pairingFailed": "无法写入 {app} 的配对文件：{reason}",
+  "install.pairingSettings":
+    "已将 {app} 指向其 {protocol} 配对文件（{files} 个新格式文件）并写入 /{preferences}。",
+  "install.pairingSettingsNote":
+    "{app} 仅在启动时读取这些配置，因此已运行的应用需在重新安装或重启后才会生效。",
+  "install.pairingLockdownIncomplete":
+    "lockdown 记录缺少 {keys}，因此仅交付了 RPPairing 部分。",
+  "install.pairingNewerFormatFailed":
+    "未能以新格式将配对文件传递给 {app}：{reason}",
+  "install.accountWritten":
+    "已将签名证书传递给 {app}：/Documents/{path}（{bytes} 字节）。首次启动时它会自动导入并删除该文件。",
+  "install.accountFailed":
+    "未能将签名证书传递给 {app}：{reason}。应用已成功安装，但首次登录时可能需要重新自签名。",
+  "install.accountNoIdentity":
+    "未保存已配置的 anisette 身份，因此未将证书传递给 {app}。",
+  "install.accountPromptingImporter":
+    "该版本的 {app} 在导入 Account.sideconf 时会请求文件密码，且仅支持其专有加密格式，因此跳过证书传递——首次启动登录时它会自动提示重新签名。",
+  "install.done": "{name} {version} 已成功安装到设备。",
+  "install.trust":
+    "打开前需信任开发者证书：设置 › 通用 › VPN 与设备管理 › 你的 Apple ID › 信任，随后即可在主屏幕打开 {name}。",
+
+  "tools.planned": "尚未移植",
+  "tool.pairing": "配对",
+  "tool.certificates": "证书",
+  "tool.entitlements": "Entitlements",
+
+  "pairing.file": "配对文件",
+  "pairing.fileReady": "配对文件就绪",
+  "pairing.fileNone": "无配对文件",
+  "pairing.generate": "生成配对文件",
+  "pairing.regenerate": "重新生成",
+  "pairing.generating": "配对中…",
+  "pairing.export": "导出配对文件",
+  "pairing.ready": "配对文件已就绪，可导出给支持的 App 使用。",
+  "pairing.error.title": "出现问题",
+
+  "pill.tunnelOn": "通道已连接",
+  "pill.tunnelOff": "通道未连接",
+  "pill.tunnelNoService": "回环通畅，但无服务响应",
+  "pill.tunnelUnknown": "通道状态未知",
+
+  "channel.stable": "稳定版",
+  "channel.nightly": "Nightly",
+  "build.askApi": "该 release 未包含 {name}，正在向 GitHub 查询当前资源名称。",
+  "build.scanReleases": "该 release 没有 {name} 的 IPA，正在检索 {repo} 的其他 release。",
+  "build.fromOtherRelease": "{name} 未在 {channel} 的 release 中发布，改为从 {tag} 获取 {asset}。",
+  "build.fromMirror": "{repo} 当前在 GitHub 不可用，改为从镜像 {mirror} 获取其最新的 {channel} 版本。",
+  "build.listed": "版本：{name} 除最新版外，还有 {stable} 个稳定版与 {nightly} 个预发布版。",
+  "build.listFailed": "获取 {name} 的版本列表失败：{message}",
+  "build.noBuild": "没有可安装的 {name}：{channel} release 中不存在，且 {repo} 其他 release 亦未找到。",
+  "build.mirrorReplaced": "{url} 上的 {asset} 与本项目预期哈希不一致（SHA-256 {sha256}），因此未予安装。",
+
+  "install.channel": "发布渠道",
+  "install.version.title": "{name} 版本",
+  "install.version.latest": "最新版",
+  "install.version.latestWith": "最新版（{version}）",
+  "install.version.failed": "获取其他版本失败：{message}",
+  "install.version.retry": "重试",
+  "install.cta": "安装 {name}",
+  "install.running": "安装中",
+  "install.finished": "已安装",
+  "install.stepOf": "第 {index} 步 / 共 {total} 步",
+
+  "language.system": "跟随系统（{name}）",
+  "language.name.en": "English",
+  "language.name.zh-Hant": "繁體中文",
+  "language.name.zh-Hans": "简体中文",
+}
