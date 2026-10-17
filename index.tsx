@@ -1,8 +1,8 @@
 // Entry point. Everything before the first render is here: the permission prompts, the saved
-// language, and presenting the shell (`lib/ui/root.tsx`).
+// language, and presenting the shell (`lib/ui/`).
 import { Script, Navigation } from "scripting"
 import { initI18n } from "./lib/i18n"
-import { RootView } from "./lib/ui/root"
+import { RootView } from "./lib/ui"
 
 async function run() {
   // Ask for everything the script can need up front, here in the entry point where a person

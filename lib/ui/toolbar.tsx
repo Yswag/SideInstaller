@@ -1,0 +1,16 @@
+// The two buttons every page's bar carries: close on the left, settings on the right.
+import { Button, Toolbar, ToolbarItem } from "scripting"
+import { t } from "../i18n"
+
+export function pageToolbar(dismiss: () => void, onSettings: () => void) {
+  return (
+    <Toolbar>
+      <ToolbarItem placement="cancellationAction">
+        <Button title={t("button.close")} action={dismiss} />
+      </ToolbarItem>
+      <ToolbarItem placement="topBarTrailing">
+        <Button title={t("button.settings")} systemImage="gearshape" action={onSettings} />
+      </ToolbarItem>
+    </Toolbar>
+  )
+}
