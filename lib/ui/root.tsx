@@ -1,13 +1,13 @@
-// The app shell: three tabs (Install, Tools, About), the backdrop behind all of them, and settings
-// in the top right of every page's bar. Laid out like the iOS app this is a port of, and kept out of
-// the entry point so it can be rendered on its own (see `dev/preview-ui.tsx`).
+// The app shell: two tabs (Install, Tools), each drawing its own backdrop, and settings in the top
+// right of every page's bar. Laid out like the iOS app this is a port of, and kept out of the entry
+// point so it can be rendered on its own (see `dev/preview-ui.tsx`).
 import { TabView, Tab, useObservable } from "scripting"
 import { t } from "../i18n"
 import { useLiveTick } from "./engine"
 import { InstallPage } from "./install"
 import { ToolsPage } from "./tools"
-import { AboutPage } from "./about"
 import { SettingsPage } from "./settings"
+import { DARK_SCHEME } from "./theme"
 
 export function RootView() {
   useLiveTick()
@@ -20,6 +20,7 @@ export function RootView() {
   // never painted at all (dev/probe-backdrop.tsx).
   return (
     <TabView
+      {...DARK_SCHEME}
       selection={page}
       sheet={{ isPresented: settings, content: <SettingsPage /> }}
     >
@@ -28,9 +29,6 @@ export function RootView() {
         </Tab>
         <Tab title={t("tab.tools")} systemImage="wrench.and.screwdriver" value="tools">
           <ToolsPage onSettings={openSettings} />
-        </Tab>
-        <Tab title={t("tab.about")} systemImage="info.circle" value="about">
-          <AboutPage onSettings={openSettings} />
         </Tab>
     </TabView>
   )

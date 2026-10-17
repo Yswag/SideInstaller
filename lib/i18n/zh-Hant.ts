@@ -7,21 +7,23 @@ export const zhHant: Catalog = {
 
   "tab.install": "安裝",
   "tab.tools": "工具",
-  "tab.about": "關於",
 
-  "section.progress": "進度",
-  "section.next": "下一步",
-  "section.tools": "工具",
   "section.advanced": "進階",
-  "section.log": "日誌",
   "section.language": "語言",
+
+  "settings.account": "帳號",
+  "settings.account.empty": "還沒存 Apple ID。登入之後這台裝置會留著 session，下次直接用。",
+  "settings.account.inUse": "使用中",
+  "settings.account.forget": "忘掉這個 Apple ID",
+  "settings.account.forgetNote": "只是把這台 iPhone 上存的 session 刪掉，你 Apple 帳號那邊不會有任何改變。",
+  "settings.account.forgot": "已忘掉儲存的 Apple ID。",
+  "settings.log.count": "活動日誌（{count}）",
 
   "button.close": "關閉",
   "button.settings": "設定",
   "button.done": "完成",
   "button.continue": "繼續 — {title}",
   "button.allDone": "所有步驟已完成",
-  "button.run": "執行：{title}",
   "button.copy": "複製",
   "button.clear": "清除",
 
@@ -214,26 +216,9 @@ export const zhHant: Catalog = {
     "開啟前要先信任：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任，再從主畫面開 {name}。",
 
   "tools.planned": "尚未移植",
-  "tools.note":
-    "工具頁要等安裝流程整條跑通之後。這一版先做 Apple ID 登入與 SideStore 安裝。",
-  "tool.sideBySide": "並存安裝",
   "tool.pairing": "配對",
   "tool.certificates": "憑證",
   "tool.entitlements": "Entitlements",
-  "tool.location": "位置偽裝",
-  "tool.apps": "已側載的 App",
-
-  "about.summary": "把 SideStore 直接裝進這台 iPhone，不需要電腦。",
-  "about.links": "連結",
-  "about.credits": "建立在",
-  "about.credits.note": "SideInstaller 由 Frizzle 開發；這是他那個 App 的 Scripting 移植版。",
-  "link.source": "原始碼",
-  "link.discord": "Discord",
-  "link.support": "支持這個專案",
-  "credit.idevice": "配對、通道與安裝本身。作者 jkcoxson，MIT。",
-  "credit.isideload": "Apple ID 登入、憑證與在裝置上簽署。作者 nab138，MIT。",
-  "credit.sidestore": "這個腳本幫你裝上去的側載 App。",
-  "credit.livecontainer": "不用為每個 App 花掉一個 App 名額就能跑側載的應用。",
 
   "pill.tunnelOn": "通道已連線",
   "pill.tunnelOff": "通道未連線",

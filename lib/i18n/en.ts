@@ -5,21 +5,24 @@ export const en = {
 
   "tab.install": "Install",
   "tab.tools": "Tools",
-  "tab.about": "About",
 
-  "section.progress": "Progress",
-  "section.next": "Next step",
-  "section.tools": "Tools",
   "section.advanced": "Advanced",
-  "section.log": "Log",
   "section.language": "Language",
+
+  "settings.account": "Account",
+  "settings.account.empty": "No Apple ID yet. Sign in and the session is kept for the next run.",
+  "settings.account.inUse": "In use",
+  "settings.account.forget": "Forget this Apple ID",
+  "settings.account.forgetNote":
+    "The saved session is deleted from this iPhone. Nothing on your Apple account changes.",
+  "settings.account.forgot": "Forgot the saved Apple ID.",
+  "settings.log.count": "Activity Log ({count})",
 
   "button.close": "Close",
   "button.settings": "Settings",
   "button.done": "Done",
   "button.continue": "Continue — {title}",
   "button.allDone": "All steps finished",
-  "button.run": "Run: {title}",
   "button.copy": "Copy",
   "button.clear": "Clear",
 
@@ -226,28 +229,9 @@ export const en = {
     "Before it can open: Settings › General › VPN & Device Management › your Apple ID › Trust, then open {name} from the Home Screen.",
 
   "tools.planned": "Not ported yet",
-  "tools.note":
-    "The tool pages come after the install path works end to end. This port covers the " +
-    "Apple ID sign-in and the SideStore install so far.",
-  "tool.sideBySide": "Side by Side",
   "tool.pairing": "Pairing",
   "tool.certificates": "Certificates",
   "tool.entitlements": "Entitlements",
-  "tool.location": "Location spoofing",
-  "tool.apps": "Sideloaded apps",
-
-  "about.summary": "Installs SideStore straight onto this iPhone, with no computer involved.",
-  "about.links": "Links",
-  "about.credits": "Built on",
-  "about.credits.note":
-    "SideInstaller is by Frizzle; this is a port of it to Scripting.",
-  "link.source": "Source code",
-  "link.discord": "Discord",
-  "link.support": "Support the project",
-  "credit.idevice": "Pairing, the tunnel and the install itself. By jkcoxson, MIT.",
-  "credit.isideload": "Apple ID sign-in, certificates and signing on the device. By nab138, MIT.",
-  "credit.sidestore": "The sideloading app this installs for you.",
-  "credit.livecontainer": "Runs sideloaded apps without spending an app slot on each one.",
 
   "pill.tunnelOn": "Tunnel connected",
   "pill.tunnelOff": "Tunnel off",

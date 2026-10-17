@@ -360,6 +360,29 @@ export class Engine {
     }
   }
 
+  // MARK: what Settings shows
+
+  /** The Apple ID this device signed in with, or null when none was saved. */
+  get savedAccount(): string | null {
+    const email = (Storage.get<string>("signin.email") ?? "").trim()
+    return email.length === 0 ? null : email
+  }
+
+  /**
+   * Forgets the saved Apple ID: the session kept under it, the address, and the team chosen for it.
+   * The signing key stays — it is what the account's certificate was issued for, and dropping it
+   * would waste one of the two slots a free account has.
+   */
+  forgetAccount() {
+    const email = this.savedAccount
+    if (email === null) return
+    clearSession(email)
+    Storage.remove("signin.email")
+    Storage.remove("developer.teamId")
+    this.say("settings.account.forgot")
+    this.notify()
+  }
+
   // MARK: mutation
 
   say(key: TranslationKey, params?: Record<string, string | number>, level: LogLevel = "info") {

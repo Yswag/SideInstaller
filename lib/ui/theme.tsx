@@ -52,6 +52,16 @@ export function tintGradient(color: Color) {
 /** The system shapes the style props take, as data rather than as views. */
 export const ROUNDED = (cornerRadius: number) => ({ type: "rect" as const, cornerRadius, style: "continuous" as const })
 
+// MARK: - Colour scheme
+
+/**
+ * The app is dark by design: the backdrop is drawn black, so a page left following the system into
+ * light mode would put black text — and the system's light bar fills — on it. Every page root pins
+ * the scheme instead of adapting, which is what the Swift app does once, on its tab view. Spreading
+ * this is enough: the system's own surfaces come along with it.
+ */
+export const DARK_SCHEME = { preferredColorScheme: "dark" as const }
+
 // MARK: - Backdrop
 
 /** Nine mesh colours: deep-navy corners with brighter blue blooms through the middle. */

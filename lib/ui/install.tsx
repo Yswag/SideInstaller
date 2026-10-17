@@ -17,8 +17,8 @@ import { engine, useLiveTick } from "./engine"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
-  DisclosureChevron, ERROR, OK, PanelCard, PrimaryButton, ROUNDED, SURFACE_SWAP, StatusPill,
-  WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
+  DARK_SCHEME, DisclosureChevron, ERROR, OK, PanelCard, PrimaryButton, ROUNDED, SURFACE_SWAP,
+  StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
 // MARK: - Step presentation
@@ -517,7 +517,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   })
 
   return (
-    <NavigationStack>
+    <NavigationStack {...DARK_SCHEME}>
       <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
         <AppBackground />
         <ScrollView

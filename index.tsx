@@ -11,7 +11,9 @@ async function run() {
   await Script.requestAccess(["fileSystem", "vpn", "localDevVPN"] as any)
   // Only now is `Storage` readable; before the grant settles it hands out an empty store.
   await initI18n()
-  await Navigation.present(<RootView />)
+  // Over full screen rather than a sheet: the pages draw their own backdrop from edge to edge, and
+  // a sheet would push them into its own rounded card.
+  await Navigation.present({ element: <RootView />, modalPresentationStyle: "overFullScreen" })
   Script.exit()
 }
 
