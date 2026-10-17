@@ -7,14 +7,15 @@
 import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
-  AnisetteServer, AppleHttpError, AppleRefusals, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
-  PortalClient, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
-  ensureSigningIdentity, fetchUrlBag, isCredentialRejection, isSessionUsable,
-  importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveSession, selectIdentity,
-  sideconfBytes,
+  AnisetteNotProvisionedError, AnisetteServer, AppleHttpError, AppleRefusals, GSA_CLIENT_INFO, GSA_USER_AGENT,
+  GrandSlam, GrandSlamError, PortalClient, PortalError, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
+  ensureSigningIdentity, fetchAnisetteServers, fetchUrlBag, isCredentialRejection, isSessionUsable,
+  importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveAnisettePick, saveSession, savedAnisettePick,
+  selectIdentity, sideconfBytes,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type AppToken, type DeveloperCertificate, type ProvisioningUrls, type RsaJwk, type Team,
+  type AnisetteIdentity, type AnisetteServerEntry, type AppToken, type DeveloperCertificate,
+  type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
 import {
@@ -660,15 +661,16 @@ async function confirm(title: string, message: string, confirmLabel: string): Pr
 
 // MARK: - anisette
 
-/**
- * How many anisette servers one sign-in brings up. The community list is volunteer-run and part of
- * it is down at any time, so a bad day here should not turn into a long wait. Six covers the two
- * Windows-ADI servers, the two macOS ones and the first pair of Android ones.
- *
- * Servers Apple has already refused are skipped without counting (`AppleRefusals`), so a pair of
- * refusals still leaves the servers reporting the other device within reach.
- */
-const ANISETTE_ATTEMPT_LIMIT = 6
+/** The community list, fetched once per run: the live one, or the snapshot when it can't be. */
+let anisetteServerList: AnisetteServerEntry[] | null = null
+
+async function loadAnisetteServers(ctx: { say: EngineContext["say"] }): Promise<AnisetteServerEntry[]> {
+  if (anisetteServerList !== null) return anisetteServerList
+  const { servers, live } = await fetchAnisetteServers()
+  anisetteServerList = servers
+  ctx.say(live ? "signin.anisetteList" : "signin.anisetteListFallback", { count: servers.length }, live ? undefined : "warn")
+  return servers
+}
 
 /** Connect to one anisette server, and bring up an identity it accepts. */
 async function connectAnisette(
@@ -689,9 +691,8 @@ async function connectAnisette(
  * for that server, reuses one that still works, or provisions a fresh one.
  *
  * The order is the app's (`AnisetteServer.candidates`): the pick, the rest of its ADI library,
- * then the Windows servers, then the macOS ones, then the Android ones — and it matters, because
- * the identity's ADI library is what decides both -45061 and the -80045 a Mac client info gets on
- * another library.
+ * then the Windows servers, then the Android ones — the macOS servers last, since Apple asked an
+ * account with trusted devices for a code by text through them and then refused to send one.
  */
 async function bringUpAnisette(
   ctx: { say: EngineContext["say"] },
@@ -699,9 +700,10 @@ async function bringUpAnisette(
   provisioning: ProvisioningUrls,
   preferred: string,
 ): Promise<AnisetteServer> {
+  const servers = await loadAnisetteServers(ctx)
   let lastError = ""
 
-  for (const url of anisetteCandidates(preferred).slice(0, ANISETTE_ATTEMPT_LIMIT)) {
+  for (const url of anisetteCandidates(preferred, servers)) {
     try {
       return await connectAnisette(ctx, bag, provisioning, url)
     } catch (error) {
@@ -710,6 +712,57 @@ async function bringUpAnisette(
     }
   }
   throw new StepError("signin.noAnisette", { message: lastError })
+}
+
+// MARK: - what a failed attempt means
+
+/**
+ * Apple's rate limit (HTTP 429). Switching anisette servers doesn't avoid it, and every attempt
+ * can extend the wait, so the sign-in stops.
+ */
+function isAppleRateLimit(error: unknown): boolean {
+  if (error instanceof AppleHttpError && error.status === 429) return true
+  const message = textOf(error).toLowerCase()
+  return message.includes("apple.com") && message.includes("429 too many requests")
+}
+
+/** GrandSlam -20209: Apple locked the account until it is reset at iForgot. */
+function isAccountLocked(error: unknown): boolean {
+  if (error instanceof GrandSlamError && error.code === -20209) return true
+  const message = textOf(error).toLowerCase()
+  return message.includes("-20209") || message.includes("locked for security reasons") || message.includes("iforgot")
+}
+
+/** Apple developer error 1102: the account's owner is too young for developer services. */
+function isUnderageError(error: unknown): boolean {
+  if (error instanceof PortalError && error.code === 1102) return true
+  const message = textOf(error).toLowerCase()
+  return message.includes("developer error 1102") || message.includes("error 1102")
+}
+
+/** Apple developer error 2160: the account's email address isn't verified yet. */
+function isEmailUnverifiedError(error: unknown): boolean {
+  if (error instanceof PortalError && error.code === 2160) return true
+  const message = textOf(error).toLowerCase()
+  return message.includes("developer error 2160") || message.includes("error 2160")
+}
+
+/** Attempts in a row that never reached Apple before the sign-in gives up on the servers. */
+const APPLE_UNREACHABLE_LIMIT = 2
+
+/**
+ * An attempt that never reached Apple: no HTTP status and no GrandSlam code came back, so the
+ * request could not be sent at all. Every anisette server starts with the same request to Apple's
+ * sign-in server, so more of them would fail the same way.
+ */
+function isAppleUnreachable(error: unknown): boolean {
+  if (error instanceof AppleHttpError || error instanceof GrandSlamError || error instanceof StepError) return false
+  if (error instanceof AnisetteNotProvisionedError) return false
+  return true
+}
+
+function textOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 // MARK: - the saved session, and the portal it opens
@@ -1127,8 +1180,16 @@ async function askForAccount(ctx: EngineContext): Promise<string> {
  * being switched to, and a failure there leaves the store exactly as it was.
  */
 async function signInAs(ctx: EngineContext, email: string): Promise<void> {
-  // The URL bag is needed either way: it also carries the anisette provisioning endpoints.
-  const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+  // The URL bag is needed either way: it also carries the anisette provisioning endpoints. It is
+  // the sign-in's first request to Apple and doesn't go through a server, so when it can't be
+  // sent at all, no anisette server would help (`isAppleUnreachable`).
+  let bag: Record<string, string>
+  try {
+    bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+  } catch (error) {
+    if (!isAppleUnreachable(error)) throw error
+    throw new StepError("signin.unreachable")
+  }
   const start = bag["midStartProvisioning"]
   const finish = bag["midFinishProvisioning"]
   if (start === undefined || finish === undefined) throw new StepError("signin.noProvisioning")
@@ -1176,8 +1237,9 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
   if (password === null) throw new StepError("signin.cancelled")
 
   try {
-    const candidates = anisetteCandidates(loadSession(email)?.anisette.server ?? "")
-    const refusals = new AppleRefusals()
+    const servers = await loadAnisetteServers(ctx)
+    const candidates = anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)
+    const refusals = new AppleRefusals(servers)
     const askCode = async (): Promise<string> => {
       const code = await ask(ctx, "signin.code.title", "", false)
       if (code === null) throw new StepError("signin.cancelled")
@@ -1186,50 +1248,68 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
 
     // One anisette server at a time: Apple's HTTP 503 refusals go by the device sign-in reports
     // rather than by the server, so a server reporting the other one is still worth trying after
-    // two of those (`AppleRefusals`).
+    // two of those (`AppleRefusals`). An attempt that never reached Apple is counted too: one is a
+    // blip, two in a row mean something on this phone is blocking it.
     let anisette: AnisetteServer | null = null
     let token: AppToken | null = null
-    let attempts = 0
     let lastAnisetteError = ""
     let lastSignInError: unknown = null
+    let unreachable = 0
 
     for (const [index, url] of candidates.entries()) {
-      if (attempts >= ANISETTE_ATTEMPT_LIMIT) break
       if (refusals.rulesOut(url)) continue
-      attempts += 1
 
       let server: AnisetteServer
       try {
         server = await connectAnisette(ctx, bag, provisioning, url)
       } catch (error) {
-        lastAnisetteError = error instanceof Error ? error.message : String(error)
+        lastAnisetteError = textOf(error)
         ctx.say("signin.anisetteFailed", { server: url }, "warn")
         continue
       }
 
       ctx.say("signin.signingIn")
-      try {
-        // The 2FA prompt takes no text: Apple's own prompt wording would have gone in the
-        // dialog's small print, and the title is what the person is reading anyway.
-        token = await signInForDeveloperToken(email, password, askCode, server, bag)
-        anisette = server
-        break
-      } catch (error) {
-        // A cancelled prompt is not the server's fault, and a refused password fails on every
-        // server alike — Apple's code alone reads like a bug report, so that one is named.
-        if (error instanceof StepError) throw error
-        if (error instanceof GrandSlamError && isCredentialRejection(error.code)) {
-          throw new StepError("signin.rejected", { message: error.message })
-        }
-        lastSignInError = error
-        ctx.say("signin.anisetteFailed", { server: url }, "warn")
-        if (error instanceof AppleHttpError && error.status === 503) {
-          refusals.record(url)
-          if (refusals.endsSignIn(candidates.slice(index + 1))) {
-            throw new StepError("signin.appleRefused", { message: error.message })
+      // The identity in use is picked once more when the server refuses it as not provisioned with
+      // it (-45061): that one is left out and the same server is asked again with another stored
+      // identity, or with a new one — how a server that moved to another ADI library is followed.
+      for (let pick = 1; ; pick++) {
+        try {
+          // The 2FA prompt takes no text: Apple's own prompt wording would have gone in the
+          // dialog's small print, and the title is what the person is reading anyway.
+          token = await signInForDeveloperToken(email, password, askCode, server, bag)
+          anisette = server
+          break
+        } catch (error) {
+          // A cancelled prompt is not the server's fault.
+          if (error instanceof StepError) throw error
+          if (error instanceof AnisetteNotProvisionedError && pick === 1) {
+            ctx.say("signin.anisetteRepick", { server: url }, "warn")
+            await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
+            continue
           }
+          // What Apple says about the account itself is the same through every server, so the
+          // sign-in stops on it rather than spending the rest of the list.
+          if (isAccountLocked(error)) throw new StepError("signin.locked")
+          if (isUnderageError(error)) throw new StepError("signin.underage")
+          if (isEmailUnverifiedError(error)) throw new StepError("signin.emailUnverified")
+          if (error instanceof GrandSlamError && isCredentialRejection(error.code)) {
+            throw new StepError("signin.rejected", { message: error.message })
+          }
+          lastSignInError = error
+          ctx.say("signin.anisetteFailed", { server: url }, "warn")
+          if (isAppleRateLimit(error)) throw new StepError("signin.rateLimited")
+          if (error instanceof AppleHttpError && error.status === 503) {
+            refusals.record(url)
+            if (refusals.endsSignIn(candidates.slice(index + 1))) {
+              throw new StepError("signin.appleRefused", { message: error.message })
+            }
+          }
+          unreachable = isAppleUnreachable(error) ? unreachable + 1 : 0
+          if (unreachable >= APPLE_UNREACHABLE_LIMIT) throw new StepError("signin.unreachable")
+          break
         }
       }
+      if (token !== null) break
     }
 
     // Nothing got through: Apple's edge turning the client away is what stopped this unless a
@@ -1245,6 +1325,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
 
     const secondsLeft = Math.max(0, token.expiresAt - Math.floor(Date.now() / 1000))
     ctx.say("signin.gotToken", { seconds: secondsLeft }, "ok")
+    // The server that worked is the one later sign-ins start with (`AnisetteServer.candidates`).
+    saveAnisettePick(anisette.url)
 
     // Prove the token works before storing it: listTeams is the cheapest authenticated call and
     // it separates "token works" from "token expired" cleanly.

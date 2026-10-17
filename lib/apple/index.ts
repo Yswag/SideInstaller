@@ -15,12 +15,15 @@
 
 // --- why the calls can fail --------------------------------------------------------------------
 
-export { AppleHttpError, GrandSlamError } from "./http"
+export { AppleHttpError, GrandSlamError, PortalError } from "./http"
 
 // --- anisette: the device-attestation identity, and the headers built from it -------------------
 
-export { AnisetteServer, AppleRefusals, anisetteCandidates, GSA_CLIENT_INFO, GSA_USER_AGENT, selectIdentity } from "./anisette"
-export type { AnisetteIdentity, ProvisioningUrls } from "./anisette"
+export {
+  AnisetteNotProvisionedError, AnisetteServer, AppleRefusals, anisetteCandidates, fetchAnisetteServers,
+  GSA_CLIENT_INFO, GSA_USER_AGENT, saveAnisettePick, savedAnisettePick, selectIdentity,
+} from "./anisette"
+export type { AnisetteIdentity, AnisetteServerEntry, ProvisioningUrls } from "./anisette"
 
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 

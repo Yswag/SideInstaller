@@ -8,22 +8,87 @@ import { AppleHttpError, HeaderMap, HeaderSource, requireStr, send, xmlBytes } f
 
 const sha256 = hashWith("SHA-256")
 
+/** How long a set of minted headers is reused: the app's own anisette-data lifetime. */
+const ANISETTE_HEADERS_TTL_SECONDS = 60
+
 export const PROVISIONING_PATH = "/v3/provisioning_session"
 const PROVISION_TIMEOUT_MS = 30000
 
-/** The community list, as the app bundles it. */
-export const DEFAULT_ANISETTE_SERVERS = [
-  "https://ani.sidestore.zip",
-  "https://ani.jkcoxson.com",
-  "https://ani2.stikstore.app",
-  "https://ani3.stikstore.app",
-  "https://ani.sidestore.io",
-  "https://ani.sidestore.app",
-  "https://ani.846969.xyz",
-  "https://mac-ani.jkcoxson.com",
-  "https://ani.npeg.us",
-  "https://anisette.wedotstud.io",
+/** One server from the community list, serving the device-attestation data Apple checks. */
+export interface AnisetteServerEntry {
+  name: string
+  address: string
+}
+
+/** The public list SideStore and iLoader read, which the snapshot below is of. */
+const ANISETTE_LIST_URL = "https://servers.sidestore.io/servers.json"
+
+/** Servers on Apple's Windows ADI library that aren't on the community list, added to it. */
+const EXTRA_ANISETTE_SERVERS: AnisetteServerEntry[] = [
+  { name: "StikStore (Windows ADI)", address: "https://ani2.stikstore.app" },
 ]
+
+/** Snapshot of the community list, used when the live one can't be fetched. */
+export const DEFAULT_ANISETTE_SERVERS: AnisetteServerEntry[] = [
+  { name: "SideStore", address: "https://ani.sidestore.io" },
+  { name: "SideStore (.app)", address: "https://ani.sidestore.app" },
+  { name: "SideStore (.zip)", address: "https://ani.sidestore.zip" },
+  { name: "SideStore (.xyz)", address: "https://ani.846969.xyz" },
+  { name: "SideStore (New)", address: "https://new.ani.sidestore.io" },
+  { name: "SideStore (Windows ADI)", address: "https://win.ani.sidestore.io" },
+  { name: "jkcoxson", address: "https://mac-ani.jkcoxson.com" },
+  { name: "jkcoxson (Windows ADI)", address: "https://ani.jkcoxson.com" },
+  { name: "nythepegasus", address: "https://ani.npeg.us" },
+  { name: "Macley", address: "http://5.249.163.88:6969" },
+  { name: "WE. Studio", address: "https://anisette.wedotstud.io" },
+  { name: "SteX", address: "https://ani.xu30.top" },
+  { name: "owoellen", address: "https://ani.owoellen.rocks" },
+  { name: "iDH Server", address: "https://ani.idevicehacked.com" },
+  { name: "neoarz", address: "https://ani.neoarz.com" },
+  { name: "pythonplayer123", address: "https://ani3server.fly.dev" },
+  { name: "Jayden's Server", address: "https://ani.jaydenha.uk" },
+  { name: "crystall1nedev's server", address: "https://anisette.crystall1ne.dev" },
+  { name: "ethxn's omnisette server :3", address: "https://omni.ethxn.xyz" },
+  ...EXTRA_ANISETTE_SERVERS,
+]
+
+/** The default server for a first sign-in, and the fallback when a saved one can't be honoured. */
+export const FALLBACK_ANISETTE_URL = "https://ani.jkcoxson.com"
+
+/** The default until 1.5.2, on Apple's Android ADI library. */
+export const LEGACY_DEFAULT_ANISETTE_URL = "https://ani.sidestore.io"
+
+/**
+ * The community list, or the snapshot when it can't be fetched. The Windows-ADI servers the app
+ * knows about that aren't on it are appended, so they are there either way.
+ */
+export async function fetchAnisetteServers(): Promise<{ servers: AnisetteServerEntry[]; live: boolean }> {
+  try {
+    const res = await send({
+      method: "GET",
+      url: ANISETTE_LIST_URL,
+      headers: { "User-Agent": "SideInstaller" },
+      timeoutSeconds: 15,
+      label: "anisette server list",
+    })
+    if (res.status !== 200) throw new AppleHttpError(res.status, ANISETTE_LIST_URL)
+    const payload: any = JSON.parse(fromUtf8(res.body))
+    const listed: AnisetteServerEntry[] = (payload?.servers ?? [])
+      .map((entry: any) => ({ name: String(entry?.name ?? ""), address: String(entry?.address ?? "") }))
+      .filter((entry: AnisetteServerEntry) => entry.address !== "")
+    if (listed.length === 0) throw new Error("the anisette server list was empty")
+    const have = new Set(listed.map(entry => normalizedAddress(entry.address)))
+    const extras = EXTRA_ANISETTE_SERVERS.filter(extra => !have.has(normalizedAddress(extra.address)))
+    return { servers: [...listed, ...extras], live: true }
+  } catch {
+    return { servers: DEFAULT_ANISETTE_SERVERS, live: false }
+  }
+}
+
+/** An address as the app compares them: no surrounding space, no trailing slash, lower case. */
+function normalizedAddress(address: string): string {
+  return address.trim().replace(/\/+$/, "").toLowerCase()
+}
 
 /**
  * The Apple ADI library a server makes its anisette data with. An identity is provisioned through
@@ -36,22 +101,36 @@ export type AdiLibrary = "mac" | "windows" | "android"
 export type ReportedDevice = "mac" | "windows"
 
 /** An identity provisioned through one of these works with all of them (-45061 elsewhere). */
-export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "ani2.stikstore.app"]
+export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "win.ani.sidestore.io", "ani2.stikstore.app"]
 
 /** Hosts that run Apple's macOS library, which is the one Xcode signs in with. */
-export const MAC_ADI_HOSTS = ["mac-ani.jkcoxson.com", "ani3.stikstore.app"]
+export const MAC_ADI_HOSTS = ["mac-ani.jkcoxson.com", "new.ani.sidestore.io"]
+
+/** The host of a server address, lower case, or "" when it isn't a URL. */
+function hostOf(address: string): string {
+  try {
+    return new URL(address).hostname.toLowerCase()
+  } catch {
+    return ""
+  }
+}
 
 /**
- * The library `url` mints its data with: a known host's, else Android's.
+ * The library `address` runs: a known host's, else what the list's name for it says ("… (Windows
+ * ADI)", "… (Mac ADI)"), else Android's.
  *
  * Which library an identity came from is what Apple answers on: -45061 when the server asking was
- * on another one, and **-80045** when the client info reports a Mac but the identity came from the
- * Android library. The older community servers all run Android's, and hand out the stock MacBook
- * string nobody signs in as.
+ * on another one. The older community servers all run Android's and hand out the stock MacBook
+ * string nobody signs in as, which `clientInfoToUse` replaces with a Windows PC.
  */
-export function adiLibraryOf(url: string): AdiLibrary {
-  if (MAC_ADI_HOSTS.some(host => url.includes(host))) return "mac"
-  if (WINDOWS_ADI_HOSTS.some(host => url.includes(host))) return "windows"
+export function adiLibraryOf(url: string, servers: AnisetteServerEntry[] = DEFAULT_ANISETTE_SERVERS): AdiLibrary {
+  const key = normalizedAddress(url)
+  const host = hostOf(key)
+  if (MAC_ADI_HOSTS.includes(host)) return "mac"
+  if (WINDOWS_ADI_HOSTS.includes(host)) return "windows"
+  const name = servers.find(entry => normalizedAddress(entry.address) === key)?.name.toLowerCase() ?? ""
+  if (name.includes("mac adi")) return "mac"
+  if (name.includes("windows")) return "windows"
   return "android"
 }
 
@@ -61,33 +140,35 @@ export function reportedDevice(library: AdiLibrary): ReportedDevice {
 }
 
 /**
- * The servers to try, in the app's own order (`AnisetteServer.candidates`): the caller's pick,
- * then the rest of its library unless that is Android's, then the Windows-ADI servers, then the
- * macOS ones, then the Android ones in list order.
+ * The addresses to try, de-duplicated, in the app's own order (`AnisetteServer.candidates`): the
+ * pick, then the rest of its library unless that is Android's, then the Windows-ADI servers, then
+ * everything that isn't a macOS one, then all of them (the macOS servers last).
  *
- * The pick keeps its anisette identity, and with it the saved token, and so do the servers on its
- * library. The Windows servers come ahead of the others because there the Windows PC sign-in
- * reports is the machine the data comes from. The macOS servers follow: their sign-in reports a
- * Mac, and through them Apple asked an account with trusted devices for a code by text and then
- * refused to send one — but they report a device Apple may not have refused, so they are still
- * worth the try, and ahead of the Android ones that report the same Windows PC. The Android
- * servers are last despite being the most numerous: they hand out a client info Apple refuses.
+ * The pick keeps its anisette identity, and with it the saved token and Apple's trust in that
+ * machine, and so do the servers on its library. The Windows servers come before the Android ones
+ * because on them the Windows PC sign-in reports is the machine the data comes from. The macOS
+ * servers come last: through them Apple took the password of a real account with trusted devices,
+ * then asked for a code by text instead of sending one to the devices, and answered the request
+ * for it with HTTP 403. Apple refusing one reported device doesn't end the sign-in while servers
+ * reporting the other are left (`AppleRefusals`).
  */
-export function anisetteCandidates(preferred: string, servers: string[] = DEFAULT_ANISETTE_SERVERS): string[] {
+export function anisetteCandidates(preferred: string, servers: AnisetteServerEntry[] = DEFAULT_ANISETTE_SERVERS): string[] {
   const seen = new Set<string>()
   const out: string[] = []
-  const add = (url: string) => {
-    if (url !== "" && !seen.has(url)) {
-      seen.add(url)
-      out.push(url)
+  const add = (address: string) => {
+    const key = normalizedAddress(address)
+    if (key !== "" && !seen.has(key)) {
+      seen.add(key)
+      out.push(address.trim())
     }
   }
   add(preferred)
-  const pickLibrary = adiLibraryOf(preferred)
-  if (pickLibrary !== "android") servers.filter(url => adiLibraryOf(url) === pickLibrary).forEach(add)
-  servers.filter(url => adiLibraryOf(url) === "windows").forEach(add)
-  servers.filter(url => adiLibraryOf(url) === "mac").forEach(add)
-  servers.forEach(add)
+  const addresses = servers.map(entry => entry.address)
+  const pickLibrary = adiLibraryOf(preferred, servers)
+  if (pickLibrary !== "android") addresses.filter(url => adiLibraryOf(url, servers) === pickLibrary).forEach(add)
+  addresses.filter(url => adiLibraryOf(url, servers) === "windows").forEach(add)
+  addresses.filter(url => adiLibraryOf(url, servers) !== "mac").forEach(add)
+  addresses.forEach(add)
   return out
 }
 
@@ -104,15 +185,17 @@ export class AppleRefusals {
   count = 0
   private readonly byDevice: Record<ReportedDevice, number> = { mac: 0, windows: 0 }
 
+  constructor(private readonly servers: AnisetteServerEntry[] = DEFAULT_ANISETTE_SERVERS) {}
+
   /** Counts a refusal of the attempt through `server`. */
   record(server: string): void {
     this.count += 1
-    this.byDevice[reportedDevice(adiLibraryOf(server))] += 1
+    this.byDevice[reportedDevice(adiLibraryOf(server, this.servers))] += 1
   }
 
   /** Whether a sign-in through `server` would report a device Apple has refused twice already. */
   rulesOut(server: string): boolean {
-    return this.byDevice[reportedDevice(adiLibraryOf(server))] >= 2
+    return this.byDevice[reportedDevice(adiLibraryOf(server, this.servers))] >= 2
   }
 
   /** Whether, after a refusal, the sign-in should stop: two refusals, and `remaining` all ruled out. */
@@ -174,34 +257,27 @@ export interface AnisetteClientInfo {
 }
 
 /**
- * Whether a client info is one Apple's edge refuses outright — its own 503 page, before GrandSlam
- * reads the request: the two stock strings a stock anisette server advertises are refused every
- * time, and so is an Android phone's.
- *
- * A Mac signature gets the same treatment from any library but the macOS one, which is why a
- * server on the other libraries has its advertised string replaced rather than forwarded: they
- * hand out the stock MacBookPro13,2 string even though nobody signs in with a Mac, and GrandSlam
- * answers -80045 to a Mac client info whose identity came from the Android library.
+ * Whether a client info is one of the stock strings a stock anisette server advertises, which
+ * Apple's edge answers with its own 503 page before GrandSlam reads the request.
  */
-function isRefusedClientInfo(info: string, library: AdiLibrary): boolean {
-  if (info === "" || info.includes("<Android;")) return true
-  if (library !== "mac" && (info.includes("<macOS;") || info.includes("<Mac OS X;"))) return true
+function isStockClientInfo(info: string): boolean {
   return STOCK_CLIENTS.some(stock => info.startsWith(stock))
 }
 
 /**
- * The client info to tell GrandSlam, given what a server hands out: its own, unless Apple refuses
- * that one (see `isRefusedClientInfo`) — then a Windows PC.
+ * The client info to tell GrandSlam, given what a server hands out: its own, unless it is a stock
+ * one or an Android phone's (which Apple answers with 503) — then a Windows PC.
  *
- * The Windows PC is what the servers on Apple's **Windows** ADI library hand out themselves, and
- * what the reference's own `client_info_to_use` answers with. A server that advertises something
- * else made it for the library it runs, and keeps it — which is what makes the macOS servers
- * worth trying: they hand out the Mac they run as, and sign-in reports that Mac.
+ * A server that hands out something else made it for the library it runs, as the Windows-ADI
+ * servers do and the macOS-ADI ones, and keeps it.
  */
-export function clientInfoToUse(clientInfo: string | undefined, userAgent: string | undefined, library: AdiLibrary): AnisetteClientInfo {
-  const info = (clientInfo ?? "").trim()
-  if (isRefusedClientInfo(info, library)) return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
-  return { clientInfo: info, userAgent: (userAgent ?? "").trim() || GSA_USER_AGENT }
+export function clientInfoToUse(advertised: AnisetteClientInfo): AnisetteClientInfo {
+  const client = (advertised.clientInfo ?? "").trim()
+  if (client === "" || client.includes("<Android;") || isStockClientInfo(client)) {
+    return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
+  }
+  const userAgent = (advertised.userAgent ?? "").trim()
+  return { clientInfo: client, userAgent: userAgent === "" ? GSA_USER_AGENT : userAgent }
 }
 
 function toWebSocketUrl(server: string): string {
@@ -303,6 +379,9 @@ export class AnisetteServer implements HeaderSource {
   /** The slot `selectIdentity` chose this server's identity under, for a session to record. */
   slotKey = ""
   identity: AnisetteIdentity
+  /** Headers minted within the last minute, which one sign-in's several requests are answered from. */
+  private cachedHeaders: HeaderMap | null = null
+  private cachedAt = 0
 
   private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity) {
     this.url = url.replace(/\/+$/, "")
@@ -323,7 +402,7 @@ export class AnisetteServer implements HeaderSource {
     if (typeof payload.client_info !== "string" || typeof payload.user_agent !== "string") {
       throw new Error(`${url} is not an anisette v3 server (no client_info)`)
     }
-    return new AnisetteServer(url, clientInfoToUse(payload.client_info, payload.user_agent, adiLibraryOf(url)), identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) })
+    return new AnisetteServer(url, clientInfoToUse({ clientInfo: payload.client_info, userAgent: payload.user_agent }), identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) })
   }
 
   get deviceId(): string {
@@ -396,16 +475,21 @@ export class AnisetteServer implements HeaderSource {
   }
 
   /**
-   * The three headers Apple checks, asked for afresh every time: the server rotates X-Apple-I-MD on
-   * a timer, so a repeat here does not mean anything was cached.
+   * The three headers Apple checks. A set minted within the last minute is handed back as it is:
+   * a sign-in makes several requests, and the server is not asked again for each of them.
    */
   async headers(): Promise<HeaderMap> {
+    if (this.cachedHeaders !== null && Math.floor(Date.now() / 1000) - this.cachedAt <= ANISETTE_HEADERS_TTL_SECONDS) {
+      return this.cachedHeaders
+    }
     const { identifier, adiPb } = this.identity
     if (adiPb.length === 0) throw new Error("anisette: this identity has not been provisioned")
-    return this.requestHeaders({
+    const headers = await this.requestHeaders({
       identifier: toBase64(identifier),
       adi_pb: toBase64(adiPb),
     })
+    this.cacheHeaders(headers)
+    return headers
   }
 
   /**
@@ -415,13 +499,20 @@ export class AnisetteServer implements HeaderSource {
   async headersAfterResync(sim: string): Promise<HeaderMap> {
     const { identifier, adiPb } = this.identity
     if (adiPb.length === 0) throw new Error("anisette: this identity has not been provisioned")
-    return this.requestHeaders({
+    const headers = await this.requestHeaders({
       identifier: toBase64(identifier),
       adi_pb: toBase64(adiPb),
       sim,
       device_id: this.deviceId,
       md_lu: mdLuFromIdentifier(identifier),
     })
+    this.cacheHeaders(headers)
+    return headers
+  }
+
+  private cacheHeaders(headers: HeaderMap): void {
+    this.cachedHeaders = headers
+    this.cachedAt = Math.floor(Date.now() / 1000)
   }
 
   private async requestHeaders(payload: Record<string, string>): Promise<HeaderMap> {
@@ -523,19 +614,57 @@ export class AnisetteStore {
   }
 }
 
+/** The storage key of the anisette server in use. */
+export const ANISETTE_PICK_KEY = "anisetteServerURL"
+
+/**
+ * The anisette server in use: the saved pick, else the server a first sign-in starts with, saved.
+ *
+ * An install that signed in before servers were remembered keeps the identity it has, whose
+ * library is the old default's, so it starts there rather than on the new one.
+ */
+export function savedAnisettePick(): string {
+  const saved = Storage.get<string>(ANISETTE_PICK_KEY)
+  if (typeof saved === "string" && saved.trim() !== "") return saved
+  const start = AnisetteStore.loadIdentity(ANISETTE_LEGACY_IDENTITY_KEY) !== null
+    ? LEGACY_DEFAULT_ANISETTE_URL
+    : FALLBACK_ANISETTE_URL
+  Storage.set(ANISETTE_PICK_KEY, start)
+  return start
+}
+
+/** Remembers the server a sign-in went through. */
+export function saveAnisettePick(url: string): void {
+  Storage.set(ANISETTE_PICK_KEY, url)
+}
+
 /**
  * Pick the identity a server should use: the one it took last time, else a stored one it
  * accepts, else a newly provisioned one — which is verified with `get_headers` before it is
  * kept, so a server that cannot use what it provisioned leaves nothing behind.
+ *
+ * With `rejected`, the server has just refused the identity in use as not provisioned with it
+ * (-45061), and that one is left out of the pick: the same server is asked once more with
+ * another of the stored identities, or with a new one.
  */
 export async function selectIdentity(
   server: AnisetteServer,
   urls: ProvisioningUrls,
   post: PlistPoster,
   store = AnisetteStore,
+  rejected = false,
 ): Promise<AnisetteIdentityRef> {
   const slots = store.loadSlots()
-  const remembered = slots.servers[server.url]
+  const skip = new Set<string>()
+  if (rejected) {
+    const refused = server.slotKey !== "" ? server.slotKey : slots.servers[server.url]
+    if (refused !== undefined) {
+      if (slots.servers[server.url] === refused) delete slots.servers[server.url]
+      skip.add(refused)
+    }
+    server.identity = { identifier: randomBytes(16), adiPb: new Uint8Array(0) }
+  }
+  const remembered = skip.has(slots.servers[server.url] ?? "") ? undefined : slots.servers[server.url]
   if (remembered !== undefined) {
     const identity = store.loadIdentity(remembered)
     if (identity !== null) {
@@ -553,6 +682,7 @@ export async function selectIdentity(
   const keys = Object.keys(slots.used).sort((a, b) => slots.used[b] - slots.used[a])
   if (keys.indexOf(ANISETTE_LEGACY_IDENTITY_KEY) === -1) keys.push(ANISETTE_LEGACY_IDENTITY_KEY)
   for (const key of keys) {
+    if (skip.has(key)) continue
     const identity = store.loadIdentity(key)
     if (identity === null) continue
     server.identity = identity
