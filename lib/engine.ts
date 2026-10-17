@@ -7,13 +7,14 @@
 import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
-  AnisetteServer, AppleHttpError, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
+  AnisetteServer, AppleHttpError, AppleRefusals, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
   PortalClient, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
   ensureSigningIdentity, fetchUrlBag, isCredentialRejection, isSessionUsable,
   importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveSession, selectIdentity,
   sideconfBytes,
+  activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type DeveloperCertificate, type ProvisioningUrls, type RsaJwk, type Team,
+  type AnisetteIdentity, type AppToken, type DeveloperCertificate, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
 import {
@@ -190,6 +191,8 @@ export class Engine {
   private readonly failureKeys = new Map<StepId, TranslationKey>()
   private readonly lines: LogLine[] = []
   private readonly listeners = new Set<() => void>()
+  /** A sign-in started from Settings, which is not a gate; see `useAccount`. */
+  private accountSignIn = false
 
   // What to install. Read from `Storage` on first use rather than here: this module is imported
   // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
@@ -365,23 +368,90 @@ export class Engine {
 
   // MARK: what Settings shows
 
-  /** The Apple ID this device signed in with, or null when none was saved. */
+  /** The Apple ID this device signs in as, or null when none was saved. */
   get savedAccount(): string | null {
-    const email = (Storage.get<string>("signin.email") ?? "").trim()
-    return email.length === 0 ? null : email
+    return activeAccount()
+  }
+
+  /** The Apple IDs this device has signed in as, the one in use first. */
+  get savedAccounts(): string[] {
+    return loadAccounts()
+  }
+
+  /** Whether a sign-in started from Settings is running; the gates have their own `isRunning`. */
+  get accountBusy(): boolean {
+    return this.accountSignIn
   }
 
   /**
-   * Forgets the saved Apple ID: the session kept under it, the address, and the team chosen for it.
-   * The signing key stays — it is what the account's certificate was issued for, and dropping it
-   * would waste one of the two slots a free account has.
+   * Signs in as `email` — one of the saved Apple IDs, or one being added — and makes it the
+   * account this device uses.
+   *
+   * Not a gate, so a sign-in that fails here leaves the store exactly as it was: this device is
+   * never left pointing at an Apple ID that never worked. On success the gates after sign-in are
+   * reset, because what they hold (the team, the signed app) is the previous account's.
+   */
+  async useAccount(email: string): Promise<boolean> {
+    if (this.isRunning || this.accountSignIn) {
+      this.say("log.busy", undefined, "warn")
+      return false
+    }
+    const address = email.trim()
+    if (address === "") return false
+
+    const previous = this.savedAccount
+    const changed = previous === null || previous.toLowerCase() !== address.toLowerCase()
+    this.accountSignIn = true
+    this.notify()
+    try {
+      await signInAs(this.context(), address)
+    } catch (error) {
+      this.say("settings.account.failed", { email: address, message: this.describe(error) }, "error")
+      return false
+    } finally {
+      this.accountSignIn = false
+      this.notify()
+    }
+
+    this.say("settings.account.signedIn", { email: address }, "ok")
+    if (changed) {
+      this.reset("identity")
+      this.reset("install")
+    }
+    return true
+  }
+
+  /** Asks for an Apple ID, then signs in as it. See `useAccount`. */
+  async addAccount(): Promise<void> {
+    if (this.isRunning || this.accountSignIn) {
+      this.say("log.busy", undefined, "warn")
+      return
+    }
+    const typed = await ask(this.context(), "settings.account.add", "", false)
+    const email = (typed ?? "").trim()
+    if (email === "") return
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) {
+      this.say("settings.account.add.invalid", { email }, "warn")
+      return
+    }
+    await this.useAccount(email)
+  }
+
+  /**
+   * Forgets the Apple ID in use: its session, the team chosen for it, and its place in the list.
+   * Another saved account becomes the one in use. The signing key stays — it is what the account's
+   * certificate was issued for, and dropping it would waste one of the two slots a free Apple ID
+   * has.
    */
   forgetAccount() {
     const email = this.savedAccount
     if (email === null) return
-    clearSession(email)
-    Storage.remove("signin.email")
-    Storage.remove("developer.teamId")
+    // The team goes first: which account is in use is half of where it is kept.
+    forgetTeam(email)
+    dropAccount(email)
+    this.reset("signin")
+    this.reset("identity")
+    this.reset("install")
     this.say("settings.account.forgot")
     this.notify()
   }
@@ -486,18 +556,7 @@ export class Engine {
       return
     }
 
-    const ctx: EngineContext = {
-      say: (key, params, level) => this.say(key, params, level),
-      sayRaw: (text, level) => this.sayRaw(text, level),
-      t: this.t,
-      directory: this.directory,
-      surface: this.surface,
-      build: {
-        source: this.installSource,
-        channel: this.releaseChannel,
-        version: this.selectedVersion,
-      },
-    }
+    const ctx = this.context()
 
     if (step.run === undefined) {
       const reasonKey: TranslationKey = step.blockedKey ?? "state.blocked"
@@ -516,13 +575,33 @@ export class Engine {
       this.setState(id, "done", this.t("log.stepFinishedIn", { title: this.titleOf(step), seconds }))
       this.say("log.stepDone", { title: this.titleOf(step) }, "ok")
     } catch (e) {
-      const detail = e instanceof StepError
-        ? this.t(e.key, e.params)
-        : e instanceof Error ? e.message : String(e)
       if (e instanceof StepError) this.failureKeys.set(id, e.key)
+      const detail = this.describe(e)
       this.setState(id, "failed", detail)
       this.say("log.stepFailed", { title: this.titleOf(step), message: detail }, "error")
     }
+  }
+
+  /** What a step runs with; an account switch signs in through the same context. */
+  private context(): EngineContext {
+    return {
+      say: (key, params, level) => this.say(key, params, level),
+      sayRaw: (text, level) => this.sayRaw(text, level),
+      t: this.t,
+      directory: this.directory,
+      surface: this.surface,
+      build: {
+        source: this.installSource,
+        channel: this.releaseChannel,
+        version: this.selectedVersion,
+      },
+    }
+  }
+
+  /** An error as the log shows it: a step's key translated, anything else its own message. */
+  private describe(error: unknown): string {
+    if (error instanceof StepError) return this.t(error.key, error.params)
+    return error instanceof Error ? error.message : String(error)
   }
 
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
@@ -582,14 +661,35 @@ async function confirm(title: string, message: string, confirmLabel: string): Pr
 // MARK: - anisette
 
 /**
+ * How many anisette servers one sign-in brings up. The community list is volunteer-run and part of
+ * it is down at any time, so a bad day here should not turn into a long wait.
+ *
+ * Servers Apple has already refused are skipped without counting (`AppleRefusals`), so the macOS
+ * ones — last on the list, and the only ones reporting a Mac — are still reached within this.
+ */
+const ANISETTE_ATTEMPT_LIMIT = 4
+
+/** Connect to one anisette server, and bring up an identity it accepts. */
+async function connectAnisette(
+  ctx: { say: EngineContext["say"] },
+  bag: Record<string, string>,
+  provisioning: ProvisioningUrls,
+  url: string,
+): Promise<AnisetteServer> {
+  ctx.say("signin.connectingAnisette", { server: url })
+  const server = await AnisetteServer.connect(url)
+  await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist)
+  return server
+}
+
+/**
  * Bring up an anisette server with a usable identity, preferring the one a saved token
  * belongs to. `selectIdentity` does the interesting part: it reloads a remembered identity
  * for that server, reuses one that still works, or provisions a fresh one.
  *
- * The order is the app's (`AnisetteServer.candidates`): the caller's pick, the Windows-ADI
- * servers, then the rest — and it matters, because the identity's ADI library is what decides
- * both -45061 and the -80045 a Mac client info gets on the Android one. See
- * `anisetteCandidates`.
+ * The order is the app's (`AnisetteServer.candidates`): the pick, the rest of its ADI library,
+ * then the Windows servers, then the macOS ones — and it matters, because the identity's ADI
+ * library is what decides both -45061 and the -80045 a Mac client info gets on another library.
  */
 async function bringUpAnisette(
   ctx: { say: EngineContext["say"] },
@@ -597,19 +697,11 @@ async function bringUpAnisette(
   provisioning: ProvisioningUrls,
   preferred: string,
 ): Promise<AnisetteServer> {
-  const candidates = anisetteCandidates(preferred)
-  const tried = new Set<string>()
   let lastError = ""
 
-  for (const url of candidates.slice(0, 4)) {
-    if (tried.has(url)) continue
-    tried.add(url)
+  for (const url of anisetteCandidates(preferred).slice(0, ANISETTE_ATTEMPT_LIMIT)) {
     try {
-      ctx.say("signin.connectingAnisette", { server: url })
-      const server = await AnisetteServer.connect(url)
-      const grandSlam = new GrandSlam(bag, server)
-      await selectIdentity(server, provisioning, grandSlam.postPlist)
-      return server
+      return await connectAnisette(ctx, bag, provisioning, url)
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
       ctx.say("signin.anisetteFailed", { server: url }, "warn")
@@ -1010,103 +1102,161 @@ export const signinStep: StepDefinition = {
   titleKey: "step.signin.title",
   summaryKey: "step.signin.summary",
   run: async ctx => {
-    // The URL bag is needed either way: it also carries the anisette provisioning endpoints.
-    const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-    const start = bag["midStartProvisioning"]
-    const finish = bag["midFinishProvisioning"]
-    if (start === undefined || finish === undefined) throw new StepError("signin.noProvisioning")
-    const provisioning: ProvisioningUrls = { midStartProvisioning: start, midFinishProvisioning: finish }
+    // The account in use, or — on a first run — the one asked for here. A second Apple ID is
+    // added in Settings, which is also where the account in use is chosen.
+    await signInAs(ctx, activeAccount() ?? await askForAccount(ctx))
+  },
+}
 
-    /**
-     * Uses the stored session for `email`, if there is one that is still good.
-     *
-     * Nothing is asked here on purpose: the token, the address it belongs to and the anisette
-     * identity it was issued to are all already stored, so a sign-in that is still valid is not a
-     * question. The token belongs to that identity, so `bringUpAnisette` has to bring the same one
-     * back — if its slot is gone the call fails, the session is reported as stale, and the caller
-     * falls through to a full sign-in rather than guessing.
-     */
-    const reuseSession = async (email: string): Promise<boolean> => {
-      const saved = loadSession(email)
-      if (saved === null || !isSessionUsable(saved)) return false
-      ctx.say("signin.reusing", { email })
-      try {
-        const client = await openSavedSession(email, ctx.say, bag, provisioning)
-        if (client === null) return false
-        const teams = await client.listTeams()
-        ctx.say("signin.verified", { teams: teams.length }, "ok")
-        return true
-      } catch (error) {
-        ctx.say("signin.staleSession", { message: error instanceof Error ? error.message : String(error) }, "warn")
-        // 1100, or an HTTP 401, is Apple having forgotten the token: drop it, or every later run
-        // pays for the same refusal. 1102 and 2160 are the account refusing outright, which
-        // signing in again cannot change either — so that session is kept.
-        if (verdictFor(error) === "expired") clearSession(email)
-        return false
-      }
+/** The Apple ID of a first run: asked for once, since everything else is keyed by the address. */
+async function askForAccount(ctx: EngineContext): Promise<string> {
+  const typed = await ask(ctx, "signin.email.title", "", false)
+  const email = (typed ?? "").trim()
+  if (email === "") throw new StepError("signin.cancelled")
+  return email
+}
+
+/**
+ * Signs in as `email`: its saved session when that is still good, Apple's password and second
+ * factor when it is not. `email` is made the account in use at the end, so an address that never
+ * signed in is not left as one.
+ *
+ * A gate runs this for the account in use; the account picker in Settings runs it for the account
+ * being switched to, and a failure there leaves the store exactly as it was.
+ */
+async function signInAs(ctx: EngineContext, email: string): Promise<void> {
+  // The URL bag is needed either way: it also carries the anisette provisioning endpoints.
+  const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+  const start = bag["midStartProvisioning"]
+  const finish = bag["midFinishProvisioning"]
+  if (start === undefined || finish === undefined) throw new StepError("signin.noProvisioning")
+  const provisioning: ProvisioningUrls = { midStartProvisioning: start, midFinishProvisioning: finish }
+
+  /**
+   * Uses the stored session for `email`, if there is one that is still good.
+   *
+   * Nothing is asked here on purpose: the token, the address it belongs to and the anisette
+   * identity it was issued to are all already stored, so a sign-in that is still valid is not a
+   * question. The token belongs to that identity, so `bringUpAnisette` has to bring the same one
+   * back — if its slot is gone the call fails, the session is reported as stale, and the caller
+   * falls through to a full sign-in rather than guessing.
+   */
+  const reuseSession = async (email: string): Promise<boolean> => {
+    const saved = loadSession(email)
+    if (saved === null || !isSessionUsable(saved)) return false
+    ctx.say("signin.reusing", { email })
+    try {
+      const client = await openSavedSession(email, ctx.say, bag, provisioning)
+      if (client === null) return false
+      const teams = await client.listTeams()
+      ctx.say("signin.verified", { teams: teams.length }, "ok")
+      return true
+    } catch (error) {
+      ctx.say("signin.staleSession", { message: error instanceof Error ? error.message : String(error) }, "warn")
+      // 1100, or an HTTP 401, is Apple having forgotten the token: drop it, or every later run
+      // pays for the same refusal. 1102 and 2160 are the account refusing outright, which
+      // signing in again cannot change either — so that session is kept.
+      if (verdictFor(error) === "expired") clearSession(email)
+      return false
+    }
+  }
+
+  // 1. The saved session: the token, the address it belongs to and the anisette identity it was
+  // issued to are all stored, so a sign-in that is still good is not a question.
+  if (await reuseSession(email)) {
+    rememberAccount(email)
+    return
+  }
+
+  // 2. Full sign-in. The password lives in this one binding and is cleared before we return
+  // — including when something throws.
+  let password = await ask(ctx, "signin.password.title", "", true)
+  if (password === null) throw new StepError("signin.cancelled")
+
+  try {
+    const candidates = anisetteCandidates(loadSession(email)?.anisette.server ?? "")
+    const refusals = new AppleRefusals()
+    const askCode = async (): Promise<string> => {
+      const code = await ask(ctx, "signin.code.title", "", false)
+      if (code === null) throw new StepError("signin.cancelled")
+      return code.trim()
     }
 
-    // 1. The account the last run signed in as: its session is used without asking anything.
-    // (Signing in as a different one needs a sign-out, which this UI does not have yet.)
-    const remembered = (Storage.get<string>("signin.email") ?? "").trim()
-    if (remembered !== "" && await reuseSession(remembered)) return
+    // One anisette server at a time: Apple's HTTP 503 refusals go by the device sign-in reports
+    // rather than by the server, so a server reporting the other one is still worth trying after
+    // two of those (`AppleRefusals`).
+    let anisette: AnisetteServer | null = null
+    let token: AppToken | null = null
+    let attempts = 0
+    let lastAnisetteError = ""
+    let lastSignInError: unknown = null
 
-    // 2. Otherwise the account is asked for — it is the key everything else is stored under, so
-    // it survives between runs — and its session is tried once more, since the address may be
-    // another one that was signed in as before.
-    const email = await ask(ctx, "signin.email.title", remembered, false)
-    if (email === null || email.trim().length === 0) throw new StepError("signin.cancelled")
-    Storage.set("signin.email", email.trim())
-    if (email.trim() !== remembered && await reuseSession(email.trim())) return
+    for (const [index, url] of candidates.entries()) {
+      if (attempts >= ANISETTE_ATTEMPT_LIMIT) break
+      if (refusals.rulesOut(url)) continue
+      attempts += 1
 
-    // 3. Full sign-in. The password lives in this one binding and is cleared before we return
-    // — including when something throws.
-    let password = await ask(ctx, "signin.password.title", "", true)
-    if (password === null) throw new StepError("signin.cancelled")
-
-    try {
-      const anisette = await bringUpAnisette(ctx, bag, provisioning, loadSession(email.trim())?.anisette.server ?? "")
+      let server: AnisetteServer
+      try {
+        server = await connectAnisette(ctx, bag, provisioning, url)
+      } catch (error) {
+        lastAnisetteError = error instanceof Error ? error.message : String(error)
+        ctx.say("signin.anisetteFailed", { server: url }, "warn")
+        continue
+      }
 
       ctx.say("signin.signingIn")
-      // The 2FA prompt takes no text: Apple's own prompt wording would have gone in the dialog's
-      // small print, and the title is what the person is reading anyway.
-      let token
       try {
-        token = await signInForDeveloperToken(email.trim(), password, async () => {
-          const code = await ask(ctx, "signin.code.title", "", false)
-          if (code === null) throw new StepError("signin.cancelled")
-          return code.trim()
-        }, anisette, bag)
+        // The 2FA prompt takes no text: Apple's own prompt wording would have gone in the
+        // dialog's small print, and the title is what the person is reading anyway.
+        token = await signInForDeveloperToken(email, password, askCode, server, bag)
+        anisette = server
+        break
       } catch (error) {
-        // A refused password is the one failure here a person can act on, and Apple's code alone
-        // reads like a bug report. Everything else keeps its own message.
+        // A cancelled prompt is not the server's fault, and a refused password fails on every
+        // server alike — Apple's code alone reads like a bug report, so that one is named.
+        if (error instanceof StepError) throw error
         if (error instanceof GrandSlamError && isCredentialRejection(error.code)) {
           throw new StepError("signin.rejected", { message: error.message })
         }
-        // Apple's edge turning the client away. It is not the password and not the anisette
-        // server, so the one useful thing to say is that waiting, and trying again, is the fix.
+        lastSignInError = error
+        ctx.say("signin.anisetteFailed", { server: url }, "warn")
         if (error instanceof AppleHttpError && error.status === 503) {
-          throw new StepError("signin.appleRefused", { message: error.message })
+          refusals.record(url)
+          if (refusals.endsSignIn(candidates.slice(index + 1))) {
+            throw new StepError("signin.appleRefused", { message: error.message })
+          }
         }
-        throw error
       }
-
-      const secondsLeft = Math.max(0, token.expiresAt - Math.floor(Date.now() / 1000))
-      ctx.say("signin.gotToken", { seconds: secondsLeft }, "ok")
-
-      // 3. Prove the token works before storing it: listTeams is the cheapest authenticated
-      // call and it separates "token works" from "token expired" cleanly.
-      const identity = { server: anisette.url, identityKey: anisette.slotKey }
-      const teams = await new PortalClient(anisette, token.token, token.adsid).listTeams()
-      if (teams.length === 0) ctx.say("signin.noTeams", undefined, "warn")
-      else ctx.say("signin.verified", { teams: teams.length }, "ok")
-
-      saveSession(email.trim(), token, identity)
-      ctx.say("signin.saved", undefined, "ok")
-    } finally {
-      password = ""
     }
-  },
+
+    // Nothing got through: Apple's edge turning the client away is what stopped this unless a
+    // server was the last word for another reason, and with no server answering at all there
+    // was no identity to sign in with.
+    if (anisette === null || token === null) {
+      if (lastSignInError instanceof AppleHttpError && lastSignInError.status === 503) {
+        throw new StepError("signin.appleRefused", { message: lastSignInError.message })
+      }
+      if (lastSignInError !== null) throw lastSignInError
+      throw new StepError("signin.noAnisette", { message: lastAnisetteError })
+    }
+
+    const secondsLeft = Math.max(0, token.expiresAt - Math.floor(Date.now() / 1000))
+    ctx.say("signin.gotToken", { seconds: secondsLeft }, "ok")
+
+    // Prove the token works before storing it: listTeams is the cheapest authenticated call and
+    // it separates "token works" from "token expired" cleanly.
+    const identity = { server: anisette.url, identityKey: anisette.slotKey }
+    const teams = await new PortalClient(anisette, token.token, token.adsid).listTeams()
+    if (teams.length === 0) ctx.say("signin.noTeams", undefined, "warn")
+    else ctx.say("signin.verified", { teams: teams.length }, "ok")
+
+    saveSession(email, token, identity)
+    rememberAccount(email)
+    ctx.say("signin.saved", undefined, "ok")
+  } finally {
+    password = ""
+  }
 }
 
 export const identityStep: StepDefinition = {
@@ -1116,7 +1266,7 @@ export const identityStep: StepDefinition = {
   run: async ctx => {
     // The account, not the password: this gate rides the session sign-in left behind, and it runs
     // before pairing because nothing here touches the device.
-    const email = (Storage.get<string>("signin.email") ?? "").trim()
+    const email = activeAccount() ?? ""
     if (email === "") throw new StepError("identity.noAccount")
 
     const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
@@ -1143,7 +1293,7 @@ export const identityStep: StepDefinition = {
     // What the gates after this one need to know: the team every later call is filed under. The key
     // is already in `Storage` — and the certificate is deliberately not cached here, because it is
     // read back from the portal at the point of use rather than trusted from an earlier run.
-    Storage.set("developer.teamId", team.teamId)
+    saveTeam(email, team.teamId)
   },
 }
 
@@ -1544,9 +1694,9 @@ export const installStep: StepDefinition = {
     const udid = (Storage.get<string>("device.udid") ?? "").trim()
     if (udid === "") throw new StepError("install.notPaired")
     const deviceName = (Storage.get<string>("device.name") ?? "iPhone").trim()
-    const email = (Storage.get<string>("signin.email") ?? "").trim()
+    const email = activeAccount() ?? ""
     if (email === "") throw new StepError("identity.noAccount")
-    const teamId = (Storage.get<string>("developer.teamId") ?? "").trim()
+    const teamId = loadTeam(email)
     if (teamId === "") throw new StepError("install.noTeam")
 
     // 1. the archive. `install.ipaURL` still overrides everything, for a build this project knows

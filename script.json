@@ -1,9 +1,45 @@
 {
-  "name": "SideInstaller",
-  "icon": "arrow.down.app.fill",
-  "color": "#0A84FF",
-  "version": "0.1.0",
-  "runInApp": true,
-  "description": "Sign in with an Apple ID and install SideStore directly on this iPhone. Inspired by SideInstaller by FrizzleM.",
-  "author": { "name": "" }
+  "name" : "SideInstaller-dev",
+  "icon" : "arrow.down.app.fill",
+  "remoteResource" : null,
+  "localizedDescriptions" : {
+    "fr" : "",
+    "it" : "",
+    "ru" : "",
+    "ja" : "",
+    "pt" : "",
+    "de" : "",
+    "en" : "",
+    "es" : "",
+    "zh" : ""
+  },
+  "iconImage" : null,
+  "runInApp" : true,
+  "version" : "0.1.0",
+  "color" : "#0A84FF",
+  "author" : {
+    "name" : "",
+    "homepage" : null,
+    "email" : null
+  },
+  "permissions" : null,
+  "entry" : "index.tsx",
+  "intentInputTypes" : [
+
+  ],
+  "description" : "Sign in with an Apple ID and install SideStore directly on this iPhone. Inspired by SideInstaller by FrizzleM.",
+  "localizedNames" : {
+    "fr" : "",
+    "it" : "",
+    "ru" : "",
+    "ja" : "",
+    "pt" : "",
+    "de" : "",
+    "en" : "",
+    "es" : "",
+    "zh" : ""
+  },
+  "contributors" : [
+
+  ]
 }

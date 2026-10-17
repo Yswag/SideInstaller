@@ -11,50 +11,115 @@ const sha256 = hashWith("SHA-256")
 export const PROVISIONING_PATH = "/v3/provisioning_session"
 const PROVISION_TIMEOUT_MS = 30000
 
-/** The app's own order: Windows-ADI hosts first, then the rest of the community list. */
+/** The community list, as the app bundles it. */
 export const DEFAULT_ANISETTE_SERVERS = [
   "https://ani.sidestore.zip",
   "https://ani.jkcoxson.com",
   "https://win.ani.sidestore.io",
   "https://ani2.stikstore.app",
+  "https://ani3.stikstore.app",
   "https://ani.sidestore.io",
   "https://ani.sidestore.app",
   "https://ani.846969.xyz",
+  "https://new.ani.sidestore.io",
+  "https://mac-ani.jkcoxson.com",
   "https://ani.npeg.us",
   "https://anisette.wedotstud.io",
 ]
 
+/**
+ * The Apple ADI library a server makes its anisette data with. An identity is provisioned through
+ * one server and works with every server on the same library, while the others answer -45061 — so
+ * a server is only worth trying as a fallback for the library it runs.
+ */
+export type AdiLibrary = "mac" | "windows" | "android"
+
+/** The device a sign-in through a server on this library reports to Apple. */
+export type ReportedDevice = "mac" | "windows"
+
 /** An identity provisioned through one of these works with all of them (-45061 elsewhere). */
 export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "win.ani.sidestore.io", "ani2.stikstore.app"]
 
+/** Hosts that run Apple's macOS library, which is the one Xcode signs in with. */
+export const MAC_ADI_HOSTS = ["mac-ani.jkcoxson.com", "new.ani.sidestore.io", "ani3.stikstore.app"]
+
 /**
- * Whether a server runs on Apple's **Windows** ADI library, which is what an identity's library
- * decides: Apple answers a machine id with -45061 when the server that minted it was on the other
- * library, and GrandSlam answers a *Mac* client info with -80045 when the identity came from the
- * Android one.
+ * The library `url` mints its data with: a known host's, else Android's.
+ *
+ * Which library an identity came from is what Apple answers on: -45061 when the server asking was
+ * on another one, and **-80045** when the client info reports a Mac but the identity came from the
+ * Android library. The older community servers all run Android's, and hand out the stock MacBook
+ * string nobody signs in as.
  */
-export function isWindowsAdiServer(url: string): boolean {
-  return WINDOWS_ADI_HOSTS.some(host => url.includes(host))
+export function adiLibraryOf(url: string): AdiLibrary {
+  if (MAC_ADI_HOSTS.some(host => url.includes(host))) return "mac"
+  if (WINDOWS_ADI_HOSTS.some(host => url.includes(host))) return "windows"
+  return "android"
+}
+
+/** What Apple's HTTP 503 refusals are counted by; see `AppleRefusals`. */
+export function reportedDevice(library: AdiLibrary): ReportedDevice {
+  return library === "mac" ? "mac" : "windows"
 }
 
 /**
- * The servers to try, in the app's own order: the caller's pick, then the Windows-ADI ones, then
- * the rest of the community list.
+ * The servers to try, in the app's own order (`AnisetteServer.candidates`): the caller's pick,
+ * then the rest of its library unless that is Android's, then the Windows-ADI servers, then the
+ * Android ones in list order, then the macOS ones.
  *
- * The order is not a preference, it is the pairing: the Windows servers hand out the Windows
- * client info themselves, so starting there is the one combination where the client info the
- * reference insists on and the machine id Apple will look at come from the same place.
+ * The pick keeps its anisette identity, and with it the saved token, and so do the servers on its
+ * library. The Windows servers come before the Android ones because there the Windows PC sign-in
+ * reports is the machine the data comes from. The macOS servers come last: their sign-in reports a
+ * Mac, and through them Apple asked an account with trusted devices for a code by text and then
+ * refused to send one — but they report a device Apple may not have refused, so they are still
+ * worth the try.
  */
 export function anisetteCandidates(preferred: string, servers: string[] = DEFAULT_ANISETTE_SERVERS): string[] {
-  const windows = servers.filter(isWindowsAdiServer)
-  const rest = servers.filter(url => !isWindowsAdiServer(url))
-  const ordered = [preferred, ...windows, ...rest]
   const seen = new Set<string>()
-  return ordered.filter(url => {
-    if (url === "" || seen.has(url)) return false
-    seen.add(url)
-    return true
-  })
+  const out: string[] = []
+  const add = (url: string) => {
+    if (url !== "" && !seen.has(url)) {
+      seen.add(url)
+      out.push(url)
+    }
+  }
+  add(preferred)
+  const pickLibrary = adiLibraryOf(preferred)
+  if (pickLibrary !== "android") servers.filter(url => adiLibraryOf(url) === pickLibrary).forEach(add)
+  servers.filter(url => adiLibraryOf(url) === "windows").forEach(add)
+  servers.filter(url => adiLibraryOf(url) !== "mac").forEach(add)
+  servers.forEach(add)
+  return out
+}
+
+/**
+ * Apple's HTTP 503 refusals during one sign-in, counted by the device sign-in reports.
+ *
+ * Apple refuses a reported device the same through every server, so once it has refused one twice
+ * the servers left that report it are skipped. One refusal only moves on to the next server, since
+ * Apple has also sent a 503 that passed on retry. The sign-in stops when every server left reports
+ * a device Apple has refused twice.
+ */
+export class AppleRefusals {
+  /** Refusals so far. */
+  count = 0
+  private readonly byDevice: Record<ReportedDevice, number> = { mac: 0, windows: 0 }
+
+  /** Counts a refusal of the attempt through `server`. */
+  record(server: string): void {
+    this.count += 1
+    this.byDevice[reportedDevice(adiLibraryOf(server))] += 1
+  }
+
+  /** Whether a sign-in through `server` would report a device Apple has refused twice already. */
+  rulesOut(server: string): boolean {
+    return this.byDevice[reportedDevice(adiLibraryOf(server))] >= 2
+  }
+
+  /** Whether, after a refusal, the sign-in should stop: two refusals, and `remaining` all ruled out. */
+  endsSignIn(remaining: string[]): boolean {
+    return this.count >= 2 && remaining.every(url => this.rulesOut(url))
+  }
 }
 
 /**
@@ -114,13 +179,14 @@ export interface AnisetteClientInfo {
  * reads the request: the two stock strings a stock anisette server advertises are refused every
  * time, and so is an Android phone's.
  *
- * A Mac signature at all is refused the same way (`<macOS;`, `<Mac OS X;`), which is why the
- * advertised string is replaced rather than forwarded: a server on the Android ADI library
- * advertises the stock MacBookPro13,2 string even though nobody signed in with a Mac.
+ * A Mac signature gets the same treatment from any library but the macOS one, which is why a
+ * server on the other libraries has its advertised string replaced rather than forwarded: they
+ * hand out the stock MacBookPro13,2 string even though nobody signs in with a Mac, and GrandSlam
+ * answers -80045 to a Mac client info whose identity came from the Android library.
  */
-function isRefusedClientInfo(info: string): boolean {
+function isRefusedClientInfo(info: string, library: AdiLibrary): boolean {
   if (info === "" || info.includes("<Android;")) return true
-  if (info.includes("<macOS;") || info.includes("<Mac OS X;")) return true
+  if (library !== "mac" && (info.includes("<macOS;") || info.includes("<Mac OS X;"))) return true
   return STOCK_CLIENTS.some(stock => info.startsWith(stock))
 }
 
@@ -130,11 +196,12 @@ function isRefusedClientInfo(info: string): boolean {
  *
  * The Windows PC is what the servers on Apple's **Windows** ADI library hand out themselves, and
  * what the reference's own `client_info_to_use` answers with. A server that advertises something
- * else made it for the library it runs, and keeps it.
+ * else made it for the library it runs, and keeps it — which is what makes the macOS servers
+ * worth trying: they hand out the Mac they run as, and sign-in reports that Mac.
  */
-export function clientInfoToUse(clientInfo: string | undefined, userAgent: string | undefined): AnisetteClientInfo {
+export function clientInfoToUse(clientInfo: string | undefined, userAgent: string | undefined, library: AdiLibrary): AnisetteClientInfo {
   const info = (clientInfo ?? "").trim()
-  if (isRefusedClientInfo(info)) return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
+  if (isRefusedClientInfo(info, library)) return { clientInfo: GSA_CLIENT_INFO, userAgent: GSA_USER_AGENT }
   return { clientInfo: info, userAgent: (userAgent ?? "").trim() || GSA_USER_AGENT }
 }
 
@@ -257,16 +324,11 @@ export class AnisetteServer implements HeaderSource {
     if (typeof payload.client_info !== "string" || typeof payload.user_agent !== "string") {
       throw new Error(`${url} is not an anisette v3 server (no client_info)`)
     }
-    return new AnisetteServer(url, clientInfoToUse(payload.client_info, payload.user_agent), identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) })
+    return new AnisetteServer(url, clientInfoToUse(payload.client_info, payload.user_agent, adiLibraryOf(url)), identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) })
   }
 
   get deviceId(): string {
     return deviceIdFromIdentifier(this.identity.identifier)
-  }
-
-  /** Which ADI library minted this identity — see `isWindowsAdiServer`. */
-  get isWindowsAdi(): boolean {
-    return isWindowsAdiServer(this.url)
   }
 
   get isProvisioned(): boolean {

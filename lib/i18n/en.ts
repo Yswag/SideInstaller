@@ -12,6 +12,12 @@ export const en = {
   "settings.account": "Account",
   "settings.account.empty": "No Apple ID yet. Sign in and the session is kept for the next run.",
   "settings.account.inUse": "In use",
+  "settings.account.tapToUse": "Tap to use this Apple ID",
+  "settings.account.add": "Add Apple ID",
+  "settings.account.add.invalid": "That is not an Apple ID.",
+  "settings.account.signingIn": "Signing in…",
+  "settings.account.signedIn": "{email} is the Apple ID this device uses now.",
+  "settings.account.failed": "Could not sign in as {email}: {message}",
   "settings.account.forget": "Forget this Apple ID",
   "settings.account.forgetNote":
     "The saved session is deleted from this iPhone. Nothing on your Apple account changes.",

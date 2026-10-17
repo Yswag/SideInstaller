@@ -19,12 +19,13 @@ export { AppleHttpError, GrandSlamError } from "./http"
 
 // --- anisette: the device-attestation identity, and the headers built from it -------------------
 
-export { AnisetteServer, anisetteCandidates, GSA_CLIENT_INFO, GSA_USER_AGENT, selectIdentity } from "./anisette"
+export { AnisetteServer, AppleRefusals, anisetteCandidates, GSA_CLIENT_INFO, GSA_USER_AGENT, selectIdentity } from "./anisette"
 export type { AnisetteIdentity, ProvisioningUrls } from "./anisette"
 
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 
 export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken } from "./grandslam"
+export type { AppToken } from "./grandslam"
 
 // --- the developer portal, opened with a token --------------------------------------------------
 
@@ -38,6 +39,10 @@ export { ensureSigningIdentity, loadOrCreateSigningKey, MACHINE_NAME } from "./i
 // --- the session between runs ------------------------------------------------------------------
 
 export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } from "./session"
+
+// --- the Apple IDs this device knows, and which one is in use ----------------------------------
+
+export { activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam } from "./accounts"
 
 // --- the account hand-off: what SideStore imports to reuse our certificate ---------------------
 

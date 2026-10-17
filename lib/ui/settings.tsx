@@ -2,7 +2,7 @@
 // link, the language, and the activity log. Downloaded IPAs, Anisette Server and Advanced have no
 // counterpart in this port.
 import {
-  Button, HStack, Image, List, Navigation, NavigationStack, Picker, ScrollView, Section,
+  Button, HStack, Image, List, Navigation, NavigationStack, Picker, ProgressView, ScrollView, Section,
   Text, TextField, Toolbar, ToolbarItem, VStack, useObservable,
 } from "scripting"
 import {
@@ -47,9 +47,14 @@ function LogConsole({ tick }: { tick: number }) {
   )
 }
 
-/** The Apple ID in use: its address, and what the screen does with it. */
-function AccountRow({ email }: { email: string }) {
-  return (
+/** One saved Apple ID: the one in use says so, and the others switch to it on a tap. */
+function AccountRow({ email, active, disabled, onUse }: {
+  email: string
+  active: boolean
+  disabled: boolean
+  onUse: () => void
+}) {
+  const row = (
     <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
       <Image
         systemName="person.crop.circle.fill"
@@ -58,14 +63,18 @@ function AccountRow({ email }: { email: string }) {
         frame={{ width: 26 }}
       />
       <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Text font="subheadline" fontWeight="semibold" lineLimit={1} truncationMode="middle">
+        <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1} truncationMode="middle">
           {email}
         </Text>
-        <Text font="caption" foregroundStyle="secondaryLabel">{t("settings.account.inUse")}</Text>
+        <Text font="caption" foregroundStyle="secondaryLabel">
+          {active ? t("settings.account.inUse") : t("settings.account.tapToUse")}
+        </Text>
       </VStack>
-      <Image systemName="checkmark" font="subheadline" fontWeight="bold" foregroundStyle={ACCENT2} />
+      {active ? <Image systemName="checkmark" font="subheadline" fontWeight="bold" foregroundStyle={ACCENT2} /> : null}
     </HStack>
   )
+  // One Button per row: the account in use is a plain row, since tapping it would sign in again.
+  return active ? row : <Button action={onUse} disabled={disabled}>{row}</Button>
 }
 
 /** A read-only row: a label, and a value that may be long. */
@@ -74,6 +83,9 @@ export function SettingsPage() {
   const tick = useLiveTick()
 
   const account = engine.savedAccount
+  const accounts = engine.savedAccounts
+  // A sign-in started from this page, or a gate that is running: both hold the account.
+  const locked = engine.isRunning || engine.accountBusy
   const lineCount = engine.log.length
 
   // Read once, then kept here: the gates read the saved pair for themselves when they run.
@@ -105,11 +117,25 @@ export function SettingsPage() {
         }
       >
         <Section header={<Text>{t("settings.account")}</Text>}>
-          {account === null
+          {accounts.length === 0
             ? <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
               {t("settings.account.empty")}
             </Text>
-            : <AccountRow email={account} />}
+            : accounts.map(email => (
+              <AccountRow
+                key={email}
+                email={email}
+                active={email === account}
+                disabled={locked}
+                onUse={() => { void engine.useAccount(email) }}
+              />
+            ))}
+          {engine.accountBusy
+            ? <HStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+              <ProgressView />
+              <Text font="subheadline" foregroundStyle="secondaryLabel">{t("settings.account.signingIn")}</Text>
+            </HStack>
+            : <Button title={t("settings.account.add")} action={() => { void engine.addAccount() }} disabled={locked} />}
         </Section>
 
         {account === null
@@ -118,7 +144,7 @@ export function SettingsPage() {
             <Button
               title={t("settings.account.forget")}
               action={() => engine.forgetAccount()}
-              disabled={engine.isRunning}
+              disabled={locked}
             />
           </Section>}
 
