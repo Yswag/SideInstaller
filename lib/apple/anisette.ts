@@ -15,13 +15,11 @@ const PROVISION_TIMEOUT_MS = 30000
 export const DEFAULT_ANISETTE_SERVERS = [
   "https://ani.sidestore.zip",
   "https://ani.jkcoxson.com",
-  "https://win.ani.sidestore.io",
   "https://ani2.stikstore.app",
   "https://ani3.stikstore.app",
   "https://ani.sidestore.io",
   "https://ani.sidestore.app",
   "https://ani.846969.xyz",
-  "https://new.ani.sidestore.io",
   "https://mac-ani.jkcoxson.com",
   "https://ani.npeg.us",
   "https://anisette.wedotstud.io",
@@ -38,10 +36,10 @@ export type AdiLibrary = "mac" | "windows" | "android"
 export type ReportedDevice = "mac" | "windows"
 
 /** An identity provisioned through one of these works with all of them (-45061 elsewhere). */
-export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "win.ani.sidestore.io", "ani2.stikstore.app"]
+export const WINDOWS_ADI_HOSTS = ["ani.jkcoxson.com", "ani2.stikstore.app"]
 
 /** Hosts that run Apple's macOS library, which is the one Xcode signs in with. */
-export const MAC_ADI_HOSTS = ["mac-ani.jkcoxson.com", "new.ani.sidestore.io", "ani3.stikstore.app"]
+export const MAC_ADI_HOSTS = ["mac-ani.jkcoxson.com", "ani3.stikstore.app"]
 
 /**
  * The library `url` mints its data with: a known host's, else Android's.
@@ -65,14 +63,15 @@ export function reportedDevice(library: AdiLibrary): ReportedDevice {
 /**
  * The servers to try, in the app's own order (`AnisetteServer.candidates`): the caller's pick,
  * then the rest of its library unless that is Android's, then the Windows-ADI servers, then the
- * Android ones in list order, then the macOS ones.
+ * macOS ones, then the Android ones in list order.
  *
  * The pick keeps its anisette identity, and with it the saved token, and so do the servers on its
- * library. The Windows servers come before the Android ones because there the Windows PC sign-in
- * reports is the machine the data comes from. The macOS servers come last: their sign-in reports a
+ * library. The Windows servers come ahead of the others because there the Windows PC sign-in
+ * reports is the machine the data comes from. The macOS servers follow: their sign-in reports a
  * Mac, and through them Apple asked an account with trusted devices for a code by text and then
  * refused to send one — but they report a device Apple may not have refused, so they are still
- * worth the try.
+ * worth the try, and ahead of the Android ones that report the same Windows PC. The Android
+ * servers are last despite being the most numerous: they hand out a client info Apple refuses.
  */
 export function anisetteCandidates(preferred: string, servers: string[] = DEFAULT_ANISETTE_SERVERS): string[] {
   const seen = new Set<string>()
@@ -87,7 +86,7 @@ export function anisetteCandidates(preferred: string, servers: string[] = DEFAUL
   const pickLibrary = adiLibraryOf(preferred)
   if (pickLibrary !== "android") servers.filter(url => adiLibraryOf(url) === pickLibrary).forEach(add)
   servers.filter(url => adiLibraryOf(url) === "windows").forEach(add)
-  servers.filter(url => adiLibraryOf(url) !== "mac").forEach(add)
+  servers.filter(url => adiLibraryOf(url) === "mac").forEach(add)
   servers.forEach(add)
   return out
 }

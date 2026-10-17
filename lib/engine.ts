@@ -662,12 +662,13 @@ async function confirm(title: string, message: string, confirmLabel: string): Pr
 
 /**
  * How many anisette servers one sign-in brings up. The community list is volunteer-run and part of
- * it is down at any time, so a bad day here should not turn into a long wait.
+ * it is down at any time, so a bad day here should not turn into a long wait. Six covers the two
+ * Windows-ADI servers, the two macOS ones and the first pair of Android ones.
  *
- * Servers Apple has already refused are skipped without counting (`AppleRefusals`), so the macOS
- * ones — last on the list, and the only ones reporting a Mac — are still reached within this.
+ * Servers Apple has already refused are skipped without counting (`AppleRefusals`), so a pair of
+ * refusals still leaves the servers reporting the other device within reach.
  */
-const ANISETTE_ATTEMPT_LIMIT = 4
+const ANISETTE_ATTEMPT_LIMIT = 6
 
 /** Connect to one anisette server, and bring up an identity it accepts. */
 async function connectAnisette(
@@ -688,8 +689,9 @@ async function connectAnisette(
  * for that server, reuses one that still works, or provisions a fresh one.
  *
  * The order is the app's (`AnisetteServer.candidates`): the pick, the rest of its ADI library,
- * then the Windows servers, then the macOS ones — and it matters, because the identity's ADI
- * library is what decides both -45061 and the -80045 a Mac client info gets on another library.
+ * then the Windows servers, then the macOS ones, then the Android ones — and it matters, because
+ * the identity's ADI library is what decides both -45061 and the -80045 a Mac client info gets on
+ * another library.
  */
 async function bringUpAnisette(
   ctx: { say: EngineContext["say"] },
