@@ -149,7 +149,7 @@ export const en = {
   "activity.pair.alert.title": "Pairing code",
   "activity.pair.alert.body": "Type it into the prompt in Settings.",
   "activity.pair.paired": "Paired",
-  "activity.pair.done": "Paired with {device}",
+  "activity.pair.return": "Tap to return to SideInstaller.",
   "activity.pair.failed": "Pairing did not finish",
   "activity.pair.retry": "See the log in the app.",
   "activity.pair.disabled":

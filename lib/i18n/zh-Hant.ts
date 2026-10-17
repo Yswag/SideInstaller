@@ -148,7 +148,7 @@ export const zhHant: Catalog = {
   "activity.pair.alert.title": "配對驗證碼",
   "activity.pair.alert.body": "在「設定」的提示中輸入這組數字。",
   "activity.pair.paired": "已配對",
-  "activity.pair.done": "已與 {device} 配對",
+  "activity.pair.return": "點一下回到 SideInstaller。",
   "activity.pair.failed": "配對未完成",
   "activity.pair.retry": "詳見 App 的日誌。",
   "activity.pair.disabled":

@@ -10,8 +10,8 @@
 // there is no catalogue and no `t`. Every string in the state below is therefore already translated
 // by the app (see `createPairingSurface`), and this file only lays it out.
 import {
-  LiveActivity, LiveActivityUI, LiveActivityUIExpandedCenter, Text, VStack,
-  type LiveActivityUIBuilder,
+  AppEvents, LiveActivity, LiveActivityUI, LiveActivityUIExpandedCenter, Text, VStack,
+  type LiveActivityUIBuilder, type ScenePhase,
 } from "scripting"
 import { t, type TranslationKey } from "./lib/i18n"
 import type { PairingCardProblem, PairingCodeSurface } from "./lib/engine"
@@ -64,6 +64,13 @@ export const PairingActivity = LiveActivity.register("SideInstallerPairing", bui
 // MARK: - the app side
 
 /**
+ * How long the card offers the way back when nobody takes it. The original app holds its own card for
+ * this long after pairing, which is the time someone still reading the prompt in Settings has to
+ * notice it and tap it.
+ */
+const PAIRED_HOLD_MS = 15_000
+
+/**
  * The surface `pairStep` draws on. It lives here because the registration above does, and because the
  * engine deliberately has no opinion about how a code is shown.
  *
@@ -73,6 +80,25 @@ export const PairingActivity = LiveActivity.register("SideInstallerPairing", bui
 export function createPairingSurface(): PairingCodeSurface {
   let activity: ReturnType<typeof PairingActivity> | null = null
   let pin = ""
+  // Away until the app says otherwise. The listener only reports changes, so an app that never
+  // changed phase says nothing — and holding the card is the harmless way to be wrong about it.
+  let inFront = false
+  AppEvents.scenePhase.addListener(phase => { inFront = phase === "active" })
+
+  /** Resolves once the app is back in front, or after `ms` — whichever comes first. */
+  const backInFront = (ms: number): Promise<void> =>
+    new Promise(resolve => {
+      // Not `if (timer)`: the first handle this runtime hands out is 0.
+      let timer: number | null = null
+      const stop = () => {
+        if (timer !== null) clearTimeout(timer)
+        AppEvents.scenePhase.removeListener(listener)
+        resolve()
+      }
+      const listener = (phase: ScenePhase) => { if (phase === "active") stop() }
+      timer = setTimeout(stop, ms)
+      AppEvents.scenePhase.addListener(listener)
+    })
 
   const card = (
     title: TranslationKey, hint: TranslationKey, tone: PairingCodeState["tone"], params?: Record<string, string>,
@@ -130,12 +156,22 @@ export function createPairingSurface(): PairingCodeSurface {
     async finish(paired, device) {
       if (activity === null) return
       const state = paired
-        ? card("activity.pair.paired", "activity.pair.done", "ok", { device })
+        ? card("activity.pair.paired", "activity.pair.return", "ok")
         : card("activity.pair.failed", "activity.pair.retry", "failed")
       await draw(state, { title: state.title, body: state.hint })
       try {
-        // A minute on the Lock Screen: long enough to read, gone before it is clutter.
-        await activity.end(state, { dismissTimeInterval: 60 })
+        if (paired && !inFront) {
+          // The person is still in Settings, so the tap is how they get back: the card stays up until
+          // they take it, and is gone the moment they are here. Awaited rather than scheduled: the
+          // pairing's keep-alive is released right after this returns, and an end that never ran would
+          // leave the card up for good.
+          await backInFront(PAIRED_HOLD_MS)
+          await activity.end(state, { dismissTimeInterval: 0 })
+        } else {
+          // Already back in the app, which is what explains the run: a minute on the Lock Screen is
+          // long enough to read and gone before it is clutter.
+          await activity.end(state, { dismissTimeInterval: 60 })
+        }
       } catch {
         // Nothing left to clean up.
       }
