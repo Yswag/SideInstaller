@@ -142,6 +142,8 @@ export const en = {
   "step.pair.running_setup": "Running pair-setup…",
   "step.pair.pin_displayed": "PIN displayed: {pin}",
   "step.pair.paired": "Paired: {deviceName} ({udid})",
+  "step.pair.cancelled": "Pairing was cancelled.",
+  "step.pair.fileWriteFailed": "Couldn't write the pairing file: {reason}",
 
   "activity.pair.title": "Pairing code",
   "activity.pair.enter": "Type this code now",
@@ -237,6 +239,16 @@ export const en = {
   "tool.pairing": "Pairing",
   "tool.certificates": "Certificates",
   "tool.entitlements": "Entitlements",
+
+  "pairing.file": "Pairing file",
+  "pairing.fileReady": "Pairing file ready",
+  "pairing.fileNone": "No pairing file",
+  "pairing.generate": "Generate pairing file",
+  "pairing.regenerate": "Regenerate",
+  "pairing.generating": "Pairing…",
+  "pairing.export": "Export pairing file",
+  "pairing.ready": "Pairing file ready. Export it for the app that reads one.",
+  "pairing.error.title": "Something went wrong",
 
   "pill.tunnelOn": "Tunnel connected",
   "pill.tunnelOff": "Tunnel off",

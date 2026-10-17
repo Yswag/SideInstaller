@@ -14,3 +14,14 @@ export function pageToolbar(dismiss: () => void, onSettings: () => void) {
     </Toolbar>
   )
 }
+
+/** A pushed page's bar: the stack draws the way back, so settings is all this adds. */
+export function pushedPageToolbar(onSettings: () => void) {
+  return (
+    <Toolbar>
+      <ToolbarItem placement="topBarTrailing">
+        <Button title={t("button.settings")} systemImage="gearshape" action={onSettings} />
+      </ToolbarItem>
+    </Toolbar>
+  )
+}

@@ -207,6 +207,12 @@ export class PairStore {
     return file !== null && file.deviceAltIrk !== null
   }
 
+  /** Whether a record is held at all, without reading it back. */
+  hasRecord(): boolean {
+    const xml = this.store.get<string>(PAIRING_FILE_KEY)
+    return typeof xml === "string" && xml.length > 0
+  }
+
   clear(): void {
     this.store.remove(PAIRING_FILE_KEY)
   }

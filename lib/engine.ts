@@ -24,6 +24,7 @@ import {
 import {
   PairSetupHost, PairStore, SocketPeer,
   pairingFileToXml, publishPairableHost, seesOwnPairableHost,
+  type PairingFile,
 } from "./rpp"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
 import {
@@ -185,6 +186,8 @@ export class Engine {
   private readonly surface: PairingCodeSurface | null
   private readonly state = new Map<StepId, StepState>()
   private readonly details = new Map<StepId, string>()
+  /** The catalogue key a step failed with, for the pages that answer to one particular failure. */
+  private readonly failureKeys = new Map<StepId, TranslationKey>()
   private readonly lines: LogLine[] = []
   private readonly listeners = new Set<() => void>()
 
@@ -398,6 +401,50 @@ export class Engine {
     return { name, version: (Storage.get<string>("install.version") ?? "").trim() }
   }
 
+  /**
+   * Whether this script holds a pairing record, whatever is or is not on disk.
+   *
+   * The record in `Storage` is what pairs and what gets exported — the file is written from it on
+   * demand — so a pairing made before that file existed still counts.
+   */
+  get hasPairingRecord(): boolean {
+    return new PairStore().hasRecord()
+  }
+
+  /**
+   * Writes the record out for a share sheet and returns the path, or null when there is nothing to
+   * write or the write failed; the log says which.
+   */
+  exportPairingFile(): string | null {
+    const file = new PairStore().load()
+    if (file === null) return null
+    try {
+      return writePairingFile(file)
+    } catch (error) {
+      this.say("step.pair.fileWriteFailed", {
+        reason: error instanceof Error ? error.message : String(error),
+      }, "warn")
+      return null
+    }
+  }
+
+  /** The iPhone the last successful pairing was with, or null when none has paired. */
+  get pairedDevice(): { name: string, udid: string } | null {
+    const name = (Storage.get<string>("device.name") ?? "").trim()
+    if (name.length === 0) return null
+    return { name, udid: (Storage.get<string>("device.udid") ?? "").trim() }
+  }
+
+  /** The catalogue key a step failed with, when it failed with one. */
+  failureKeyOf(id: StepId): TranslationKey | null {
+    return this.failureKeys.get(id) ?? null
+  }
+
+  /** Ends a pairing that is still waiting for the device; see `stopWaitingForDevice`. */
+  cancelPairing(): void {
+    stopWaitingForDevice?.()
+  }
+
   // MARK: mutation
 
   say(key: TranslationKey, params?: Record<string, string | number>, level: LogLevel = "info") {
@@ -460,6 +507,7 @@ export class Engine {
     }
 
     this.setState(id, "running", "")
+    this.failureKeys.delete(id)
     this.say("log.stepBegin", { title: this.titleOf(step) })
     const t0 = Date.now()
     try {
@@ -471,6 +519,7 @@ export class Engine {
       const detail = e instanceof StepError
         ? this.t(e.key, e.params)
         : e instanceof Error ? e.message : String(e)
+      if (e instanceof StepError) this.failureKeys.set(id, e.key)
       this.setState(id, "failed", detail)
       this.say("log.stepFailed", { title: this.titleOf(step), message: detail }, "error")
     }
@@ -1054,6 +1103,36 @@ async function withDeadline<T>(work: Promise<T>, ms: number, message: string): P
   }
 }
 
+// MARK: - the pairing file on disk
+
+/**
+ * Where the pairing file a person can export lives.
+ *
+ * `PairStore` keeps the record in `Storage`, which is enough for this script but is not a file a share
+ * sheet or another app can read — so it gets written out as one. The original app keeps its copy of
+ * the same record in its private store and exports that.
+ */
+export function pairingFilePath(): string {
+  const manager: any = (globalThis as any).FileManager
+  if (manager === undefined) throw new Error("this build has no file access")
+  return `${manager.documentsDirectory}/rp_pairing_file.plist`
+}
+
+/** Writes `file` where the export reads it from, and returns that path. */
+export function writePairingFile(file: PairingFile): string {
+  const manager: any = (globalThis as any).FileManager
+  if (manager === undefined) throw new Error("this build has no file access")
+  const path = pairingFilePath()
+  manager.writeAsStringSync(path, pairingFileToXml(file))
+  return path
+}
+
+/**
+ * Ends the wait for a device, while `pairStep` is in one. Nothing interrupts a device that has already
+ * dialled in, which is where the original app's cancel gives up as well.
+ */
+let stopWaitingForDevice: (() => void) | null = null
+
 export const pairStep: StepDefinition = {
   id: "pair",
   titleKey: "step.pair.title",
@@ -1120,8 +1199,12 @@ export const pairStep: StepDefinition = {
       const connected = new Promise<any>((resolve, reject) => {
         server.once("connection", (incoming: any) => resolve(incoming))
         server.once("error", reject)
+        // What a cancel does: the listener goes, and this wait goes with it.
+        server.once("close", () => reject(new StepError("step.pair.cancelled")))
       })
+      stopWaitingForDevice = () => { try { server.close() } catch { /* already closed */ } }
       socket = await withDeadline(connected, 90_000, "Device connection timed out after 90s")
+      stopWaitingForDevice = null
       ctx.say("step.pair.device_connected")
 
       // The device is at its code prompt now: the moment worth drawing attention to a card the person
@@ -1143,6 +1226,15 @@ export const pairStep: StepDefinition = {
       const outcome = await withDeadline(host.run(peer), 90_000, "pair-setup timed out after 90s")
 
       store.save(outcome.file)
+      // The copy a person can hand to SideStore, StikDebug or Feather. Failing to write it is not a
+      // failed pairing: `exportPairingFile` writes it again from the record when one is asked for.
+      try {
+        writePairingFile(outcome.file)
+      } catch (error) {
+        ctx.say("step.pair.fileWriteFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }, "warn")
+      }
       // The install step registers this device with the team, so the UDID has to outlive the step.
       Storage.set("device.udid", outcome.device.udid)
       device = outcome.device.name.length > 0 ? outcome.device.name : "iPhone"
@@ -1151,6 +1243,7 @@ export const pairStep: StepDefinition = {
       paired = true
     } finally {
       // Whatever happened, the card goes and nothing is left listening or advertising.
+      stopWaitingForDevice = null
       Storage.remove("pair.pin")
       await ctx.surface?.finish(paired, device)
       try { socket?.destroy() } catch {}

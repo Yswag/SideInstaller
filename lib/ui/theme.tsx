@@ -4,7 +4,7 @@
 // Where SwiftUI reaches for `TimelineView`, this drives a clock instead; every other effect maps to
 // a style prop. `Animation`, `Transition` and `withAnimation` are runtime globals, not exports.
 import {
-  Button, Capsule, Circle, HStack, Image, Rectangle, RoundedRectangle, Text, VStack, ZStack,
+  Button, Capsule, Circle, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Text, VStack, ZStack,
   gradient, useObservable, useEffect,
   type Color, type ShapeStyle, type VirtualNode,
 } from "scripting"
@@ -203,6 +203,25 @@ export function CalloutCard({ tint, children }: { tint: Color, children: Node })
 
 // MARK: - Popups
 
+/**
+ * The dimmed layer a popup floats in, centred. The page behind it stays where it was and takes no
+ * taps, which is what makes it a prompt rather than one more card in the scroll.
+ */
+export function MilestoneOverlay({ children }: { children: VirtualNode }) {
+  return (
+    <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+      <Rectangle
+        fill="rgba(0,0,0,0.7)"
+        frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+        ignoresSafeArea
+      />
+      <VStack spacing={0} frame={{ maxWidth: 460, alignment: "leading" }} padding={{ horizontal: 20 }}>
+        {children}
+      </VStack>
+    </ZStack>
+  )
+}
+
 /** `color` as `#RRGGBB`, which every token here is. */
 function rgb(color: Color, index: number): number {
   return parseInt((color as string).slice(1 + index * 2, 3 + index * 2), 16)
@@ -398,11 +417,13 @@ export function Field({ children }: { children: Node }) {
  * The full-width gradient call to action. Press feedback is the system's: Scripting has no custom
  * button style, so the label is styled rather than the button.
  */
-export function PrimaryButton({ title, systemImage, action, disabled = false, fill = BRAND, glow = ACCENT }: {
+export function PrimaryButton({ title, systemImage, action, disabled = false, busy = false, fill = BRAND, glow = ACCENT }: {
   title: string
   systemImage?: string
   action: () => void
   disabled?: boolean
+  /** Swaps the glyph for a spinner, for a button whose work is already under way. */
+  busy?: boolean
   fill?: ShapeStyle
   glow?: Color
 }) {
@@ -415,9 +436,11 @@ export function PrimaryButton({ title, systemImage, action, disabled = false, fi
         background={<RoundedRectangle {...ROUNDED(18)} fill={fill} />}
       >
         <HStack spacing={10} frame={{ maxWidth: "infinity" }} padding={{ vertical: 16 }}>
-          {systemImage !== undefined
-            ? <Image systemName={systemImage} font="headline" foregroundStyle="white" />
-            : null}
+          {busy
+            ? <ProgressView tint="white" />
+            : systemImage !== undefined
+              ? <Image systemName={systemImage} font="headline" foregroundStyle="white" />
+              : null}
           <Text font="headline" fontWeight="semibold" foregroundStyle="white">{title}</Text>
         </HStack>
       </HStack>

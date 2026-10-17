@@ -141,6 +141,8 @@ export const zhHant: Catalog = {
   "step.pair.running_setup": "正在執行配對…",
   "step.pair.pin_displayed": "顯示驗證碼：{pin}",
   "step.pair.paired": "已配對：{deviceName}（{udid}）",
+  "step.pair.cancelled": "已取消配對。",
+  "step.pair.fileWriteFailed": "寫不出配對檔：{reason}",
 
   "activity.pair.title": "配對驗證碼",
   "activity.pair.enter": "現在輸入這組驗證碼",
@@ -224,6 +226,16 @@ export const zhHant: Catalog = {
   "tool.pairing": "配對",
   "tool.certificates": "憑證",
   "tool.entitlements": "Entitlements",
+
+  "pairing.file": "配對檔",
+  "pairing.fileReady": "配對檔已就緒",
+  "pairing.fileNone": "沒有配對檔",
+  "pairing.generate": "產生配對檔",
+  "pairing.regenerate": "重新產生",
+  "pairing.generating": "配對中…",
+  "pairing.export": "匯出配對檔",
+  "pairing.ready": "配對檔已就緒，可以匯出給會讀它的 app。",
+  "pairing.error.title": "出了點問題",
 
   "pill.tunnelOn": "通道已連線",
   "pill.tunnelOff": "通道未連線",

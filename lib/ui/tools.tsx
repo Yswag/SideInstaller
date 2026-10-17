@@ -1,29 +1,31 @@
-// Tools: the menu of utility pages, laid out like the Swift app's `ToolsView` — a large title over
-// one card per tool. The pages themselves are not ported yet, so a row says so where the original
-// shows its chevron, and the tabs stay a menu rather than a set of dead links.
+// Tools: the menu of utility pages, laid out like the Swift app's `ToolsView` — a large title over one
+// card per tool, each pushing its own page. Tools without one say so where the original shows its
+// chevron, so the menu is never a set of dead links.
 import {
-  HStack, Image, Navigation, NavigationStack, Rectangle, RoundedRectangle, ScrollView, Spacer, Text,
-  VStack, ZStack, useObservable, useEffect,
+  HStack, Image, Navigation, NavigationLink, NavigationStack, Rectangle, RoundedRectangle, ScrollView,
+  Spacer, Text, VStack, ZStack, useObservable, useEffect, type VirtualNode,
 } from "scripting"
 import { t, type TranslationKey } from "../i18n"
 import { useLiveTick } from "./engine"
+import { PairingPage } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import { AppBackground, BRAND, DARK_SCHEME, PanelCard, ROUNDED, cascadeProps } from "./theme"
 
-/** The tool pages, in the app's order. */
-const TOOLS: { systemImage: string, titleKey: TranslationKey }[] = [
-  // The original hides this one below iOS 27, where a phone cannot pair itself; this port pairs on
-  // the device it runs on, so the row is always there.
-  { systemImage: "iphone.gen3.radiowaves.left.and.right", titleKey: "tool.pairing" },
+/** The tool pages that are not ported yet, in the app's order. */
+const PLANNED: { systemImage: string, titleKey: TranslationKey }[] = [
   { systemImage: "checkmark.seal", titleKey: "tool.certificates" },
   { systemImage: "list.bullet.rectangle", titleKey: "tool.entitlements" },
 ]
 
 /**
- * One tool: its glyph on the brand gradient, its name, and where the original has a chevron, what
- * is missing before the page behind it runs.
+ * The inside of a tool row: its glyph on the brand gradient, its name, and whatever sits on the right.
+ * The name is styled rather than left to the container, which tints a tappable row's label.
  */
-function ToolRow({ systemImage, title }: { systemImage: string, title: string }) {
+function ToolRowBody({ systemImage, title, trailing }: {
+  systemImage: string
+  title: string
+  trailing: VirtualNode
+}) {
   return (
     <PanelCard>
       <HStack spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -32,10 +34,42 @@ function ToolRow({ systemImage, title }: { systemImage: string, title: string })
           <Image systemName={systemImage} font={22} fontWeight="semibold" foregroundStyle="white" />
         </ZStack>
 
-        <Text font="headline">{title}</Text>
+        <Text font="headline" foregroundStyle="label">{title}</Text>
 
         <Spacer />
 
+        {trailing}
+      </HStack>
+    </PanelCard>
+  )
+}
+
+/** A tool with a page behind it. */
+function ToolLink({ systemImage, title, destination }: {
+  systemImage: string
+  title: string
+  destination: VirtualNode
+}) {
+  return (
+    <NavigationLink destination={destination}>
+      <ToolRowBody
+        systemImage={systemImage}
+        title={title}
+        trailing={(
+          <Image systemName="chevron.right" font="subheadline" fontWeight="semibold" foregroundStyle="tertiaryLabel" />
+        )}
+      />
+    </NavigationLink>
+  )
+}
+
+/** A tool without one, which says what is missing instead of opening something empty. */
+function ToolRow({ systemImage, title }: { systemImage: string, title: string }) {
+  return (
+    <ToolRowBody
+      systemImage={systemImage}
+      title={title}
+      trailing={(
         <Text
           font="caption2"
           fontWeight="bold"
@@ -46,8 +80,8 @@ function ToolRow({ systemImage, title }: { systemImage: string, title: string })
         >
           {t("tools.planned")}
         </Text>
-      </HStack>
-    </PanelCard>
+      )}
+    />
   )
 }
 
@@ -86,8 +120,18 @@ export function ToolsPage({ onSettings }: { onSettings: () => void }) {
               </Text>
             </VStack>
 
-            {TOOLS.map((tool, index) => (
-              <VStack key={tool.titleKey} {...box(index + 1)}>
+            <VStack {...box(1)}>
+              {/* The original hides this one below iOS 27, where a phone cannot pair itself; this port
+                  pairs on the device it runs on, so the row is always there. */}
+              <ToolLink
+                systemImage="iphone.gen3.radiowaves.left.and.right"
+                title={t("tool.pairing")}
+                destination={<PairingPage onSettings={onSettings} />}
+              />
+            </VStack>
+
+            {PLANNED.map((tool, index) => (
+              <VStack key={tool.titleKey} {...box(index + 2)}>
                 <ToolRow systemImage={tool.systemImage} title={t(tool.titleKey)} />
               </VStack>
             ))}
