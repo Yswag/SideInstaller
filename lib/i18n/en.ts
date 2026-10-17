@@ -249,6 +249,17 @@ export const en = {
   "credit.sidestore": "The sideloading app this installs for you.",
   "credit.livecontainer": "Runs sideloaded apps without spending an app slot on each one.",
 
+  "pill.tunnelOn": "Tunnel connected",
+  "pill.tunnelOff": "Tunnel off",
+
+  "install.target.name": "SideStore",
+  "install.target.detail": "The latest release, signed here and installed over the device link.",
+  "install.cta": "Install {name}",
+  "install.running": "Installing",
+  "install.finished": "Installed",
+  "install.stepOf": "Step {index} of {total}",
+  "install.guide.title": "How this step works",
+
   "language.system": "System ({name})",
   "language.name.en": "English",
   "language.name.zh-Hant": "繁體中文",

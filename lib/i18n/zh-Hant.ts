@@ -235,6 +235,17 @@ export const zhHant: Catalog = {
   "credit.sidestore": "這個腳本幫你裝上去的側載 App。",
   "credit.livecontainer": "不用為每個 App 花掉一個 App 名額就能跑側載的應用。",
 
+  "pill.tunnelOn": "通道已連線",
+  "pill.tunnelOff": "通道未連線",
+
+  "install.target.name": "SideStore",
+  "install.target.detail": "最新版本，在這台手機上簽名後經裝置連線安裝。",
+  "install.cta": "安裝 {name}",
+  "install.running": "安裝中",
+  "install.finished": "已安裝",
+  "install.stepOf": "第 {index} 步／共 {total} 步",
+  "install.guide.title": "這一步在做什麼",
+
   "language.system": "系統（{name}）",
   "language.name.en": "English",
   "language.name.zh-Hant": "繁體中文",
