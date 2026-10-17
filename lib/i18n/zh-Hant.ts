@@ -17,6 +17,18 @@ export const zhHant: Catalog = {
   "settings.account.forget": "忘掉這個 Apple ID",
   "settings.account.forgetNote": "只是把這台 iPhone 上存的 session 刪掉，你 Apple 帳號那邊不會有任何改變。",
   "settings.account.forgot": "已忘掉儲存的 Apple ID。",
+
+  "settings.connection": "裝置連線",
+  "settings.connection.source": "反射來源",
+  "settings.connection.builtIn": "Scripting 自身",
+  "settings.connection.proxyApp": "代理工具提供",
+  "settings.connection.note":
+    "iOS 同時只允許一條 VPN：用 Scripting 自身的 VPN 會頂掉正在跑的代理工具，反過來也一樣。" +
+    "選代理工具時，本程式不會啟動任何 VPN。",
+  "settings.connection.host": "對端位址",
+  "settings.connection.hostNote":
+    "反射之下，裝置的配對服務與 remoted 回應的位址。除非代理工具反射別的位址，否則就是 {default}。",
+
   "settings.log.count": "活動日誌（{count}）",
 
   "button.close": "關閉",
@@ -51,11 +63,6 @@ export const zhHant: Catalog = {
 
   "step.reflection.title": "裝置連線",
   "step.reflection.summary": "開啟本機裝置反射",
-  "step.reflection.guide":
-    "只有在「本機裝置反射」開啟時，通道才會傳輸流量。\n\n" +
-    "1. 如果還沒安裝，請先從 App Store 安裝 LocalDevVPN。\n" +
-    "2. 開啟它，然後回到這裡。\n" +
-    "3. 點「繼續」——這會啟動 Scripting 的 VPN 並開啟反射。",
   "reflection.vpnWas": "VPN 原本的狀態是 {status}",
   "reflection.vpnStarted": "已啟動 VPN：{status}",
   "reflection.intentOn": "已開啟反射",
@@ -64,12 +71,12 @@ export const zhHant: Catalog = {
   "reflection.failed": "反射一直沒有生效。請確認 LocalDevVPN 正在執行。",
   "reflection.noApi": "這個版本的 Scripting 沒有 VPN API。",
   "reflection.permission": "未取得權限：{list}",
+  "reflection.ownVpnUp": "Scripting 自己的 VPN 還連著，而 VPN 名額只有一個——代理工具可能起不來。",
+  "reflection.intentFailed": "打不開 LocalDevVPN 開關：{message}",
+  "reflection.proxyAt": "反射由代理工具提供，對端 {host}",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "登入並取得開發者工作階段",
-  "step.signin.guide":
-    "你的 Apple ID 與密碼只會在這台裝置上用於取得簽署工作階段。\n" +
-    "它們不會被儲存，除了 Apple 之外也不會傳送給任何人。",
   "step.signin.blocked": "正在等待登入模組。",
   "signin.email.title": "Apple ID",
   "signin.password.title": "Apple ID 密碼",
@@ -91,10 +98,6 @@ export const zhHant: Catalog = {
 
   "step.identity.title": "簽署憑證",
   "step.identity.summary": "取得（或重用）簽署 App 用的憑證",
-  "step.identity.guide":
-    "Apple 用開發憑證簽署 App，而這張憑證屬於一把只有這台裝置持有的私鑰。\n\n" +
-    "這把金鑰每個 Apple ID 只產一次並一直沿用——弄丟它等於浪費免費帳號兩張憑證名額中的一張。\n" +
-    "所以只要 Apple 已經發過這把金鑰的憑證就直接重用，真的沒有時才會要求新的一張。",
   "identity.noAccount": "請先登入——這一步會沿用 Apple 給你的工作階段。",
   "identity.noSession": "{email} 沒有可用的工作階段。請重新執行 Apple ID 那一步。",
   "identity.noTeams": "這個帳號沒有團隊。請先開一次 Xcode 或同意免費開發者協議，再執行一次。",
@@ -113,11 +116,6 @@ export const zhHant: Catalog = {
 
   "step.pair.title": "與這台 iPhone 配對",
   "step.pair.summary": "驗證碼會出現在動態島，再在「設定」中確認",
-  "step.pair.guide":
-    "這台 iPhone 必須先信任這個腳本，才會接受任何操作。\n\n" +
-    "1. 點「繼續」——六位數驗證碼會出現在動態島（鎖定畫面也有）。\n" +
-    "2. 打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
-    "3. 找到下方的可配對主機並輸入驗證碼。",
   "step.pair.cardSteps":
     "打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
     "點「與 SideInstaller 配對」。\n" +
@@ -161,10 +159,6 @@ export const zhHant: Catalog = {
 
   "step.install.title": "安裝 SideStore",
   "step.install.summary": "把 IPA 簽好，再從裝置連線裝上去",
-  "step.install.guide":
-    "目前固定下載 SideStore 的最新版，用你自己的開發憑證簽好，再安裝到這台手機已配對的裝置上。\n" +
-    "要換別的 .ipa，改 `Storage` 的 `install.ipaURL` 即可。",
-
   "install.noReflection": "反射沒有回復，所以連不到裝置。請重新啟動 VPN（或重跑第一個步驟）再試一次。",
   "install.reflectionGone": "反射已經不是 active 了（{status}，先前是 {address}）。連裝置之前先把它重新拉起來。",
   "install.notPaired": "這台手機還沒跟裝置配對。請先跑配對步驟。",
@@ -239,6 +233,8 @@ export const zhHant: Catalog = {
 
   "pill.tunnelOn": "通道已連線",
   "pill.tunnelOff": "通道未連線",
+  "pill.tunnelNoService": "回環通了，但沒有服務",
+  "pill.tunnelUnknown": "通道狀態未知",
 
   "channel.stable": "穩定版",
   "channel.nightly": "Nightly",
@@ -261,7 +257,6 @@ export const zhHant: Catalog = {
   "install.running": "安裝中",
   "install.finished": "已安裝",
   "install.stepOf": "第 {index} 步／共 {total} 步",
-  "install.guide.title": "這一步在做什麼",
 
   "language.system": "系統（{name}）",
   "language.name.en": "English",

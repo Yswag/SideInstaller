@@ -1,15 +1,17 @@
-// Settings: the sheet the Swift app's `SettingsView` opens — the Apple ID it signs with, the
-// language, and the activity log. Only the sections that have something behind them here are drawn:
-// the original's Tunnel, Downloaded IPAs, Anisette Server and Advanced have no counterpart in this
-// port.
+// Settings: the sheet the Swift app's `SettingsView` opens — the Apple ID it signs with, the device
+// link, the language, and the activity log. Downloaded IPAs, Anisette Server and Advanced have no
+// counterpart in this port.
 import {
   Button, HStack, Image, List, Navigation, NavigationStack, Picker, ScrollView, Section,
-  Text, Toolbar, ToolbarItem, VStack,
+  Text, TextField, Toolbar, ToolbarItem, VStack, useObservable,
 } from "scripting"
 import {
   t, getPreference, getLocale, setPreference, availableLocales, localeName,
   type LocalePreference, type LocaleId,
 } from "../i18n"
+import {
+  DEFAULT_DEVICE_HOST, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
+} from "../connection"
 import { ACCENT, ACCENT2, DARK_SCHEME, ERROR, OK, WARN } from "./theme"
 import { engine, useLiveTick } from "./engine"
 
@@ -74,6 +76,21 @@ export function SettingsPage() {
   const account = engine.savedAccount
   const lineCount = engine.log.length
 
+  // Read once, then kept here: the gates read the saved pair for themselves when they run.
+  const source = useObservable<TunnelSource>(() => loadConnectionSettings().source)
+  const host = useObservable<string>(() => loadConnectionSettings().host)
+
+  /** The pair is saved as it is typed; what is stored is the normalised one. */
+  function setSource(next: TunnelSource) {
+    source.setValue(next)
+    saveConnectionSettings({ source: next, host: host.value })
+  }
+
+  function setHost(next: string) {
+    host.setValue(next)
+    saveConnectionSettings({ source: source.value, host: next })
+  }
+
   return (
     <NavigationStack {...DARK_SCHEME}>
       <List
@@ -117,6 +134,35 @@ export function SettingsPage() {
             ))}
           </Picker>
         </Section>
+
+        <Section
+          header={<Text>{t("settings.connection")}</Text>}
+          footer={<Text>{t("settings.connection.note")}</Text>}
+        >
+          <Picker
+            title={t("settings.connection.source")}
+            value={source.value}
+            onChanged={(value: unknown) => setSource(value === "proxyApp" ? "proxyApp" : "builtIn")}
+          >
+            <Text tag="builtIn">{t("settings.connection.builtIn")}</Text>
+            <Text tag="proxyApp">{t("settings.connection.proxyApp")}</Text>
+          </Picker>
+        </Section>
+
+        {source.value === "proxyApp"
+          ? <Section
+            header={<Text>{t("settings.connection.host")}</Text>}
+            footer={<Text>{t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}
+          >
+            <TextField
+              title=""
+              value={host.value}
+              prompt={DEFAULT_DEVICE_HOST}
+              keyboardType="numbersAndPunctuation"
+              onChanged={value => setHost(value)}
+            />
+          </Section>
+          : null}
 
         <Section header={<Text>{t("settings.log.count", { count: lineCount })}</Text>}>
           <LogConsole tick={tick} />

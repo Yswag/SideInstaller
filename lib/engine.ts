@@ -17,15 +17,16 @@ import {
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
 import {
-  AfcClient, InstallationProxy, SERVICES, deployBundle, documentsPrefix, openDeviceLink,
-  pairingTargetFor, preferencesPath, seedPairingFile, writeIntoDocuments,
-  type DeviceLink, type SeedOutcome,
+  AfcClient, InstallationProxy, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix, openDeviceLink,
+  pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
+  type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
   pairingFileToXml, publishPairableHost, seesOwnPairableHost,
   type PairingFile,
 } from "./rpp"
+import { loadConnectionSettings } from "./connection"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -102,7 +103,6 @@ export interface StepDefinition {
   id: StepId
   titleKey: TranslationKey
   summaryKey: TranslationKey
-  guideKey: TranslationKey
   /** Shown as the reason when `run` is absent. */
   blockedKey?: TranslationKey
   /**
@@ -800,6 +800,48 @@ function reflectedAddressOf(state: any): string {
 }
 
 /**
+ * The self tunnel's state. Its concurrency control refuses a read that raced a change with "read
+ * again before saving" — which is literally what one retry does.
+ */
+async function readLocalDevState(): Promise<any> {
+  const vpn: any = (globalThis as any).VPN
+  try {
+    return await vpn.localDevVPN.getState()
+  } catch {
+    await new Promise<void>(resolve => { setTimeout(() => resolve(), 600) })
+    return vpn.localDevVPN.getState()
+  }
+}
+
+/** For the places where the state is only worth a log line: no state, no failure. */
+async function tryReadLocalDevState(): Promise<any | null> {
+  try {
+    return await readLocalDevState()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Switches the LocalDevVPN intent on, which is one of the two things `openRSDTunnel` asks for (the
+ * other is the reflection). It is a switch, not a VPN: it takes no VPN slot from anyone.
+ */
+async function switchOnIntent(vpn: any, expectedState: unknown): Promise<void> {
+  await vpn.localDevVPN.setEnabled(true, { expectedState })
+}
+
+/** The same switch where a refusal is not what is wrong — the proxy mode. */
+async function trySwitchOnIntent(vpn: any, ctx: EngineContext, expectedState: unknown): Promise<void> {
+  try {
+    await switchOnIntent(vpn, expectedState)
+    ctx.say("reflection.intentOn")
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    ctx.say("reflection.intentFailed", { message }, "warn")
+  }
+}
+
+/**
  * Waits for an active reflected IPv4 alias and returns it, or null if none comes up.
  *
  * Shared, because the reflection is not something the first gate can settle for the whole run. An
@@ -810,9 +852,8 @@ function reflectedAddressOf(state: any): string {
  * `intervalMs` is a parameter so a test can watch the waiting without waiting for it.
  */
 async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<string | null> {
-  const vpn: any = (globalThis as any).VPN
   for (let i = 0; i < 20; i++) {
-    const state = await vpn.localDevVPN.getState()
+    const state = await readLocalDevState()
     const address = reflectedAddressOf(state)
     if (address.length > 0) {
       // The gates after this one need the address: the tunnel and remoted are reached at the
@@ -833,13 +874,19 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
  * Called by the install step, which is a download and a signature away from the gate that set the
  * reflection up, with the app in the background for the pairing in between. Dialling into an address
  * nothing answers at and reporting "Connection refused" says nothing about why, and the reflection is
- * the cheapest thing to check first.
+ * the cheapest thing to check first. With a proxy tool the address is simply the one the setting
+ * names — its reflection is not this app's to read.
  */
 export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500): Promise<string> {
   const vpn: any = (globalThis as any).VPN
   if (vpn === undefined) throw new StepError("reflection.noApi")
 
-  const local = await vpn.localDevVPN.getState()
+  // With a proxy tool there is nothing for us to bring up: the tool owns the one VPN slot iOS
+  // allows, and the address is the one it reflects, which is why it is written down.
+  const connection = loadConnectionSettings()
+  if (connection.source === "proxyApp") return connection.host
+
+  const local = await readLocalDevState()
   const live = reflectedAddressOf(local)
   if (live.length > 0) return live
 
@@ -852,7 +899,7 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
     ctx.say("reflection.vpnStarted", { status: started.status })
   }
   if (!local?.enabled) {
-    await vpn.localDevVPN.setEnabled(true, { expectedState: local?.expectedState })
+    await switchOnIntent(vpn, local?.expectedState)
     ctx.say("reflection.intentOn")
   }
 
@@ -863,17 +910,63 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
   throw new StepError("install.noReflection")
 }
 
+// MARK: - what the link looks like now
+
+/**
+ * The device link as a surface that has to name it can see it.
+ *
+ * `noService` is the one worth keeping apart from `off`: the packets came back but nothing was
+ * listening, which is the reflection working and the device's remote-pairing port not.
+ */
+export type ReflectionState = "active" | "noService" | "off" | "unknown"
+
+/** How long the address may take to answer before it counts as not answering. */
+const PROBE_TIMEOUT_MS = 1500
+
+/**
+ * What a probe's outcome means. A refusal is the reflection working with nothing listening at that
+ * port; anything else (a timeout, no route) is the packets not coming back at all.
+ */
+export function reflectionStateOf(probe: TcpProbe): ReflectionState {
+  if (probe.open) return "active"
+  return probe.code === "ECONNREFUSED" ? "noService" : "off"
+}
+
+/**
+ * Whether the device is reachable right now, and if not, how far the traffic got.
+ *
+ * The address is the one a run would dial: the setting with a proxy tool, and the alias the built-in
+ * tunnel reports otherwise. `port` is a seam for tests; it is `REMOTED_PORT` everywhere else.
+ */
+export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionState> {
+  const connection = loadConnectionSettings()
+  let address = connection.host
+
+  if (connection.source === "builtIn") {
+    const vpn: any = (globalThis as any).VPN
+    if (vpn === undefined) return "unknown"
+    const local = await tryReadLocalDevState()
+    if (local === null) return "unknown"
+    // No alias means this app's own tunnel is down, which is the answer on its own.
+    const live = reflectedAddressOf(local)
+    if (live.length === 0) return "off"
+    address = live
+  }
+
+  return reflectionStateOf(await probeTcp(address, port, PROBE_TIMEOUT_MS))
+}
+
 // MARK: - the gates
 
 /**
  * The reflection must be up before anything can reach the device, so it is the first gate:
- * `openRSDTunnel` documents an active reflected IPv4 alias as a precondition.
+ * `openRSDTunnel` documents an active reflected IPv4 alias as a precondition. Which VPN provides the
+ * reflection is the one setting this gate reads — see `lib/connection`.
  */
 export const reflectionStep: StepDefinition = {
   id: "reflection",
   titleKey: "step.reflection.title",
   summaryKey: "step.reflection.summary",
-  guideKey: "step.reflection.guide",
   run: async ctx => {
     const VPN_ANY: any = (globalThis as any).VPN
     if (VPN_ANY === undefined) throw new StepError("reflection.noApi")
@@ -882,6 +975,17 @@ export const reflectionStep: StepDefinition = {
     const missing = ["vpn", "localDevVPN"].filter(id => !granted.includes(id as any))
     if (missing.length > 0) throw new StepError("reflection.permission", { list: missing.join(", ") })
 
+    const connection = loadConnectionSettings()
+    if (connection.source === "proxyApp") {
+      // Nothing here may touch a VPN: the proxy tool holds the one iOS allows. The state below is
+      // read for a warning and for the switch, and neither is worth failing the gate over.
+      const state = await tryReadLocalDevState()
+      if (state?.vpnStatus === "connected") ctx.say("reflection.ownVpnUp", undefined, "warn")
+      if (state && !state.enabled) await trySwitchOnIntent(VPN_ANY, ctx, state.expectedState)
+      ctx.say("reflection.proxyAt", { host: connection.host })
+      return
+    }
+
     const before = await VPN_ANY.getState()
     ctx.say("reflection.vpnWas", { status: before.status })
     if (!before.active) {
@@ -889,9 +993,9 @@ export const reflectionStep: StepDefinition = {
       ctx.say("reflection.vpnStarted", { status: state.status })
     }
 
-    let local = await VPN_ANY.localDevVPN.getState()
+    const local = await readLocalDevState()
     if (!local.enabled) {
-      local = await VPN_ANY.localDevVPN.setEnabled(true, { expectedState: local.expectedState })
+      await switchOnIntent(VPN_ANY, local.expectedState)
       ctx.say("reflection.intentOn")
     }
 
@@ -905,7 +1009,6 @@ export const signinStep: StepDefinition = {
   id: "signin",
   titleKey: "step.signin.title",
   summaryKey: "step.signin.summary",
-  guideKey: "step.signin.guide",
   run: async ctx => {
     // The URL bag is needed either way: it also carries the anisette provisioning endpoints.
     const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
@@ -1010,7 +1113,6 @@ export const identityStep: StepDefinition = {
   id: "identity",
   titleKey: "step.identity.title",
   summaryKey: "step.identity.summary",
-  guideKey: "step.identity.guide",
   run: async ctx => {
     // The account, not the password: this gate rides the session sign-in left behind, and it runs
     // before pairing because nothing here touches the device.
@@ -1137,7 +1239,6 @@ export const pairStep: StepDefinition = {
   id: "pair",
   titleKey: "step.pair.title",
   summaryKey: "step.pair.summary",
-  guideKey: "step.pair.guide",
   async run(ctx) {
     const createServer = require("node:net").createServer
 
@@ -1435,7 +1536,6 @@ export const installStep: StepDefinition = {
   id: "install",
   titleKey: "step.install.title",
   summaryKey: "step.install.summary",
-  guideKey: "step.install.guide",
   async run(ctx) {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being

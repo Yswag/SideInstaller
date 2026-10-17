@@ -6,13 +6,13 @@ import {
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
-import type { StepDefinition, StepState } from "../engine"
+import { reflectionState, type ReflectionState, type StepDefinition, type StepState } from "../engine"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, shortName,
   versionHasRemark, versionMenuTitle, versionTitle,
   type InstallSource, type ReleaseChannel,
 } from "../builds"
-import { t } from "../i18n"
+import { t, type TranslationKey } from "../i18n"
 import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./engine"
 import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
@@ -429,11 +429,10 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   )
 }
 
-/** The advanced section, folded away until its title is tapped: which release, and what the step in hand does. */
-function AdvancedSection({ expanded, onToggle, step, running }: {
+/** The advanced section, folded away until its title is tapped: which release is being installed. */
+function AdvancedSection({ expanded, onToggle, running }: {
   expanded: boolean
   onToggle: () => void
-  step: StepDefinition
   running: boolean
 }) {
   return (
@@ -460,16 +459,21 @@ function AdvancedSection({ expanded, onToggle, step, running }: {
           transition={CARD_APPEAR}
         >
           <VersionPicker disabled={running} />
-          <VStack alignment="leading" spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            <Text font="caption" fontWeight="semibold" foregroundStyle="secondaryLabel">
-              {t("install.guide.title")}
-            </Text>
-            <Text font="footnote" multilineTextAlignment="leading">{t(step.guideKey)}</Text>
-          </VStack>
         </VStack>
         : null}
     </VStack>
   )
+}
+
+/**
+ * What the status pill says, one entry per state of the link. `noService` is the one that saves a
+ * hunt: the reflection carries traffic, and only the device's remote-pairing port is missing.
+ */
+const TUNNEL_PILL: Record<ReflectionState, { key: TranslationKey, icon: string, color: Color }> = {
+  active: { key: "pill.tunnelOn", icon: "checkmark.shield.fill", color: OK },
+  noService: { key: "pill.tunnelNoService", icon: "exclamationmark.shield.fill", color: WARN },
+  off: { key: "pill.tunnelOff", icon: "shield.slash.fill", color: ERROR },
+  unknown: { key: "pill.tunnelUnknown", icon: "questionmark.circle.fill", color: "#8E8E93" },
 }
 
 export function InstallPage({ onSettings }: { onSettings: () => void }) {
@@ -492,9 +496,26 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
     const state = engine.stateOf(step.id)
     return state === "blocked" || state === "failed"
   }) ?? null
-  const tunnelOn = engine.stateOf("reflection") === "done"
+  const reflection = useObservable<ReflectionState>("unknown")
   const expanded = stepsExpanded.value === true
   const advanced = advancedExpanded.value === true
+
+  // What the pill says: checked on arrival and every few seconds after, but not while a run is in
+  // flight — the steps own the link then, and a probe would only add traffic to it.
+  useEffect(() => {
+    let live = true
+    const check = async () => {
+      if (engine.isRunning) return
+      const next = await reflectionState()
+      if (live) reflection.setValue(next)
+    }
+    void check()
+    const timer = setInterval(() => { void check() }, 5000)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [])
 
   const cascade = stoppedStep !== null ? 3 : 2
   const current = currentStepOf(steps)
@@ -566,9 +587,9 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                 title={t("app.title")}
                 animateIcon={running}
                 accessory={<StatusPill
-                  text={tunnelOn ? t("pill.tunnelOn") : t("pill.tunnelOff")}
-                  systemImage={tunnelOn ? "checkmark.shield.fill" : "shield.slash.fill"}
-                  color={tunnelOn ? OK : ERROR}
+                  text={t(TUNNEL_PILL[reflection.value].key)}
+                  systemImage={TUNNEL_PILL[reflection.value].icon}
+                  color={TUNNEL_PILL[reflection.value].color}
                 />}
               />
             </VStack>
@@ -618,7 +639,6 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                   // The list is fetched when the section is opened, rather than on every render.
                   if (open) loadCatalog()
                 }}
-                step={current}
                 running={running}
               />
             </VStack>

@@ -6,6 +6,7 @@ export { rsdCheckin, SERVICES, type ByteStream } from "./stream"
 
 // Reaching the device: the tunnel and the service table on it
 export { openDeviceLink, REMOTED_PORT, type DeviceLink, type RsdTunnel } from "./device"
+export { probeTcp, type TcpProbe } from "./probe"
 export { RsdClient, requireService, type RsdHandshake, type RsdService } from "./rsd"
 
 // AFC — file transfer

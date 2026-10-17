@@ -16,6 +16,19 @@ export const en = {
   "settings.account.forgetNote":
     "The saved session is deleted from this iPhone. Nothing on your Apple account changes.",
   "settings.account.forgot": "Forgot the saved Apple ID.",
+
+  "settings.connection": "Device link",
+  "settings.connection.source": "Reflection from",
+  "settings.connection.builtIn": "Scripting itself",
+  "settings.connection.proxyApp": "The proxy tool",
+  "settings.connection.note":
+    "iOS allows one VPN at a time: Scripting's own VPN takes the slot from a running proxy tool, and " +
+    "the other way round. With the proxy tool this app starts no VPN at all.",
+  "settings.connection.host": "Device address",
+  "settings.connection.hostNote":
+    "Where the device's pairing service and remoted answer under the reflection. {default} unless your " +
+    "proxy tool reflects another address.",
+
   "settings.log.count": "Activity Log ({count})",
 
   "button.close": "Close",
@@ -49,11 +62,6 @@ export const en = {
 
   "step.reflection.title": "Device link",
   "step.reflection.summary": "Turn on the local-device reflection",
-  "step.reflection.guide":
-    "The tunnel only carries traffic while the local-device reflection is up.\n\n" +
-    "1. Install LocalDevVPN from the App Store if you have not already.\n" +
-    "2. Turn it on, then come back here.\n" +
-    "3. Tap Continue — this will start the Scripting VPN and switch the reflection on.",
   "reflection.vpnWas": "VPN was {status}",
   "reflection.vpnStarted": "VPN started: {status}",
   "reflection.intentOn": "Reflection intent switched on",
@@ -62,12 +70,14 @@ export const en = {
   "reflection.failed": "The reflection never became active. Check that LocalDevVPN is running.",
   "reflection.noApi": "This build of Scripting has no VPN API.",
   "reflection.permission": "Permission not granted: {list}",
+  "reflection.ownVpnUp":
+    "Scripting's own VPN is still connected, and it holds the one VPN slot — the proxy tool may not be " +
+    "able to start.",
+  "reflection.intentFailed": "Could not switch the LocalDevVPN intent on: {message}",
+  "reflection.proxyAt": "The reflection comes from the proxy tool, with the device at {host}",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "Sign in and obtain a developer session",
-  "step.signin.guide":
-    "Your Apple ID and password are used only on this device to obtain a signing session.\n" +
-    "They are never stored and never sent anywhere except Apple.",
   "step.signin.blocked": "Waiting on the sign-in module.",
   "signin.email.title": "Apple ID",
   "signin.password.title": "Apple ID password",
@@ -89,12 +99,6 @@ export const en = {
 
   "step.identity.title": "Signing certificate",
   "step.identity.summary": "Issue or reuse the certificate that signs the app",
-  "step.identity.guide":
-    "Apple signs an app with a development certificate, and that certificate belongs to a private\n" +
-    "key only this device holds.\n\n" +
-    "The key is made once for this Apple ID and then kept — losing it would waste one of a free\n" +
-    "account's two certificate slots. So a certificate Apple already issued for this key is reused,\n" +
-    "and a new one is asked for only when there is none.",
   "identity.noAccount": "Sign in first — this step reuses the session Apple gave you.",
   "identity.noSession": "There is no usable session for {email}. Run the Apple ID step again.",
   "identity.noTeams": "This account is on no team. Open Xcode once, or accept the free developer agreement, then run this again.",
@@ -113,11 +117,6 @@ export const en = {
 
   "step.pair.title": "Pair with this iPhone",
   "step.pair.summary": "The code goes up in the Dynamic Island, then you confirm it in Settings",
-  "step.pair.guide":
-    "This iPhone has to trust this script before it will accept anything.\n\n" +
-    "1. Tap Continue — the six-digit code goes up in the Dynamic Island and on the Lock Screen.\n" +
-    "2. Open Settings › Privacy & Security › Developer Mode.\n" +
-    "3. Find the pairable host below and enter the code.",
   "step.pair.cardSteps":
     "Open Settings › Privacy & Security › Developer Mode.\n" +
     "Tap “Pair with SideInstaller”.\n" +
@@ -164,11 +163,6 @@ export const en = {
 
   "step.install.title": "Install SideStore",
   "step.install.summary": "Sign the IPA, then install it over the device link",
-  "step.install.guide":
-    "For now this downloads SideStore's latest release, signs it with your own development\n" +
-    "certificate, and installs it on the device this phone is paired with. A different archive is an\n" +
-    "`install.ipaURL` away.",
-
   "install.noReflection":
     "The reflection is not active and did not come back up, so there is nothing to reach the device " +
     "at. Restart the VPN (or run the first step again) and try once more.",
@@ -252,6 +246,8 @@ export const en = {
 
   "pill.tunnelOn": "Tunnel connected",
   "pill.tunnelOff": "Tunnel off",
+  "pill.tunnelNoService": "Reflection up, no service",
+  "pill.tunnelUnknown": "Tunnel state unknown",
 
   "channel.stable": "Stable",
   "channel.nightly": "Nightly",
@@ -274,7 +270,6 @@ export const en = {
   "install.running": "Installing",
   "install.finished": "Installed",
   "install.stepOf": "Step {index} of {total}",
-  "install.guide.title": "How this step works",
 
   "language.system": "System ({name})",
   "language.name.en": "English",
