@@ -1,6 +1,6 @@
 // The one engine the shell runs on, and the hook that re-renders a page when it logs or the
 // language changes. A module of its own so the pages can share it without importing each other.
-import { useEffect, useState } from "scripting"
+import { useEffect, useObservable } from "scripting"
 import { createEngine, type Engine } from "../engine"
 // The pairing code needs a surface a person in Settings can still read, and a Live Activity is one;
 // the engine is told nothing about how it is drawn.
@@ -11,9 +11,12 @@ export const engine: Engine = createEngine({ t, surface: createPairingSurface() 
 
 /** Re-renders a page when the engine logs or the language changes. */
 export function useLiveTick(): number {
-  const [tick, setTick] = useState(0)
+  // An Observable, not useState: a state update made from an async continuation (the catalogue
+  // arriving after a fetch, a step finishing) is not committed, so the page would stay stale until
+  // something else re-rendered it.
+  const tick = useObservable(0)
   useEffect(() => {
-    const bump = () => setTick(n => (n ?? 0) + 1)
+    const bump = () => tick.setValue((tick.value ?? 0) + 1)
     const stopEngine = engine.subscribe(bump)
     const stopLocale = subscribeToLocale(bump)
     return () => {
@@ -21,5 +24,5 @@ export function useLiveTick(): number {
       stopLocale()
     }
   }, [])
-  return tick ?? 0
+  return tick.value ?? 0
 }

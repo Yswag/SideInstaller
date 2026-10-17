@@ -394,28 +394,20 @@ export const TUCK_UNDER = Transition.opacity()
 const CASCADE_STEP = 0.055
 
 /**
- * One object's part in a page's entrance cascade, staggered by `index` so they settle one after
- * another. The Swift version is a view modifier; a full-width wrapper stands in for it here, which
- * is layout-neutral for the full-width cards and header it is used on.
+ * One object's part in a page's entrance cascade, staggered by `index`, as props for the object
+ * rather than as a wrapper component: a component is handed its children already built, so nothing
+ * inside it is rebuilt when the page re-renders.
+ *
+ * Opacity and a short lift only. A scale was tried and made full-width cards read as if they were
+ * growing out of a corner.
  */
-export function Cascade({ index, children }: { index: number, children: Node }) {
-  const shown = useObservable(false)
-  useEffect(() => {
-    void withAnimation(Animation.smooth({ duration: 0.4, extraBounce: 0.1 }).delay(index * CASCADE_STEP), () => {
-      shown.setValue(true)
-    })
-    return () => shown.setValue(false)
-  }, [])
-
-  return (
-    <VStack
-      spacing={0}
-      frame={{ maxWidth: "infinity", alignment: "leading" }}
-      opacity={shown.value ? 1 : 0}
-      scaleEffect={shown.value ? 1 : 0.98}
-      offset={{ x: 0, y: shown.value ? 0 : 16 }}
-    >
-      {children}
-    </VStack>
-  )
+export function cascadeProps(index: number, shown: boolean) {
+  return {
+    opacity: shown ? 1 : 0,
+    offset: { x: 0, y: shown ? 0 : 16 },
+    animation: {
+      animation: Animation.smooth({ duration: 0.4, extraBounce: 0.1 }).delay(index * CASCADE_STEP),
+      value: shown,
+    },
+  }
 }

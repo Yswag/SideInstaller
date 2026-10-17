@@ -26,6 +26,11 @@ import {
   pairingFileToXml, publishPairableHost, seesOwnPairableHost,
 } from "./rpp"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
+import {
+  INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
+  getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
+  type InstallSource, type ReleaseCatalog, type ReleaseChannel, type ReleaseVersion,
+} from "./builds"
 
 export type StepId = string
 
@@ -80,6 +85,16 @@ export interface EngineContext {
   directory: string
   /** Null when nothing draws the code; the step then only logs it. */
   surface: PairingCodeSurface | null
+  /** Which build to install, resolved from the picker. Absent means this project's one default. */
+  build?: BuildChoice
+}
+
+/** The build the picker settled on. */
+export interface BuildChoice {
+  source: InstallSource
+  channel: ReleaseChannel
+  /** The release picked under Advanced, when one was. */
+  version?: ReleaseVersion
 }
 
 export interface StepDefinition {
@@ -140,6 +155,26 @@ export function redact(text: string): string {
 
 // MARK: - engine
 
+const SOURCE_KEY = "install.source"
+const CHANNEL_KEY = "install.channel"
+
+/** How long a fetched release list is reused, as the Swift app does. */
+const CATALOG_TTL_MS = 15 * 60 * 1000
+
+function versionKey(source: InstallSource, channel: ReleaseChannel): string {
+  return `install.version.${source}.${channel}`
+}
+
+/** Every release a catalogue holds, the two latest ones included. */
+function catalogVersions(catalog: ReleaseCatalog): ReleaseVersion[] {
+  return [
+    ...(catalog.latest.stable === undefined ? [] : [catalog.latest.stable]),
+    ...catalog.others.stable,
+    ...(catalog.latest.nightly === undefined ? [] : [catalog.latest.nightly]),
+    ...catalog.others.nightly,
+  ]
+}
+
 /** Used when no translator is injected: the key itself, which is what tests assert on. */
 const passthrough: Translate = key => key
 
@@ -152,6 +187,16 @@ export class Engine {
   private readonly details = new Map<StepId, string>()
   private readonly lines: LogLine[] = []
   private readonly listeners = new Set<() => void>()
+
+  // What to install. Read from `Storage` on first use rather than here: this module is imported
+  // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
+  private selectionLoaded = false
+  private source: InstallSource = "sideStore"
+  private channel: ReleaseChannel = "stable"
+  private loadingCatalog: InstallSource | null = null
+  private readonly picked = new Map<string, string>()
+  private readonly catalogs = new Map<InstallSource, ReleaseCatalog>()
+  private readonly catalogFailures = new Map<InstallSource, string>()
 
   constructor(steps: StepDefinition[], options: EngineOptions = {}) {
     this.steps = steps
@@ -210,6 +255,111 @@ export class Engine {
     return this.steps.some(s => this.stateOf(s.id) === "running")
   }
 
+  // MARK: what to install
+
+  private loadSelection() {
+    if (this.selectionLoaded) return
+    this.selectionLoaded = true
+    const source = Storage.get<string>(SOURCE_KEY)
+    if (source === "sideStore" || source === "liveContainer") this.source = source
+    const channel = Storage.get<string>(CHANNEL_KEY)
+    if (channel === "stable" || channel === "nightly") this.channel = channel
+    for (const saved of INSTALL_SOURCES) {
+      for (const track of RELEASE_CHANNELS) {
+        const tag = Storage.get<string>(versionKey(saved, track))
+        if (typeof tag === "string" && tag.length > 0) this.picked.set(`${saved}|${track}`, tag)
+      }
+    }
+  }
+
+  get installSource(): InstallSource {
+    this.loadSelection()
+    return this.source
+  }
+
+  setInstallSource(source: InstallSource) {
+    this.loadSelection()
+    if (this.source === source) return
+    this.source = source
+    Storage.set(SOURCE_KEY, source)
+    this.notify()
+  }
+
+  get releaseChannel(): ReleaseChannel {
+    this.loadSelection()
+    return this.channel
+  }
+
+  setReleaseChannel(channel: ReleaseChannel) {
+    this.loadSelection()
+    if (this.channel === channel) return
+    this.channel = channel
+    Storage.set(CHANNEL_KEY, channel)
+    this.notify()
+  }
+
+  /** The release picked under Advanced for this build and channel, or undefined for "Latest". */
+  get pickedTag(): string | undefined {
+    this.loadSelection()
+    return this.picked.get(`${this.source}|${this.channel}`)
+  }
+
+  setPickedTag(tag: string | undefined) {
+    this.loadSelection()
+    const key = `${this.source}|${this.channel}`
+    if (tag === undefined) this.picked.delete(key)
+    else this.picked.set(key, tag)
+    Storage.set(versionKey(this.source, this.channel), tag ?? "")
+    this.notify()
+  }
+
+  /** The picked release itself, resolved against the loaded catalogue. */
+  get selectedVersion(): ReleaseVersion | undefined {
+    const tag = this.pickedTag
+    if (tag === undefined) return undefined
+    const catalog = this.catalogOf(this.installSource)
+    if (catalog === undefined) return undefined
+    return catalogVersions(catalog).find(version => version.tag === tag)
+  }
+
+  catalogOf(source: InstallSource): ReleaseCatalog | undefined {
+    return this.catalogs.get(source)
+  }
+
+  catalogErrorOf(source: InstallSource): string | undefined {
+    return this.catalogFailures.get(source)
+  }
+
+  get catalogLoading(): InstallSource | null {
+    return this.loadingCatalog
+  }
+
+  /** Lists a build's releases for the version picker, reusing a list fetched in the last 15 minutes. */
+  async loadCatalog(source: InstallSource, force = false): Promise<void> {
+    if (this.loadingCatalog === source) return
+    const cached = this.catalogs.get(source)
+    if (!force && cached !== undefined && Date.now() - cached.fetched < CATALOG_TTL_MS) return
+    this.loadingCatalog = source
+    this.catalogFailures.delete(source)
+    this.notify()
+    try {
+      const catalog = await releaseCatalog(source, getJson, Date.now())
+      this.catalogs.set(source, catalog)
+      this.say("build.listed", {
+        name: buildDisplayName(source),
+        stable: catalog.others.stable.length,
+        nightly: catalog.others.nightly.length,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.catalogFailures.set(source, message)
+      this.say("build.listFailed", { name: buildDisplayName(source), message }, "warn")
+    } finally {
+      if (this.loadingCatalog === source) this.loadingCatalog = null
+      this.notify()
+    }
+  }
+
   // MARK: mutation
 
   say(key: TranslationKey, params?: Record<string, string | number>, level: LogLevel = "info") {
@@ -257,6 +407,11 @@ export class Engine {
       t: this.t,
       directory: this.directory,
       surface: this.surface,
+      build: {
+        source: this.installSource,
+        channel: this.releaseChannel,
+        version: this.selectedVersion,
+      },
     }
 
     if (step.run === undefined) {
@@ -1087,6 +1242,55 @@ export async function downloadIpa(url: string, ctx: EngineContext): Promise<Down
 }
 
 /**
+ * Downloads the chosen build, trying each place the downloader knows until one answers, and returns
+ * the file it landed on. A link that has gone is followed by the next *place*, never by another
+ * build: the mirror is accepted only under its own hash, and a workflow that ends without a file is
+ * reported as there being nothing to install.
+ */
+async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
+  const choice: BuildChoice = ctx.build ?? { source: "sideStore", channel: "stable" }
+  const search = searchFor(choice.source, choice.channel, choice.version, {
+    getJson,
+    repoGone,
+    log: (key, params) => ctx.say(key, params),
+    channelLabel: channel => ctx.t(channelName(channel)),
+  })
+
+  let failure: { status: number } | undefined
+  for (;;) {
+    const candidate = await search.next(failure)
+    if (candidate === null) {
+      throw new StepError("build.noBuild", {
+        name: buildDisplayName(choice.source),
+        channel: ctx.t(channelName(choice.channel)),
+        repo: repoOf(choice.source),
+      })
+    }
+    try {
+      const downloaded = await downloadIpa(candidate.url, ctx)
+      if (candidate.sha256 !== undefined) {
+        const actual = fileSha256(downloaded.path)
+        if (actual !== candidate.sha256) {
+          ctx.say("build.mirrorReplaced", {
+            asset: candidate.name, url: candidate.url, sha256: candidate.sha256,
+          }, "warn")
+          throw new StepError("build.mirrorReplaced", {
+            asset: candidate.name, url: candidate.url, sha256: candidate.sha256,
+          })
+        }
+      }
+      return downloaded
+    } catch (error) {
+      // Only a link that is not there is worth following: anything else (a refusal, a hash that
+      // does not match) is the answer, not a reason to look somewhere else.
+      const status = error instanceof StepError ? Number((error.params as any)?.status) : NaN
+      if (status !== 404) throw error
+      failure = { status }
+    }
+  }
+}
+
+/**
  * The last gate: put the signed application on the device.
  *
  * It is the only step that needs everything the others produced — a live reflection, an account with
@@ -1112,9 +1316,13 @@ export const installStep: StepDefinition = {
     const teamId = (Storage.get<string>("developer.teamId") ?? "").trim()
     if (teamId === "") throw new StepError("install.noTeam")
 
-    // 1. the archive. Downloaded rather than asked for, for now — see `DEFAULT_IPA_URL`.
-    const url = (Storage.get<string>("install.ipaURL") ?? "").trim() || DEFAULT_IPA_URL
-    const downloaded = await downloadIpa(url, ctx)
+    // 1. the archive. `install.ipaURL` still overrides everything, for a build this project knows
+    //    nothing about; otherwise the picker's choice is looked for where the downloader knows to
+    //    look.
+    const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
+    const downloaded = override.length > 0
+      ? await downloadIpa(override, ctx)
+      : await fetchChosenBuild(ctx)
     const ipaPath = downloaded.path
     ctx.say("install.downloaded", {
       megabytes: (downloaded.bytes / (1024 * 1024)).toFixed(1),

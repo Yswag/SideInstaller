@@ -2,18 +2,23 @@
 // whatever the run is waiting on, the call to action that grows into the run's progress card, the
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
-  Button, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, RoundedRectangle,
-  ScrollView, Spacer, Text, VStack, ZStack, useObservable,
+  Button, HStack, Image, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
+  RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
 import type { StepDefinition, StepState } from "../engine"
+import {
+  INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, shortName,
+  versionHasRemark, versionMenuTitle, versionTitle,
+  type InstallSource, type ReleaseChannel,
+} from "../builds"
 import { t } from "../i18n"
 import { engine, useLiveTick } from "./engine"
 import { pageToolbar } from "./toolbar"
 import {
-  ACCENT, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, Cascade, CircleChip,
-  DisclosureChevron, ERROR, Field, OK, PanelCard, PrimaryButton, ROUNDED, SURFACE_SWAP, StatusPill,
-  WARN, cardSurface, tintGradient, withAlpha,
+  ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
+  DisclosureChevron, ERROR, OK, PanelCard, PrimaryButton, ROUNDED, SURFACE_SWAP, StatusPill,
+  WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
 // MARK: - Step presentation
@@ -187,8 +192,8 @@ function ProgressBar({ progress, tint, fill }: {
 
 // MARK: - Page pieces
 
-/** What is being installed. The archive comes from the engine's default, so the row states it. */
-function TargetCard() {
+/** What is being installed: which build, and which release track. */
+function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () => void }) {
   return (
     <PanelCard>
       <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -196,14 +201,31 @@ function TargetCard() {
           <Image systemName="square.and.arrow.down.fill" font="headline" foregroundStyle={ACCENT} />
           <Text font="headline">{t("tab.install")}</Text>
         </HStack>
-        <Field>
-          <Text font="body">{t("install.target.name")}</Text>
-          <Spacer />
-          <Image systemName="shippingbox" font="footnote" foregroundStyle="secondaryLabel" />
-        </Field>
-        <Text font="caption" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
-          {t("install.target.detail")}
-        </Text>
+
+        <Picker
+          title={t("tab.install")}
+          value={engine.installSource}
+          onChanged={(value: unknown) => {
+            engine.setInstallSource(value as InstallSource)
+            onChanged()
+          }}
+          disabled={disabled}
+        >
+          {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
+        </Picker>
+
+        <Picker
+          title={t("install.channel")}
+          value={engine.releaseChannel}
+          onChanged={(value: unknown) => {
+            engine.setReleaseChannel(value as ReleaseChannel)
+            onChanged()
+          }}
+          disabled={disabled}
+          pickerStyle="segmented"
+        >
+          {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
+        </Picker>
       </VStack>
     </PanelCard>
   )
@@ -235,6 +257,8 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
   expanded: boolean
   onToggle: () => void
 }) {
+  // Subscribed here too: the rows read the engine's step states and details directly.
+  useLiveTick()
   const total = steps.length
   const progress = total === 0 ? 0 : doneCount / total
   const failed = steps.some(step => engine.stateOf(step.id) === "failed")
@@ -333,11 +357,81 @@ function InstallSurface({ showProgress, steps, doneCount, expanded, onToggle, la
     />
 }
 
-/** The advanced section, folded away until its title is tapped: the step in hand, explained. */
-function AdvancedSection({ expanded, onToggle, step }: {
+/** The build's releases, as the version picker offers them. */
+function VersionPicker({ disabled }: { disabled: boolean }) {
+  // Subscribed here, not just in the page: this component reads the engine directly and its props
+  // never change, so nothing else would rebuild it when the catalogue arrives.
+  useLiveTick()
+  const source = engine.installSource
+  const channel = engine.releaseChannel
+  const catalog = engine.catalogOf(source)
+  const loading = engine.catalogLoading === source
+  const failure = engine.catalogErrorOf(source)
+  const latest = catalog?.latest[channel]
+  const picked = engine.pickedTag
+  const shown = engine.selectedVersion ?? latest
+  const others = catalog?.others[channel] ?? []
+  const title = t("install.version.title", { name: shortName(source) })
+
+  return (
+    <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      <HStack spacing={8}>
+        <Image systemName="clock.arrow.circlepath" font="subheadline" foregroundStyle={ACCENT2} />
+        <Text font="subheadline" fontWeight="semibold">{title}</Text>
+        {loading ? <ProgressView /> : null}
+      </HStack>
+
+      <Picker
+        key={`${source}|${channel}|${others.length}|${failure !== undefined}|${latest?.tag ?? ""}`}
+        title={title}
+        value={picked ?? ""}
+        onChanged={(value: unknown) => {
+          const tag = String(value)
+          engine.setPickedTag(tag.length === 0 ? undefined : tag)
+        }}
+        disabled={disabled}
+      >
+        <Text tag="">
+          {latest === undefined
+            ? t("install.version.latest")
+            : t("install.version.latestWith", { version: versionTitle(latest) })}
+        </Text>
+        {others.map(version => (
+          <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>
+        ))}
+      </Picker>
+
+      {shown !== undefined && versionHasRemark(shown)
+        ? <HStack spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <Image systemName="info.circle" font="footnote" foregroundStyle="secondaryLabel" />
+          <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
+            {versionMenuTitle(shown)}
+          </Text>
+        </HStack>
+        : null}
+
+      {failure !== undefined
+        ? <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
+            {t("install.version.failed", { message: failure })}
+          </Text>
+          <Button action={() => { void engine.loadCatalog(source, true) }}>
+            <Text font="footnote" fontWeight="semibold" foregroundStyle={ACCENT2}>
+              {t("install.version.retry")}
+            </Text>
+          </Button>
+        </VStack>
+        : null}
+    </VStack>
+  )
+}
+
+/** The advanced section, folded away until its title is tapped: which release, and what the step in hand does. */
+function AdvancedSection({ expanded, onToggle, step, running }: {
   expanded: boolean
   onToggle: () => void
   step: StepDefinition
+  running: boolean
 }) {
   return (
     <VStack
@@ -358,14 +452,17 @@ function AdvancedSection({ expanded, onToggle, step }: {
       {expanded
         ? <VStack
           alignment="leading"
-          spacing={8}
+          spacing={22}
           frame={{ maxWidth: "infinity", alignment: "leading" }}
           transition={CARD_APPEAR}
         >
-          <Text font="caption" fontWeight="semibold" foregroundStyle="secondaryLabel">
-            {t("install.guide.title")}
-          </Text>
-          <Text font="footnote" multilineTextAlignment="leading">{t(step.guideKey)}</Text>
+          <VersionPicker disabled={running} />
+          <VStack alignment="leading" spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            <Text font="caption" fontWeight="semibold" foregroundStyle="secondaryLabel">
+              {t("install.guide.title")}
+            </Text>
+            <Text font="footnote" multilineTextAlignment="leading">{t(step.guideKey)}</Text>
+          </VStack>
         </VStack>
         : null}
     </VStack>
@@ -396,6 +493,29 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   const cascade = stoppedStep !== null ? 3 : 2
   const current = currentStepOf(steps)
 
+  // What the button names, and the label both buttons carry.
+  const chosenVersion = engine.selectedVersion
+  const targetName = chosenVersion === undefined
+    ? shortName(engine.installSource)
+    : `${shortName(engine.installSource)} ${versionTitle(chosenVersion)}`
+  const installLabel = allDone ? t("button.allDone") : t("install.cta", { name: targetName })
+  const loadCatalog = () => { void engine.loadCatalog(engine.installSource) }
+
+  // The entrance: one switch, read here so the items are rebuilt on each render, with the stagger
+  // carried by each item's own animation. The flip is deferred by a tick: a change made straight
+  // from `onAppear` or an effect lands before the first frame, so there is no starting state to
+  // interpolate from and the content simply appears.
+  const revealed = useObservable(false)
+  const reveal = () => {
+    setTimeout(() => revealed.setValue(true), 30)
+  }
+  useEffect(reveal, [])
+  const box = (index: number) => ({
+    spacing: 0,
+    frame: { maxWidth: "infinity" as const, alignment: "leading" as const },
+    ...cascadeProps(index, revealed.value === true),
+  })
+
   return (
     <NavigationStack>
       <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
@@ -403,9 +523,10 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
         <ScrollView
           toolbar={pageToolbar(dismiss, onSettings)}
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+          onAppear={reveal}
         >
           <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={20}>
-            <Cascade index={0}>
+            <VStack {...box(0)}>
               <BrandHeader
                 icon="arrow.down.app.fill"
                 title={t("app.title")}
@@ -416,51 +537,57 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                   color={tunnelOn ? OK : ERROR}
                 />}
               />
-            </Cascade>
+            </VStack>
 
-            <Cascade index={1}>
-              <TargetCard />
-            </Cascade>
+            <VStack {...box(1)}>
+              <TargetCard disabled={running} onChanged={loadCatalog} />
+            </VStack>
 
             {stoppedStep !== null
-              ? <Cascade index={2}>
+              ? <VStack {...box(2)}>
                 <RequirementCallout step={stoppedStep} state={engine.stateOf(stoppedStep.id)} />
-              </Cascade>
+              </VStack>
               : null}
 
-            <Cascade index={cascade}>
+            <VStack {...box(cascade)}>
               <InstallSurface
                 showProgress={showProgress}
                 steps={steps}
                 doneCount={doneCount}
                 expanded={expanded}
                 onToggle={() => stepsExpanded.setValue(!expanded)}
-                label={allDone ? t("button.allDone") : t("install.cta", { name: t("install.target.name") })}
+                label={installLabel}
                 enabled={nextStep !== null && !running}
                 onInstall={() => { void engine.runAll() }}
               />
-            </Cascade>
+            </VStack>
 
             {showProgress && !running
-              ? <Cascade index={cascade + 1}>
+              ? <VStack {...box(cascade + 1)}>
                 <PrimaryButton
-                  title={allDone ? t("button.allDone") : t("install.cta", { name: t("install.target.name") })}
+                  title={installLabel}
                   systemImage={allDone ? "checkmark.circle.fill" : "square.and.arrow.down.fill"}
                   action={() => { void engine.runAll() }}
                   disabled={nextStep === null}
                   fill={allDone ? tintGradient(OK) : BRAND}
                   glow={allDone ? OK : ACCENT}
                 />
-              </Cascade>
+              </VStack>
               : null}
 
-            <Cascade index={cascade + 2}>
+            <VStack {...box(cascade + 2)}>
               <AdvancedSection
                 expanded={advanced}
-                onToggle={() => advancedExpanded.setValue(!advanced)}
+                onToggle={() => {
+                  const open = !advanced
+                  advancedExpanded.setValue(open)
+                  // The list is fetched when the section is opened, rather than on every render.
+                  if (open) loadCatalog()
+                }}
                 step={current}
+                running={running}
               />
-            </Cascade>
+            </VStack>
           </VStack>
         </ScrollView>
       </ZStack>
