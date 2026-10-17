@@ -550,6 +550,19 @@ export class Engine {
     this.notify()
   }
 
+  /** How many `runAll` loops are open, so a step outside one knows it is the whole run. */
+  private batch = 0
+
+  /**
+   * The machine on this device is started on demand and released when the work that needed it is
+   * over: it holds a WebView and a wasm engine, and starting it again costs about 150 ms. Nothing
+   * is done when it was never started.
+   */
+  private releaseLocalAnisette(): void {
+    if (this.batch > 0 || !localAnisetteIsRunning()) return
+    stopLocalAnisette()
+  }
+
   async runStep(id: StepId): Promise<void> {
     const step = this.steps.find(s => s.id === id)
     if (step === undefined) throw new Error(`unknown step ${id}`)
@@ -581,6 +594,8 @@ export class Engine {
       const detail = this.describe(e)
       this.setState(id, "failed", detail)
       this.say("log.stepFailed", { title: this.titleOf(step), message: detail }, "error")
+    } finally {
+      this.releaseLocalAnisette()
     }
   }
 
@@ -608,19 +623,25 @@ export class Engine {
 
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
   async runAll(): Promise<void> {
-    for (const step of this.steps) {
-      if (this.stateOf(step.id) === "done") {
-        this.say("log.skipDone", { title: this.titleOf(step) })
-        continue
+    this.batch += 1
+    try {
+      for (const step of this.steps) {
+        if (this.stateOf(step.id) === "done") {
+          this.say("log.skipDone", { title: this.titleOf(step) })
+          continue
+        }
+        await this.runStep(step.id)
+        const after = this.stateOf(step.id)
+        if (after === "failed" || after === "blocked") {
+          this.say("log.stoppedAt", { title: this.titleOf(step) })
+          return
+        }
       }
-      await this.runStep(step.id)
-      const after = this.stateOf(step.id)
-      if (after === "failed" || after === "blocked") {
-        this.say("log.stoppedAt", { title: this.titleOf(step) })
-        return
-      }
+      this.say("log.allDone", undefined, "ok")
+    } finally {
+      this.batch -= 1
+      this.releaseLocalAnisette()
     }
-    this.say("log.allDone", undefined, "ok")
   }
 }
 

@@ -183,16 +183,11 @@ export async function startLocalAnisette(): Promise<string> {
     running = { url: `http://127.0.0.1:${apiPort}`, pages, api, controller }
     return running.url
   } catch (error) {
-    // The page's own log says why it would not come up: a missing blob, a failed init.
-    let pageLog = ""
-    try { pageLog = await controller.evaluateJavaScript<string>("return window.ani ? window.ani.log() : ''") } catch { /* the page may never have loaded */ }
-    const tail = pageLog.split("\n").filter(line => line !== "").slice(-3).join(" / ")
     try { pages.stop() } catch { /* not started */ }
     try { api.stop() } catch { /* not started */ }
     controller.dismiss()
     controller.dispose()
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new Error(tail === "" ? reason : `${reason} — ${tail}`)
+    throw error instanceof Error ? error : new Error(String(error))
   }
 }
 
