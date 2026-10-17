@@ -207,6 +207,8 @@ export const zhHant: Catalog = {
     "沒能把簽名憑證交給 {app}：{reason} 它已經裝好、可以用，但首次登入時會要求重新簽自己。",
   "install.accountNoIdentity":
     "沒有存下已 provision 的 anisette 身分，所以沒有把憑證交給 {app}。",
+  "install.accountPromptingImporter":
+    "這顆 {app} 在匯入 Account.sideconf 前會先要檔案密碼，而且只吃它自己的加密格式，所以不交接憑證——它首次登入時會自己提議重新簽名。",
   "install.done": "{name} {version} 已經在你手機上了。",
   "install.trust":
     "開啟前要先信任：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任，再從主畫面開 {name}。",

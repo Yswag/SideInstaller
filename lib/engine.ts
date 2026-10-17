@@ -10,7 +10,8 @@ import {
   AnisetteServer, AppleHttpError, GSA_CLIENT_INFO, GSA_USER_AGENT, GrandSlam, GrandSlamError,
   PortalClient, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
   ensureSigningIdentity, fetchUrlBag, isCredentialRejection, isSessionUsable,
-  loadOrCreateSigningKey, loadSession, saveSession, selectIdentity, sideconfBytes,
+  importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveSession, selectIdentity,
+  sideconfBytes,
   signInForDeveloperToken, verdictFor,
   type AnisetteIdentity, type DeveloperCertificate, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
@@ -1002,6 +1003,32 @@ function carriesSideStoreGuest(appPath: string): boolean {
   return identifier === SIDE_STORE_IDENTIFIER
 }
 
+/**
+ * Whether the SideStore in this bundle imports `Account.sideconf` by itself.
+ *
+ * A prompting importer only accepts its own encrypted format, so a plaintext hand-over would make it
+ * ask for a file password on every launch; that kind gets no file at all, which is what the reference
+ * does. Which kind it is cannot be read off the version, so the binary is scanned for the marker.
+ */
+function sideStoreImportsAccountConfigSilently(appPath: string): boolean {
+  const manager: any = (globalThis as any).FileManager
+  if (manager === undefined) return false
+  const toBytes = (raw: any): Bytes =>
+    raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+
+  // LiveContainer nests SideStore, and the guest's copy is the one that reads the file.
+  for (const bundle of [`${appPath}/Frameworks/SideStoreApp.framework`, appPath]) {
+    if (!manager.existsSync(`${bundle}/Info.plist`)) continue
+    const info = asDict(parsePlist(toBytes(manager.readAsBytesSync(`${bundle}/Info.plist`))))
+    const identifier = str(info, "CFBundleIdentifier")
+    if (identifier === undefined || !identifier.startsWith(SIDE_STORE_IDENTIFIER)) continue
+    const executable = str(info, "CFBundleExecutable")
+    if (executable === undefined || !manager.existsSync(`${bundle}/${executable}`)) continue
+    return importsAccountConfigSilently(toBytes(manager.readAsBytesSync(`${bundle}/${executable}`)))
+  }
+  return false
+}
+
 const SIDE_STORE_IDENTIFIER = "com.SideStore.SideStore"
 
 /** The group to register for an app installed as `identifier` (`group.<identifier>`, as upstream). */
@@ -1166,7 +1193,8 @@ export const installStep: StepDefinition = {
       certificate: identity.certificateDer,
       // The profile carries the chain the device checks the signature against — this one has the
       // developer certificate and the WWDR intermediate — and the reference signer puts the whole
-      // thing in the CMS. Ours carried the leaf alone, which is one thing `0xe8008016` can mean.
+      // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
+      // included. Ours used to carry the leaf alone.
       chain,
       privateKey: key,
       identifier,
@@ -1206,6 +1234,13 @@ export const installStep: StepDefinition = {
       await afc.disconnect()
       await installer.disconnect()
 
+      // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
+      // kind would ask for a file password on every launch instead, so it gets nothing.
+      const importsSideconfSilently = sideStoreImportsAccountConfigSilently(unpacked.appPath)
+      if (!importsSideconfSilently) {
+        ctx.say("install.accountPromptingImporter", { app: app.name }, "warn")
+      }
+
       await seedPairing(device, identifier, app.name, ctx, udid, {
         email,
         jwk,
@@ -1214,6 +1249,7 @@ export const installStep: StepDefinition = {
         // expect the certificate's machine id, and the file carries whatever this is either way.
         password: identity.certificate.machineId ?? MACHINE_NAME,
         anisette: client.anisette.identity,
+        importsSideconfSilently,
       })
     } finally {
       await device.close()
@@ -1234,6 +1270,8 @@ interface SeedAccount {
   /** The archive's password, which the file carries for the app that imports it. */
   password: string
   anisette: AnisetteIdentity
+  /** False for a SideStore whose importer asks for a password: it gets no file. */
+  importsSideconfSilently: boolean
 }
 
 /**
@@ -1296,6 +1334,7 @@ async function seedPairing(
   // The certificate hand-off, last, as the original does it: without it SideStore revokes the
   // certificate that signed it and makes its own on first sign-in.
   if (target.sideStoreHome === null) return
+  if (!account.importsSideconfSilently) return
   if (account.anisette.adiPb.length === 0) {
     ctx.say("install.accountNoIdentity", { app: target.name }, "warn")
     return

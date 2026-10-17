@@ -41,7 +41,7 @@ export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } f
 
 // --- the account hand-off: what SideStore imports to reuse our certificate ---------------------
 
-export { buildSideconf, sideconfBytes, SIDECONF_FILE_NAME } from "./sideconf"
+export { buildSideconf, sideconfBytes, SIDECONF_FILE_NAME, importsAccountConfigSilently } from "./sideconf"
 export type { SideconfOptions } from "./sideconf"
 
 // --- what a caller writes with: the sign package's key types -----------------------------------

@@ -11,13 +11,16 @@
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
 import { asDict, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
-import { attachSignature, codeSignatureOffset } from "./attach"
+import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
 import { MachO, MH_FILE_TYPE } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
 import { buildCmsSignature } from "./cms"
 import { emptyRequirements } from "./requirements"
 import type { RsaPrivateKey } from "./rsa"
-import { buildSignatureBlobs, execSegFlagsFor } from "./writer"
+import {
+  buildSignatureBlobs, execSegFlagsFor, plannedSignatureLength, nextCmsReservation,
+  DEFAULT_CMS_BLOB_RESERVATION,
+} from "./writer"
 import {
   entitlementsFor, nestedBundleIdentifier, type ProvisioningProfile,
 } from "./provisioning"
@@ -448,62 +451,82 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
   const text = macho.segments.find(segment => segment.name === "__TEXT")
   if (text === undefined) throw new BundleError("this Mach-O has no __TEXT segment")
 
-  // Where the signature goes, which is what `codeLimit` must be. A binary that has never been
-  // signed gets its `LC_CODE_SIGNATURE` installed by the attach step.
-  const codeLimit = codeSignatureOffset(macho).offset
+  const isExecutable = (MH_FILE_TYPE as Record<number, string>)[macho.header.fileType] === "executable"
 
   // The reference signer writes an empty requirements superblob; see `emptyRequirements`.
   const requirement = emptyRequirements()
 
-  const blobsFor = (cms: Bytes | null) => buildSignatureBlobs({
+  const blobsFor = (cms: Bytes | null, bytes: Bytes, codeLimit: number) => buildSignatureBlobs({
     identifier: options.identifier,
     entitlements: options.entitlements,
-    derEntitlements: (MH_FILE_TYPE as Record<number, string>)[macho.header.fileType] === "executable",
+    derEntitlements: isExecutable,
     requirements: requirement,
     codeLimit,
     executableSegment: {
       base: text.fileOffset,
-      limit: text.fileSize,
+      // The reference signer records the END of `__TEXT` (`fileoff + filesize`), which is the same
+      // number as `filesize` alone only while the segment starts at offset zero.
+      limit: text.fileOffset + text.fileSize,
       flags: execSegFlagsForFile(options.entitlements, macho.header.fileType),
     },
     cms,
     flags: 0,
     ...(options.teamId != null ? { teamId: options.teamId } : {}),
-    file,
+    file: bytes,
     infoPlist: options.infoPlist,
     codeResources: options.codeResources,
   })
 
-  const provisional = blobsFor(null)
-  const primaryCodeDirectory = provisional.primaryCodeDirectory
-  const alternateCodeDirectory = provisional.alternateCodeDirectory
-  const cms = buildCmsSignature({
-    // Both CodeDirectories, so the Apple attributes can name a SHA-1 and a SHA-256 digest of the
-    // same binary. Neither depends on the CMS, which is why the provisional build's two are the
-    // final ones.
-    codeDirectories: [
-      { algorithm: "sha1", bytes: primaryCodeDirectory },
-      { algorithm: "sha256", bytes: alternateCodeDirectory },
-    ],
-    certificate: options.certificate,
-    ...(options.chain !== undefined ? { chain: options.chain } : {}),
-    privateKey: options.privateKey,
-    ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
-  })
-  const blobs = blobsFor(cms.cms)
-  if (!equal(blobs.primaryCodeDirectory, primaryCodeDirectory)
-    || !equal(blobs.alternateCodeDirectory, alternateCodeDirectory)) {
-    throw new BundleError("the CMS changed the CodeDirectory it signs, so the signature would not verify")
-  }
+  // The region is reserved before anything is hashed, the order the reference signer uses: reserving
+  // writes into the Mach-O header, the header is inside the first page, and the page hashes cover
+  // that page — so hashing first would leave page 0 describing bytes that no longer exist. The
+  // region's length is planned from the blob sizes plus a reservation for the CMS, which cannot be
+  // built until the CodeDirectories exist; the CMS is therefore built from a provisional pair, and a
+  // reservation that turns out too small is doubled and the whole region re-planned.
+  let planCodeLimit = codeSignatureOffset(macho).offset
+  let reservation = DEFAULT_CMS_BLOB_RESERVATION
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const planned = plannedSignatureLength({
+      identifier: options.identifier,
+      teamId: options.teamId ?? null,
+      codeLimit: planCodeLimit,
+      isExecutable,
+      entitlements: options.entitlements,
+      requirementsLength: requirement.length,
+      hasCms: true,
+      cmsReservation: reservation,
+    })
 
-  const attached = attachSignature({ file, signature: blobs.superblob })
-  if (attached.codeLimit !== codeLimit) {
-    throw new BundleError(
-      `the signature landed at ${attached.codeLimit} but the CodeDirectory hashed ${codeLimit}; ` +
-      `the file would not verify`,
-    )
-  }
+    const region = reserveSignatureRegion(file, planned)
+    planCodeLimit = region.codeLimit
 
-  writeBytes(path, attached.file)
-  return { cdhash: blobs.cdhashSHA1 }
+    const provisional = blobsFor(null, region.file, region.codeLimit)
+    const cms = buildCmsSignature({
+      // Both CodeDirectories, so the Apple attributes can name a SHA-1 and a SHA-256 digest of the
+      // same binary. Neither depends on the CMS, which is why the provisional build's two are the
+      // final ones.
+      codeDirectories: [
+        { algorithm: "sha1", bytes: provisional.primaryCodeDirectory },
+        { algorithm: "sha256", bytes: provisional.alternateCodeDirectory },
+      ],
+      certificate: options.certificate,
+      ...(options.chain !== undefined ? { chain: options.chain } : {}),
+      privateKey: options.privateKey,
+      ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
+    })
+    if (8 + cms.cms.length > reservation) {
+      reservation = nextCmsReservation(reservation, 8 + cms.cms.length)
+      continue
+    }
+
+    const blobs = blobsFor(cms.cms, region.file, region.codeLimit)
+    if (!equal(blobs.primaryCodeDirectory, provisional.primaryCodeDirectory)
+      || !equal(blobs.alternateCodeDirectory, provisional.alternateCodeDirectory)) {
+      throw new BundleError("the CMS changed the CodeDirectory it signs, so the signature would not verify")
+    }
+
+    writeBytes(path, writeSignature(region.file, blobs.superblob, region))
+    return { cdhash: blobs.cdhashSHA1 }
+  }
+  throw new BundleError("the CMS did not fit the reserved region after repeated growth")
 }

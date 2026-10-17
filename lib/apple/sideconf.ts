@@ -54,3 +54,40 @@ export function buildSideconf(options: SideconfOptions): string {
 export function sideconfBytes(options: SideconfOptions): Bytes {
   return utf8(buildSideconf(options))
 }
+
+/**
+ * A string only the SideStore builds whose importer asks for a file password carry.
+ *
+ * Two importers are in the wild: one reads `Account.sideconf`, adopts the certificate and deletes the
+ * file; the other raises `ImportAccountAlertController`, accepts only its own encrypted format and
+ * keeps the file, so a plaintext hand-over would make it ask on **every** launch. Version numbers do
+ * not tell them apart, which is why the reference scans the binary for this key
+ * (`SideInstaller`'s `Engine.swift`) and hands over nothing to the prompting kind — the same thing
+ * iLoader does.
+ */
+export const PROMPTING_IMPORTER_MARKER = "acctFileChecksum"
+
+/** Whether a SideStore executable imports `Account.sideconf` without asking for a password. */
+export function importsAccountConfigSilently(executable: Bytes): boolean {
+  return !containsBytes(executable, utf8(PROMPTING_IMPORTER_MARKER))
+}
+
+/**
+ * A byte search.
+ *
+ * The binary is tens of megabytes and the needle is ASCII, so the scan skips ahead on the first byte
+ * rather than decoding the file to a string, which would double it in memory.
+ */
+function containsBytes(haystack: Bytes, needle: Bytes): boolean {
+  if (needle.length === 0) return true
+  const first = needle[0]
+  const last = haystack.length - needle.length
+  outer: for (let i = 0; i <= last; i++) {
+    if (haystack[i] !== first) continue
+    for (let j = 1; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return true
+  }
+  return false
+}

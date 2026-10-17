@@ -219,6 +219,8 @@ export const en = {
     "Couldn't hand {app} the signing certificate: {reason} It is installed and ready, but it will ask to resign itself on first sign-in.",
   "install.accountNoIdentity":
     "No provisioned anisette identity is stored, so no certificate was handed to {app}.",
+  "install.accountPromptingImporter":
+    "This {app} build asks for a file password before importing Account.sideconf, and only accepts its own encrypted format, so nothing was handed over: it will offer to resign itself on first sign-in.",
   "install.done": "{name} {version} is on your iPhone.",
   "install.trust":
     "Before it can open: Settings › General › VPN & Device Management › your Apple ID › Trust, then open {name} from the Home Screen.",

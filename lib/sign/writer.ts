@@ -213,6 +213,63 @@ export function specialSlotHash(algorithm: HashAlgorithm, blob: Bytes): Bytes {
   return hashOf(algorithm, blob)
 }
 
+// MARK: - planning the region
+
+/**
+ * The room a CMS blob is given when a region is reserved, so that a later re-sign with a bigger CMS
+ * still fits. The reference signer's `DEFAULT_CMS_BLOB_RESERVATION`.
+ */
+export const DEFAULT_CMS_BLOB_RESERVATION = 16 * 1024
+
+/** The next reservation to try when a CMS did not fit, which is how the reference signer grows it. */
+export function nextCmsReservation(current: number, actual: number): number {
+  const doubled = Math.max(current * 2, DEFAULT_CMS_BLOB_RESERVATION)
+  return Math.ceil(Math.max(doubled, actual) / 4096) * 4096
+}
+
+export interface PlannedSignatureLengthInput {
+  identifier: string
+  teamId?: string | null
+  /** Where the signature would start, as it stands before the region is reserved. */
+  codeLimit: number
+  isExecutable: boolean
+  entitlements: PlistDict
+  requirementsLength: number
+  hasCms: boolean
+  cmsReservation: number
+  pageSizeLog2?: number
+}
+
+/**
+ * How long the signature region has to be, worked out from lengths alone.
+ *
+ * The region has to exist — and the header has to be final — before the page hashes can be taken, and
+ * the block sizes depend on where the region starts, so the region is planned first and the hashes
+ * come after (`apple-codesign-quick`'s `planned_superblob_len_from_parts`). The CMS is not built yet
+ * at this point, so a reservation stands in for it; the caller retries with a bigger one if the real
+ * CMS does not fit.
+ */
+export function plannedSignatureLength(input: PlannedSignatureLengthInput): number {
+  const identifierBytes = new TextEncoder().encode(input.identifier).length
+  const teamBytes = input.teamId == null ? 0 : new TextEncoder().encode(input.teamId).length + 1
+  const page = 1 << (input.pageSizeLog2 ?? DEFAULT_PAGE_SIZE_LOG2)
+  const codeSlots = input.codeLimit === 0 ? 0 : Math.ceil(input.codeLimit / page)
+  const specialSlots = input.isExecutable ? 7 : 5
+  const directory = (hashSize: number) => CODE_DIRECTORY_HEADER_SIZE
+    + identifierBytes + 1 + teamBytes + (specialSlots + codeSlots) * hashSize
+
+  const entitlements = entitlementsBlob(writeXml(input.entitlements)).length
+  const der = input.isExecutable
+    ? derEntitlementsBlob(input.entitlements as Record<string, never>).length
+    : 0
+  const blobs = 4 + (der === 0 ? 0 : 1) + (input.hasCms ? 1 : 0)
+
+  return 12 + blobs * 8
+    + directory(20) + directory(32)
+    + input.requirementsLength + entitlements + der
+    + (input.hasCms ? input.cmsReservation : 0)
+}
+
 // MARK: - assembling the signature
 
 export interface SignatureBlobsInput {
