@@ -383,6 +383,21 @@ export class Engine {
     this.notify()
   }
 
+  // MARK: what a milestone's popup names
+
+  /** The six digits the device is asking for while it pairs, or null when none is up. */
+  get pairingCode(): string | null {
+    const pin = (Storage.get<string>("pair.pin") ?? "").trim()
+    return pin.length === 0 ? null : pin
+  }
+
+  /** The app the last successful install put on the device, or null when none has. */
+  get installedApp(): { name: string, version: string } | null {
+    const name = (Storage.get<string>("install.name") ?? "").trim()
+    if (name.length === 0) return null
+    return { name, version: (Storage.get<string>("install.version") ?? "").trim() }
+  }
+
   // MARK: mutation
 
   say(key: TranslationKey, params?: Record<string, string | number>, level: LogLevel = "info") {
@@ -1109,8 +1124,9 @@ export const pairStep: StepDefinition = {
       socket = await withDeadline(connected, 90_000, "Device connection timed out after 90s")
       ctx.say("step.pair.device_connected")
 
-      // The device is at its code prompt now, which is the moment worth drawing attention to a card
-      // the person is not looking at.
+      // The device is at its code prompt now: the moment worth drawing attention to a card the person
+      // is not looking at, and the moment the page gets the code to show as well.
+      Storage.set("pair.pin", pin)
       await ctx.surface?.prompt(pin)
       ctx.say("step.pair.running_setup")
       const peer = new SocketPeer(socket)
@@ -1135,6 +1151,7 @@ export const pairStep: StepDefinition = {
       paired = true
     } finally {
       // Whatever happened, the card goes and nothing is left listening or advertising.
+      Storage.remove("pair.pin")
       await ctx.surface?.finish(paired, device)
       try { socket?.destroy() } catch {}
       try { published?.stop() } catch {}
@@ -1486,6 +1503,9 @@ export const installStep: StepDefinition = {
       await device.close()
     }
 
+    // What the finished run's popup names, which outlives this line.
+    Storage.set("install.name", app.name)
+    Storage.set("install.version", app.version)
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
     // The original app's own guide ends here, and it is not decoration: iOS opens no
     // development-signed app until its certificate is trusted.

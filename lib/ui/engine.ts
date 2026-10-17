@@ -26,3 +26,17 @@ export function useLiveTick(): number {
   }, [])
   return tick.value ?? 0
 }
+
+/**
+ * The milestone popups a person has closed: pairing done, run finished. Module state rather than page
+ * state, because switching tabs rebuilds the page and a prompt closed once must not come back.
+ */
+const dismissed = new Set<string>()
+
+export function milestoneDismissed(id: string): boolean {
+  return dismissed.has(id)
+}
+
+export function dismissMilestone(id: string): void {
+  dismissed.add(id)
+}

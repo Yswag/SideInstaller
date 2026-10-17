@@ -118,6 +118,11 @@ export const zhHant: Catalog = {
     "1. 點「繼續」——六位數驗證碼會出現在動態島（鎖定畫面也有）。\n" +
     "2. 打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
     "3. 找到下方的可配對主機並輸入驗證碼。",
+  "step.pair.cardSteps":
+    "打開「設定」›「隱私權與安全性」›「開發者模式」。\n" +
+    "點「與 SideInstaller 配對」。\n" +
+    "如果它要密碼，輸入這台 iPhone 的密碼。\n" +
+    "把這裡（或動態島上）顯示的六位數密碼輸入「設定」的提示中。",
   "step.pair.loading_identity": "正在載入配對身分…",
   "step.pair.already_paired": "發現舊的配對檔案，已清除。",
   "step.pair.publishing": "正在發布配對主機…",

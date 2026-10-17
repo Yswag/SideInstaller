@@ -201,6 +201,55 @@ export function CalloutCard({ tint, children }: { tint: Color, children: Node })
   )
 }
 
+// MARK: - Popups
+
+/** `color` as `#RRGGBB`, which every token here is. */
+function rgb(color: Color, index: number): number {
+  return parseInt((color as string).slice(1 + index * 2, 3 + index * 2), 16)
+}
+
+/**
+ * The pane a milestone's message floats in: the port of the Swift app's `PopupCard`, which sits on the
+ * system's secondary background with the tint over it. A page card is clear glass — the mesh is behind
+ * it — but the page itself is behind this one, so nothing may read through.
+ */
+const popupFill = (tint: Color): Color => {
+  // `secondarySystemBackground` in dark mode, with the tint mixed in rather than laid over it.
+  const base = "#1C1C1E"
+  const channel = (index: number) => Math.round(rgb(base, index) * 0.86 + rgb(tint, index) * 0.14)
+  return `rgba(${channel(0)},${channel(1)},${channel(2)},1)`
+}
+
+/** A glyph, its title, the one way out, and whatever the milestone has to say. */
+export function PopupCard({ title, systemImage, tint, onClose, children }: {
+  title: string
+  systemImage: string
+  tint: Color
+  onClose: () => void
+  children?: Node
+}) {
+  return (
+    <CardSurface cornerRadius={28} fill={popupFill(tint)} rim={withAlpha(tint, 0.45)} inset={20}>
+      <VStack alignment="leading" spacing={16} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <HStack spacing={12} frame={{ maxWidth: "infinity" }}>
+          <HStack spacing={0} background={<Circle fill={withAlpha(tint, 0.22)} />}>
+            <Image systemName={systemImage} font="title3" fontWeight="semibold" foregroundStyle={tint} padding={9} />
+          </HStack>
+          <Text font="headline" multilineTextAlignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            {title}
+          </Text>
+          <Button action={onClose}>
+            <CircleChip>
+              <Image systemName="xmark" font="footnote" fontWeight="bold" foregroundStyle="secondaryLabel" />
+            </CircleChip>
+          </Button>
+        </HStack>
+        {children ?? null}
+      </VStack>
+    </CardSurface>
+  )
+}
+
 // MARK: - Small components
 
 /** A compact, colour-coded status capsule shown under a header. */

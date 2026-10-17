@@ -4,7 +4,7 @@
 import {
   Button, HStack, Image, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
-  type Color, type ShapeStyle,
+  type Color, type ShapeStyle, type VirtualNode,
 } from "scripting"
 import type { StepDefinition, StepState } from "../engine"
 import {
@@ -13,11 +13,11 @@ import {
   type InstallSource, type ReleaseChannel,
 } from "../builds"
 import { t } from "../i18n"
-import { engine, useLiveTick } from "./engine"
+import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./engine"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
-  DARK_SCHEME, DisclosureChevron, ERROR, OK, PanelCard, PrimaryButton, ROUNDED, SURFACE_SWAP,
+  DARK_SCHEME, DisclosureChevron, ERROR, NumberedSteps, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED, SURFACE_SWAP,
   StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
@@ -250,6 +250,52 @@ function RequirementCallout({ step, state }: { step: StepDefinition, state: Step
   )
 }
 
+/**
+ * The dimmed layer a milestone's popup floats in, centred. The page behind it stays where it was and
+ * takes no taps, which is what makes it a prompt rather than one more card in the scroll.
+ */
+export function MilestoneOverlay({ children }: { children: VirtualNode }) {
+  return (
+    <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+      <Rectangle
+        fill="rgba(0,0,0,0.7)"
+        frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+        ignoresSafeArea
+      />
+      <VStack spacing={0} frame={{ maxWidth: 460, alignment: "leading" }} padding={{ horizontal: 20 }}>
+        {children}
+      </VStack>
+    </ZStack>
+  )
+}
+
+/**
+ * What the pairing step puts up: where to go in Settings, and — once the device is at its own prompt —
+ * the code it is asking for. The original app draws the same two cards, the code one only from the
+ * moment the device asks, which is why it can be missing here for the first seconds.
+ */
+export function PairingCards({ code, onClose }: { code: string | null, onClose: () => void }) {
+  return (
+    <VStack spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      {code === null
+        ? null
+        : <PopupCard title={t("activity.pair.title")} systemImage="lock.iphone" tint={WARN} onClose={onClose}>
+          <VStack spacing={10} frame={{ maxWidth: "infinity" }}>
+            <Text font={{ name: "Menlo", size: 40 }} fontWeight="bold" foregroundStyle={WARN}>{code}</Text>
+            <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="center">
+              {t("activity.pair.alert.body")}
+            </Text>
+          </VStack>
+        </PopupCard>}
+
+      <PopupCard title={t("step.pair.title")} systemImage="lock.iphone" tint={ACCENT} onClose={onClose}>
+        {/* One step per line: the catalogue holds plain strings, so the list is the key on its newlines. */}
+        <NumberedSteps steps={t("step.pair.cardSteps").split("\n")} />
+      </PopupCard>
+    </VStack>
+  )
+}
+
 /** The run as a card: how far it has got, the bar, and the timeline. */
 function ProgressCard({ steps, doneCount, expanded, onToggle }: {
   steps: StepDefinition[]
@@ -474,6 +520,9 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   useLiveTick()
   const stepsExpanded = useObservable(false)
   const advancedExpanded = useObservable(false)
+  // Bumped when a milestone's popup is closed: the flags live in the module, so nothing else would
+  // rebuild the page for it.
+  const milestoneTick = useObservable(0)
 
   const steps = engine.steps
   const total = steps.length
@@ -500,6 +549,34 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
     : `${shortName(engine.installSource)} ${versionTitle(chosenVersion)}`
   const installLabel = allDone ? t("button.allDone") : t("install.cta", { name: targetName })
   const loadCatalog = () => { void engine.loadCatalog(engine.installSource) }
+
+  // The prompt a milestone raises: the pairing step's while it runs, the finished run's once it is
+  // over. What the finished one names comes from what the steps stored, so the popup is rebuilt from
+  // state rather than held in a variable that a tab switch would drop.
+  const installed = engine.installedApp
+  const closeMilestone = (id: string) => {
+    dismissMilestone(id)
+    milestoneTick.setValue((milestoneTick.value ?? 0) + 1)
+  }
+  const milestone = allDone && installed !== null && !milestoneDismissed("installed")
+    ? <PopupCard
+      title={t("install.finished")}
+      systemImage="checkmark.seal.fill"
+      tint={OK}
+      onClose={() => closeMilestone("installed")}
+    >
+      <VStack alignment="leading" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.done", { name: installed.name, version: installed.version })}
+        </Text>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.trust", { name: installed.name })}
+        </Text>
+      </VStack>
+    </PopupCard>
+    : engine.stateOf("pair") === "running" && !milestoneDismissed("pairing")
+        ? <PairingCards code={engine.pairingCode} onClose={() => closeMilestone("pairing")} />
+        : null
 
   // The entrance: one switch, read here so the items are rebuilt on each render, with the stagger
   // carried by each item's own animation. The flip is deferred by a tick: a change made straight
@@ -590,6 +667,8 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
             </VStack>
           </VStack>
         </ScrollView>
+
+        {milestone === null ? null : <MilestoneOverlay>{milestone}</MilestoneOverlay>}
       </ZStack>
     </NavigationStack>
   )

@@ -118,6 +118,11 @@ export const en = {
     "1. Tap Continue — the six-digit code goes up in the Dynamic Island and on the Lock Screen.\n" +
     "2. Open Settings › Privacy & Security › Developer Mode.\n" +
     "3. Find the pairable host below and enter the code.",
+  "step.pair.cardSteps":
+    "Open Settings › Privacy & Security › Developer Mode.\n" +
+    "Tap “Pair with SideInstaller”.\n" +
+    "Enter this iPhone’s passcode if it asks for it.\n" +
+    "Type the six digits shown here (or in the Dynamic Island) into the prompt in Settings.",
   "step.pair.loading_identity": "Loading pairing identity…",
   "step.pair.already_paired": "Found an old pairing file, removed it.",
   "step.pair.publishing": "Publishing pairing host…",
