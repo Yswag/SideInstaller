@@ -22,10 +22,10 @@ export interface Mirror {
   sha256: string
 }
 
-/** What to install: one of two SideStore builds, fetched from GitHub. */
-export type InstallSource = "sideStore" | "liveContainer"
+/** What to install: SideStore, LiveContainer with SideStore, or LiveContainer alone. */
+export type InstallSource = "sideStore" | "liveContainer" | "liveContainerPlain"
 
-export const INSTALL_SOURCES: InstallSource[] = ["sideStore", "liveContainer"]
+export const INSTALL_SOURCES: InstallSource[] = ["sideStore", "liveContainer", "liveContainerPlain"]
 
 interface SourceFacts {
   /** GitHub "owner/repo" whose release holds the IPA. */
@@ -59,16 +59,41 @@ const FACTS: Record<InstallSource, SourceFacts> = {
       sha256: "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c8de7",
     },
   },
+  liveContainerPlain: {
+    repo: "LiveContainer/LiveContainer",
+    assetName: "LiveContainer.ipa",
+    fileStem: "LiveContainer",
+    // The same release the combined build comes from, and the same one-file-by-hash rule.
+    mirror: {
+      repo: "LiveContainerMirror/LiveContainer",
+      url: "https://github.com/LiveContainerMirror/LiveContainer/releases/download/nightly/LiveContainer.ipa",
+      assetName: "LiveContainer.ipa",
+      channel: "nightly",
+      sha256: "a45932c71e1ee491215106608518a7148c2050d9867de5e660c4ceec91870d7f",
+    },
+  },
+}
+
+const DISPLAY_NAMES: Record<InstallSource, string> = {
+  sideStore: "SideStore",
+  liveContainer: "LiveContainer + SideStore",
+  liveContainerPlain: "LiveContainer",
+}
+
+const SHORT_NAMES: Record<InstallSource, string> = {
+  sideStore: "SideStore",
+  liveContainer: "SS + LiveContainer",
+  liveContainerPlain: "LiveContainer",
 }
 
 /** Full name, for the log. */
 export function displayName(source: InstallSource): string {
-  return source === "sideStore" ? "SideStore" : "LiveContainer + SideStore"
+  return DISPLAY_NAMES[source]
 }
 
 /** Short label, for the picker and the button. */
 export function shortName(source: InstallSource): string {
-  return source === "sideStore" ? "SideStore" : "SS + LiveContainer"
+  return SHORT_NAMES[source]
 }
 
 /** Label for the channel picker. */
@@ -138,8 +163,12 @@ export function selectAsset(source: InstallSource, assets: GHAsset[]): GHAsset |
     // Publishes a single `.ipa` per release.
     return assets.find(asset => asset.name.endsWith(".ipa")) ?? null
   }
-  // Prefer the published name, in case the asset is renamed later.
-  return assets.find(asset => asset.name === FACTS.liveContainer.assetName)
-    ?? assets.find(asset => asset.name.toLowerCase().includes("sidestore") && asset.name.endsWith(".ipa"))
-    ?? null
+  // Prefer the published name, in case the asset is renamed later. One release carries both
+  // LiveContainer builds, so the one without SideStore is never the file that names SideStore.
+  const preferred = assets.find(asset => asset.name === FACTS[source].assetName)
+  if (preferred !== undefined) return preferred
+  const candidates = assets.filter(asset => asset.name.endsWith(".ipa"))
+  return source === "liveContainerPlain"
+    ? candidates.find(asset => !asset.name.toLowerCase().includes("sidestore")) ?? null
+    : candidates.find(asset => asset.name.toLowerCase().includes("sidestore")) ?? null
 }

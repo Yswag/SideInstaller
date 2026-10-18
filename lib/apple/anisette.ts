@@ -2,7 +2,7 @@
 // checks. The ADI library behind it is a closed Apple component, so a volunteer server
 // runs it and this side only ever handles base64, SHA-256 and JSON.
 import { Bytes, fromBase64, fromUtf8, randomBytes, toBase64, toHex } from "../util"
-import { isLocalAnisette } from "./local-anisette"
+import { isLocalAnisette, mintLocalHeaders, LOCAL_ROUTING_INFO } from "./local-anisette"
 import { PlistDict, asDict, parsePlist } from "../util"
 import { hashWith } from "../util"
 import { AppleHttpError, HeaderMap, HeaderSource, requireStr, send, xmlBytes } from "./http"
@@ -542,6 +542,19 @@ export class AnisetteServer implements HeaderSource {
   }
 
   private async requestHeaders(payload: Record<string, string>): Promise<HeaderMap> {
+    // The machine on this device is asked directly. Its loopback endpoint would put the call in an
+    // HTTP handler, and a script that is not the active one — an intent, a background run — may not
+    // evaluate the page from there. The resync payload is Apple's Windows-ADI path, which this
+    // machine is not, so it still goes over the endpoint.
+    if (isLocalAnisette(this.url) && payload.sim === undefined) {
+      const minted = await mintLocalHeaders(payload.identifier ?? "", payload.adi_pb ?? "")
+      this.routingInfo = LOCAL_ROUTING_INFO
+      return {
+        "X-Mme-Device-Id": this.deviceId,
+        "X-Apple-I-MD": minted.otp,
+        "X-Apple-I-MD-M": minted.mid,
+      }
+    }
     const res = await send({
       method: "POST",
       url: `${this.url}/v3/get_headers`,

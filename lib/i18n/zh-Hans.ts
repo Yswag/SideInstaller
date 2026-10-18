@@ -217,6 +217,7 @@ export const zhHans: Catalog = {
   "install.pairingWriting": "正在将 {app} 的配对文件写入 /Documents/{path}…",
   "install.pairingWritten": "{app} 已读取配对文件：校验通过 {bytes} 字节。",
   "install.pairingFailed": "无法写入 {app} 的配对文件：{reason}",
+  "install.pairingStandalone": "单独一颗 {app} 两个文件都不读，因此都没有写入。",
   "install.pairingSettings":
     "已将 {app} 指向其 {protocol} 配对文件（{files} 个新格式文件）并写入 /{preferences}。",
   "install.pairingSettingsNote":
@@ -233,9 +234,20 @@ export const zhHans: Catalog = {
     "未保存已配置的 anisette 身份，因此未将证书传递给 {app}。",
   "install.accountPromptingImporter":
     "该版本的 {app} 在导入 Account.sideconf 时会请求文件密码，且仅支持其专有加密格式，因此跳过证书传递——首次启动登录时它会自动提示重新签名。",
+  "install.certificateReady": "要交给 {app} 的证书已备好。",
+  "install.certificateSent": "证书已交给 LiveContainer。",
+  "install.certificateRefused": "无法打开 LiveContainer。请先在设置里信任它，然后再送一次。",
   "install.done": "{name} {version} 已成功安装到设备。",
   "install.trust":
     "打开前需信任开发者证书：设置 › 通用 › VPN 与设备管理 › 你的 Apple ID › 信任，随后即可在主屏幕打开 {name}。",
+  "install.certificate.title": "把证书导入 LiveContainer",
+  "install.certificate.body":
+    "LiveContainer 运行的每个 app 都要用这个账号的证书签名，而在 iOS 26 上没有证书一个都跑不起来。先信任它，再按下去送过去：LiveContainer 会打开并收下。",
+  "install.certificate.button": "把证书送进 LiveContainer",
+  "install.certificate.sent":
+    "已送出。LiveContainer 的 Settings › JIT-Less 现在应该能看到一张证书。",
+  "install.certificate.failed":
+    "LiveContainer 没收下。如果还没信任它：设置 › 通用 › VPN 与设备管理 › 你的 Apple ID › 信任，然后再送一次。",
 
   "tools.planned": "尚未移植",
   "tool.pairing": "配对",
@@ -321,6 +333,41 @@ export const zhHans: Catalog = {
   "install.running": "安装中",
   "install.finished": "已安装",
   "install.stepOf": "第 {index} 步 / 共 {total} 步",
+
+  "apps.nothingToRefresh": "这里没有你用当前团队签名的 App，因此没有可刷新的内容。",
+  "apps.refreshNoTeam": "请先登录并选好团队——刷新要用当初签署这个 App 的账号重新签发描述文件。",
+  "apps.refreshBegin": "开始刷新 {count} 个 App…",
+  "apps.session": "使用 {email} 已保存的登录。",
+  "apps.listing": "这个账号列了 {count} 个 App ID。",
+  "apps.address": "设备在 {address} 可连接。",
+  "apps.refreshing": "正在刷新 {name}…",
+  "apps.refreshed": "{name} 已刷新——七天重新开始计算。",
+  "apps.refreshFailed": "{name}：{message}",
+  "apps.refreshAborted": "刷新中断了：{message}",
+  "apps.refreshDone": "已刷新 {done}／{total} 个 App。",
+  "apps.reflectionNeeded":
+    "现在连不到设备，而从「快捷指令」启动的刷新不会自己拉起 VPN。先开一次 SideInstaller、确认 VPN（或代理工具）已连上，再执行一次。",
+  "intent.done": "已刷新 {refreshed}／{total} 个 App。",
+  "intent.none": "没有符合「{wanted}」的 App。",
+  "intent.timeout":
+    "刷新没有在时间内完成。后台执行需要 VPN（或代理工具）已经连上——先开一次 SideInstaller，再试一次。",
+  "apps.appIdMissing": "该账号上已经没有 App ID {identifier}，因此无法签发描述文件。",
+  "apps.stopping": "跑完当前这个 App 就停。",
+
+  "tab.apps": "Apps",
+  "apps.header.count": "{count} 个 App",
+  "apps.header.urgent": "{count} 个需要刷新",
+  "apps.refreshAll": "全部刷新",
+  "apps.stop": "停止",
+  "apps.canRefresh":
+    "这里有 {count} 个 App 可以用你的 Apple ID 换新描述文件。App 的数据保留，七天重新开始计算。",
+  "apps.empty": "这个 App 还没装过任何东西。",
+  "apps.otherAccount": "这些是用另一个 Apple ID 签名的，在这里不刷新——要用那个账号才行。",
+  "apps.expired": "{date} 已过期",
+  "apps.expiresToday": "今天到期",
+  "apps.expiresTomorrow": "明天到期",
+  "apps.expiresInDays": "剩 {days} 天",
+  "apps.noProfile": "找不到描述文件",
 
   "language.system": "跟随系统（{name}）",
   "language.name.en": "English",

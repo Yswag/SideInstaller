@@ -15,13 +15,17 @@ import {
   localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type AnisetteServerEntry, type AppToken, type DeveloperCertificate,
+  type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
+import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
-  AfcClient, InstallationProxy, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix, openDeviceLink,
-  pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
+  installedRecords, recordOfInstall, rememberInstalled, updateInstalledDates,
+  type InstalledRecord,
+} from "./apps"
+import {
+  AfcClient, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
+  openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
@@ -30,7 +34,8 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { loadConnectionSettings } from "./connection"
-import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
+import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
+import { asDict, parsePlist, str, unpackIpa, type Bytes, type PlistDict } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
   getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
@@ -184,6 +189,39 @@ function catalogVersions(catalog: ReleaseCatalog): ReleaseVersion[] {
 /** Used when no translator is injected: the key itself, which is what tests assert on. */
 const passthrough: Translate = key => key
 
+export type RefreshState = "pending" | "working" | "done" | "failed"
+
+/** One app in a refresh run, and how it went. */
+export interface RefreshJob {
+  /** The record's identifier, which is also the app's bundle id on the device. */
+  bundleId: string
+  name: string
+  state: RefreshState
+  /** Why it failed, in the reader's language. */
+  reason: string
+}
+
+/** How a run is run. */
+export interface RefreshOptions {
+  /**
+   * Leave the reflection alone: what a Shortcut needs, since nobody is in front of the app to
+   * answer for a VPN, and a run that starts one behind a shortcut is a surprise. The address has to
+   * be live already, and a run without one fails with a message saying so.
+   */
+  background?: boolean
+}
+
+/** What a run did, for a caller that is not the page (a Shortcut). */
+export interface RefreshSummary {
+  ok: boolean
+  /** How many apps the run meant to renew. */
+  total: number
+  /** How many of them now have a new profile. */
+  refreshed: number
+  /** Why nothing happened, or the run's failure; null when every app was renewed. */
+  message: string | null
+}
+
 export class Engine {
   readonly steps: StepDefinition[]
   private readonly t: Translate
@@ -272,7 +310,9 @@ export class Engine {
     if (this.selectionLoaded) return
     this.selectionLoaded = true
     const source = Storage.get<string>(SOURCE_KEY)
-    if (source === "sideStore" || source === "liveContainer" || source === "import") this.source = source
+    if (source === "import" || INSTALL_SOURCES.includes(source as InstallSource)) {
+      this.source = source as InstallSource | "import"
+    }
     const channel = Storage.get<string>(CHANNEL_KEY)
     if (channel === "stable" || channel === "nightly") this.channel = channel
     for (const saved of INSTALL_SOURCES) {
@@ -481,6 +521,192 @@ export class Engine {
     this.notify()
   }
 
+  // MARK: the Apps page
+  //
+  // The list is this app's own records of what it installed, so opening the page reads nothing from
+  // the device and works with no link up; a refresh only replaces the profile behind one App ID.
+  // A Shortcut drives the same two methods with no page open.
+
+  private jobs: RefreshJob[] = []
+  private refreshing = false
+  private refreshStop = false
+
+  /** What this app has put on the device. */
+  get installedApps(): InstalledRecord[] {
+    return installedRecords()
+  }
+
+  /**
+   * The records this account can renew: the ones signed by the team it is signed in as.
+   *
+   * An app signed by another team belongs to that account — Apple would refuse to cut its profile
+   * here, and signing it anyway would leave a second copy of the app installed.
+   */
+  get refreshableApps(): InstalledRecord[] {
+    const teamId = loadTeam(this.savedAccount ?? "")
+    if (teamId === "") return []
+    return this.installedApps.filter(record => record.teamId === teamId)
+  }
+
+  get isRefreshing(): boolean {
+    return this.refreshing
+  }
+
+  /** The run's per-app results, or the last run's until another starts. */
+  get refreshJobs(): RefreshJob[] {
+    return this.jobs
+  }
+
+  /**
+   * Renews the profile of each app this account signed, one app at a time.
+   *
+   * `bundleIds` narrows the run to those apps. Stopping takes effect between apps: a profile install
+   * is one request and is not interrupted. The summary is for a caller that cannot read the page — a
+   * Shortcut runs it with `options.background`.
+   */
+  async refreshApps(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
+    const nothing = (key: TranslationKey): RefreshSummary => ({
+      ok: false, total: 0, refreshed: 0, message: this.t(key),
+    })
+    if (this.refreshing || this.isRunning) {
+      this.say("log.busy", undefined, "warn")
+      return nothing("log.busy")
+    }
+    const email = this.savedAccount ?? ""
+    const teamId = loadTeam(email)
+    if (email === "" || teamId === "") {
+      this.say("apps.refreshNoTeam", undefined, "warn")
+      return nothing("apps.refreshNoTeam")
+    }
+    const refreshable = this.refreshableApps
+    const targets = bundleIds === undefined
+      ? refreshable
+      : refreshable.filter(record => bundleIds.includes(record.identifier))
+    if (targets.length === 0) {
+      this.say("apps.nothingToRefresh", undefined, "warn")
+      return nothing("apps.nothingToRefresh")
+    }
+
+    this.refreshing = true
+    this.refreshStop = false
+    this.jobs = targets.map(record => ({
+      bundleId: record.identifier,
+      name: record.name,
+      state: "pending" as RefreshState,
+      reason: "",
+    }))
+    this.notify()
+    this.say("apps.refreshBegin", { count: this.jobs.length })
+
+    // Every change to a job replaces it rather than filling the old one in: the page is handed the
+    // list, and a list of the same objects with new fields inside reads as unchanged to it.
+    const setJob = (index: number, patch: Partial<RefreshJob>) => {
+      this.jobs = this.jobs.map((job, at) => (at === index ? { ...job, ...patch } : job))
+      this.notify()
+    }
+
+    let done = 0
+    let firstFailure: string | null = null
+    try {
+      // One session and one device link for the whole run: the portal is rate-limited, and a tunnel
+      // allows four connections at a time.
+      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+      const client = await openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
+      if (client === null) throw new StepError("identity.noSession", { email })
+      this.say("apps.session", { email })
+      const listed = await client.listAppIds(teamId)
+      this.say("apps.listing", { count: listed.appIds.length })
+
+      const address = options.background === true
+        // Nobody is in front of the app to answer for a VPN, so a background run uses whatever is
+        // already live and says so when nothing is.
+        ? await liveReflectionAddress()
+        : await reflectionForDevice(this.context())
+      if (address.length === 0) throw new StepError("apps.reflectionNeeded")
+      this.say("apps.address", { address })
+      const device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
+      try {
+        for (const [index, job] of this.jobs.entries()) {
+          if (this.refreshStop) break
+          setJob(index, { state: "working" })
+          this.say("apps.refreshing", { name: job.name })
+          try {
+            const profile = await this.renewProfile(targets[index], listed.appIds, client, teamId, device)
+            updateInstalledDates(job.bundleId, profile)
+            setJob(index, { state: "done" })
+            done++
+            this.say("apps.refreshed", { name: job.name }, "ok")
+          } catch (error) {
+            const reason = this.describe(error)
+            setJob(index, { state: "failed", reason })
+            if (firstFailure === null) firstFailure = `${job.name}: ${reason}`
+            this.say("apps.refreshFailed", { name: job.name, message: reason }, "error")
+          }
+        }
+      } finally {
+        await device.close()
+      }
+    } catch (error) {
+      // Failing before the loop is the run's failure, not one app's.
+      const reason = this.describe(error)
+      if (firstFailure === null) firstFailure = reason
+      this.jobs = this.jobs.map(job => job.state === "pending" ? { ...job, state: "failed", reason } : job)
+      this.say("apps.refreshAborted", { message: reason }, "error")
+    } finally {
+      this.refreshing = false
+      this.notify()
+    }
+
+    this.say("apps.refreshDone", { done, total: this.jobs.length }, done === this.jobs.length ? "ok" : "warn")
+    return { ok: done === this.jobs.length, total: this.jobs.length, refreshed: done, message: firstFailure }
+  }
+
+  /** Stops the run after the app being refreshed; a profile install is not interrupted. */
+  cancelRefresh(): void {
+    if (!this.refreshing) return
+    this.refreshStop = true
+    this.say("apps.stopping", undefined, "warn")
+    this.notify()
+  }
+
+  /**
+   * One app's refresh: cut a profile for its App ID again, and install it on the device.
+   *
+   * The app is not touched — its bundle, its signature and its data stay as they are. What changes is
+   * the profile the device holds for that App ID, which is what its seven days are. The caller takes
+   * the new expiry from the profile this returns.
+   */
+  private async renewProfile(
+    record: InstalledRecord,
+    appIds: AppId[],
+    client: PortalClient,
+    teamId: string,
+    device: DeviceLink,
+  ): Promise<ProvisioningProfile> {
+    const appId = appIds.find(candidate => candidate.identifier === record.identifier)
+    if (appId === undefined) throw new StepError("apps.appIdMissing", { identifier: record.identifier })
+
+    // The App Group goes first, exactly as it did at install: a profile grants one only when the App
+    // ID may hold it, and an app that keeps its data in a group will not launch without it.
+    if (record.appGroup !== null) {
+      const group = await client.ensureAppGroup(teamId, record.name, record.appGroup)
+      const withGroup = await client.ensureAppGroupCapability(teamId, appId)
+      await client.assignAppGroup(teamId, group, withGroup.appIdId)
+    }
+
+    const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
+    const profile = parseProvisioningProfile(reply.encodedProfile)
+
+    const misagent = await MisagentClient.connect(
+      await device.open(SERVICES.misagent), `misagent: install ${record.identifier}`)
+    try {
+      await misagent.install(profile.raw)
+    } finally {
+      await misagent.disconnect()
+    }
+    return profile
+  }
+
   // MARK: what a milestone's popup names
 
   /** The six digits the device is asking for while it pairs, or null when none is up. */
@@ -494,6 +720,50 @@ export class Engine {
     const name = (Storage.get<string>("install.name") ?? "").trim()
     if (name.length === 0) return null
     return { name, version: (Storage.get<string>("install.version") ?? "").trim() }
+  }
+
+  /**
+   * The certificate the last install left ready to hand over, or null when it left none.
+   *
+   * Only LiveContainer produces one: its own app group cannot be written from here, so the
+   * certificate travels in a URL its scheme takes (`lib/livecontainer.ts`).
+   */
+  get certificatePush(): string | null {
+    const url = (Storage.get<string>(CERTIFICATE_KEY) ?? "").trim()
+    return url.length === 0 ? null : url
+  }
+
+  /** The URL the last push was for, and how it went. Kept so it is not reported as pending later. */
+  private pushedURL: string | null = null
+  private pushedSent = false
+
+  /** Whether the certificate this install prepared has been handed over, and whether it took. */
+  get certificatePushState(): "idle" | "sent" | "failed" {
+    if (this.pushedURL === null || this.pushedURL !== this.certificatePush) return "idle"
+    return this.pushedSent ? "sent" : "failed"
+  }
+
+  /**
+   * Opens LiveContainer's own scheme with this account's certificate in it.
+   *
+   * LiveContainer keeps the certificate in its app group and signs the apps it runs with it; on
+   * iOS 26 it runs none at all until it has one. It has to be trusted to open at all, which is the
+   * step before this one.
+   */
+  async pushCertificate(): Promise<boolean> {
+    const url = this.certificatePush
+    if (url === null) return false
+    let opened = false
+    try {
+      opened = await Safari.openURL(url)
+    } catch {
+      opened = false
+    }
+    this.pushedURL = url
+    this.pushedSent = opened
+    this.say(opened ? "install.certificateSent" : "install.certificateRefused", {}, opened ? "ok" : "warn")
+    this.notify()
+    return opened
   }
 
   /**
@@ -645,6 +915,16 @@ export class Engine {
   private describe(error: unknown): string {
     if (error instanceof StepError) return this.t(error.key, error.params)
     return error instanceof Error ? error.message : String(error)
+  }
+
+  /**
+   * `say` as a value, for the calls that take one.
+   *
+   * A detached method loses `this`, and with it the translator: passing `this.say` into a helper
+   * that calls it as a plain function fails on the first line it logs.
+   */
+  private get sayFor(): EngineContext["say"] {
+    return (key, params, level) => this.say(key, params, level)
   }
 
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
@@ -1087,6 +1367,20 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
     await new Promise<void>(resolve => { setTimeout(() => resolve(), intervalMs) })
   }
   return null
+}
+
+/**
+ * The address the device is reachable at right now, without bringing anything up.
+ *
+ * A run started by a Shortcut has nobody in front of the app to answer for a VPN, so it uses this:
+ * whatever is live is used, and an empty answer means the run fails with a message instead of
+ * starting a tunnel behind a shortcut.
+ */
+export async function liveReflectionAddress(): Promise<string> {
+  const connection = loadConnectionSettings()
+  if (connection.source === "proxyApp") return connection.host
+  const local = await readLocalDevState()
+  return local === null ? "" : reflectedAddressOf(local)
 }
 
 /**
@@ -1935,6 +2229,9 @@ export const installStep: StepDefinition = {
     ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
       name: certificateLabel(identity.certificate),
     })
+    // What the archives this step hands over are protected with: AltStore-family apps expect the
+    // certificate's machine id, and the file carries whatever this is either way.
+    const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
     const chain = profile.developerCertificates.filter(certificate =>
       !sameBytes(certificate, identity.certificateDer))
     ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
@@ -1979,6 +2276,18 @@ export const installStep: StepDefinition = {
       })
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: deployed.files })
 
+      // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
+      // group that App ID holds. Nothing reads the device for that — this is the record.
+      rememberInstalled(recordOfInstall({
+        identifier,
+        name: app.name,
+        version: app.version,
+        appGroup: granted.includes(group.identifier) ? group.identifier : null,
+        teamId,
+        account: email,
+        profile,
+      }))
+
       // Both services are done with, and a tunnel allows four connections at a time: the container
       // writes below open one each.
       await afc.disconnect()
@@ -1995,12 +2304,10 @@ export const installStep: StepDefinition = {
         email,
         jwk,
         certificateDer: identity.certificateDer,
-        // What the archive is protected with, and what the file says it is: AltStore-family apps
-        // expect the certificate's machine id, and the file carries whatever this is either way.
-        password: identity.certificate.machineId ?? MACHINE_NAME,
+        password: certificatePassword,
         anisette: client.anisette.identity,
         importsSideconfSilently,
-      })
+      }, guest)
     } finally {
       await device.close()
     }
@@ -2008,6 +2315,19 @@ export const installStep: StepDefinition = {
     // What the finished run's popup names, which outlives this line.
     Storage.set("install.name", app.name)
     Storage.set("install.version", app.version)
+    // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
+    // afterwards instead: the popup that ends the run carries the URL its scheme takes.
+    if (isLiveContainer(app.identifier)) {
+      const p12 = buildPkcs12({
+        certificateDer: identity.certificateDer,
+        jwk,
+        password: certificatePassword,
+      })
+      Storage.set(CERTIFICATE_KEY, certificatePushURL(p12, certificatePassword))
+      ctx.say("install.certificateReady", { app: app.name })
+    } else {
+      Storage.remove(CERTIFICATE_KEY)
+    }
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
     // The original app's own guide ends here, and it is not decoration: iOS opens no
     // development-signed app until its certificate is trusted.
@@ -2040,10 +2360,18 @@ async function seedPairing(
   ctx: EngineContext,
   udid: string,
   account: SeedAccount,
+  /** Whether the bundle carries SideStore as its guest. It is the guest that reads both files. */
+  carriesGuest: boolean,
 ): Promise<void> {
   const target = pairingTargetFor(displayName, bundleId)
   if (target === null) {
     ctx.say("install.pairingNoTarget", { app: displayName })
+    return
+  }
+  // LiveContainer alone asks for neither file: nothing in it reads a pairing file, and the account
+  // config is for the SideStore guest it does not carry.
+  if (target.sideStoreHome === "liveContainer" && !carriesGuest) {
+    ctx.say("install.pairingStandalone", { app: displayName })
     return
   }
 

@@ -124,6 +124,23 @@ window.ani = {
     return job.error ? `ERR: ${job.error}` : job.result;
   },
 
+  /**
+   * Runs a handler inline and returns its answer in the same call.
+   *
+   * Polling needs a timer, and a timer cannot be made from an HTTP handler's queue — while a
+   * background run cannot wait for one either. The jobs a request needs are synchronous once the
+   * module is loaded, so the host calls them this way instead.
+   */
+  runSync(name, argsJson) {
+    try {
+      const handler = this.handlers[name];
+      if (typeof handler !== "function") return `ERR: no such handler ${name}`;
+      return String(handler.apply(this, JSON.parse(argsJson)));
+    } catch (error) {
+      return `ERR: ${error && error.message ? error.message : error}`;
+    }
+  },
+
   handlers: {
     async init(deviceJson) {
       state.device = JSON.parse(deviceJson);
@@ -152,6 +169,26 @@ window.ani = {
 
     /** One password from the machine as it stands: a fresh machine answers, a used one does not. */
     otpOnly() {
+      const ret = Number(ensure("_anisette_request_otp")(DSID));
+      if (ret !== 0) return JSON.stringify({ ok: false, error: lastError() });
+      const otp = read(Number(ensure("_anisette_get_otp_ptr")()), Number(ensure("_anisette_get_otp_len")()));
+      const mid = read(Number(ensure("_anisette_get_mid_ptr")()), Number(ensure("_anisette_get_mid_len")()));
+      return JSON.stringify({ ok: true, otp: b64(otp), mid: b64(mid) });
+    },
+
+    /**
+     * The whole request in one call: put the caller's identity in place, initialise, and answer with
+     * one password. Everything here is synchronous — the module is loaded by `init` — so a caller
+     * outside the main queue gets its answer without a poll.
+     */
+    headersSync(deviceJson, identifierHex, adiPbB64) {
+      if (!state.module) return JSON.stringify({ ok: false, error: "the module is not loaded yet" });
+      state.device = JSON.parse(deviceJson);
+      if (identifierHex) state.device.identifier = identifierHex;
+      ensureDirectories();
+      writeDevice();
+      if (adiPbB64) state.module.FS.writeFile("/anisette/adi.pb", unb64(adiPbB64));
+      initFromBlobs();
       const ret = Number(ensure("_anisette_request_otp")(DSID));
       if (ret !== 0) return JSON.stringify({ ok: false, error: lastError() });
       const otp = read(Number(ensure("_anisette_get_otp_ptr")()), Number(ensure("_anisette_get_otp_len")()));

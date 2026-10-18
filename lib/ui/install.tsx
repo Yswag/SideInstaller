@@ -2,7 +2,7 @@
 // whatever the run is waiting on, the call to action that grows into the run's progress card, the
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
-  Button, HStack, Image, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
+  Button, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
@@ -18,7 +18,7 @@ import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
-  DARK_SCHEME, DisclosureChevron, ERROR, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
+  DARK_SCHEME, DisclosureChevron, ERROR, Field, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
   SURFACE_SWAP, StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
@@ -225,6 +225,11 @@ async function importIpa(): Promise<void> {
 
 /** What is being installed: which build, and which release track. */
 function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () => void }) {
+  useLiveTick()
+  const sourceName = engine.installSource === "import"
+    ? t("install.import")
+    : buildDisplayName(engine.installSource)
+
   return (
     <PanelCard>
       <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -233,18 +238,30 @@ function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () 
           <Text font="headline">{t("tab.install")}</Text>
         </HStack>
 
-        <Picker
-          title={t("tab.install")}
-          value={engine.installSource}
-          onChanged={(value: unknown) => {
-            engine.setInstallSource(value as InstallSource | "import")
-            if (value !== "import") onChanged()
-          }}
+        <Menu
           disabled={disabled}
+          label={
+            <Field>
+              <HStack frame={{ maxWidth: "infinity" }}>
+                <Text lineLimit={1}>{sourceName}</Text>
+                <Spacer />
+                <Image systemName="chevron.up.chevron.down" font="footnote" fontWeight="semibold" />
+              </HStack>
+            </Field>
+          }
         >
-          {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
-          <Text tag="import">{t("install.import")}</Text>
-        </Picker>
+          <Picker
+            title={t("tab.install")}
+            value={engine.installSource}
+            onChanged={(value: unknown) => {
+              engine.setInstallSource(value as InstallSource | "import")
+              if (value !== "import") onChanged()
+            }}
+          >
+            {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
+            <Text tag="import">{t("install.import")}</Text>
+          </Picker>
+        </Menu>
 
         {engine.installSource === "import"
           ? <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -418,34 +435,52 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   const shown = engine.selectedVersion ?? latest
   const others = catalog?.others[channel] ?? []
   const title = t("install.version.title", { name: shortName(source) })
+  const versionName = picked === undefined || picked === ""
+    ? (latest === undefined
+      ? t("install.version.latest")
+      : t("install.version.latestWith", { version: versionTitle(latest) }))
+    : (shown !== undefined ? versionTitle(shown) : picked)
 
   return (
     <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
       <HStack spacing={8}>
         <Image systemName="clock.arrow.circlepath" font="subheadline" foregroundStyle={ACCENT2} />
         <Text font="subheadline" fontWeight="semibold">{title}</Text>
-        {loading ? <ProgressView /> : null}
       </HStack>
 
-      <Picker
-        key={`${source}|${channel}|${others.length}|${failure !== undefined}|${latest?.tag ?? ""}`}
-        title={title}
-        value={picked ?? ""}
-        onChanged={(value: unknown) => {
-          const tag = String(value)
-          engine.setPickedTag(tag.length === 0 ? undefined : tag)
-        }}
+      <Menu
         disabled={disabled}
+        label={
+          <Field>
+            <HStack frame={{ maxWidth: "infinity" }}>
+              <Text lineLimit={1}>{versionName}</Text>
+              <Spacer />
+              {loading
+                ? <ProgressView />
+                : <Image systemName="chevron.up.chevron.down" font="footnote" fontWeight="semibold" />}
+            </HStack>
+          </Field>
+        }
       >
-        <Text tag="">
-          {latest === undefined
-            ? t("install.version.latest")
-            : t("install.version.latestWith", { version: versionTitle(latest) })}
-        </Text>
-        {others.map(version => (
-          <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>
-        ))}
-      </Picker>
+        <Picker
+          key={`${source}|${channel}|${others.length}|${failure !== undefined}|${latest?.tag ?? ""}`}
+          title={title}
+          value={picked ?? ""}
+          onChanged={(value: unknown) => {
+            const tag = String(value)
+            engine.setPickedTag(tag.length === 0 ? undefined : tag)
+          }}
+        >
+          <Text tag="">
+            {latest === undefined
+              ? t("install.version.latest")
+              : t("install.version.latestWith", { version: versionTitle(latest) })}
+          </Text>
+          {others.map(version => (
+            <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>
+          ))}
+        </Picker>
+      </Menu>
 
       {shown !== undefined && versionHasRemark(shown)
         ? <HStack spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -519,6 +554,74 @@ const TUNNEL_PILL: Record<ReflectionState, { key: TranslationKey, icon: string, 
   unknown: { key: "pill.tunnelUnknown", icon: "questionmark.circle.fill", color: "#8E8E93" },
 }
 
+/**
+ * The certificate a LiveContainer needs before it runs anything, which only LiveContainer can take:
+ * the install step leaves the URL, and this offers to open it.
+ */
+function CertificatePush() {
+  const busy = useObservable(false)
+  const state = engine.certificatePushState
+  const send = async () => {
+    busy.setValue(true)
+    await engine.pushCertificate()
+    busy.setValue(false)
+  }
+
+  return (
+    <VStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      <Text font="headline" multilineTextAlignment="leading">{t("install.certificate.title")}</Text>
+      <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
+        {t("install.certificate.body")}
+      </Text>
+      {state === "sent"
+        ? <Text font="footnote" foregroundStyle={OK} multilineTextAlignment="leading">
+          {t("install.certificate.sent")}
+        </Text>
+        : <VStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <PrimaryButton
+            title={t("install.certificate.button")}
+            systemImage="key.fill"
+            busy={busy.value === true}
+            action={() => { void send() }}
+          />
+          {state === "failed"
+            ? <Text font="footnote" foregroundStyle={WARN} multilineTextAlignment="leading">
+              {t("install.certificate.failed")}
+            </Text>
+            : null}
+        </VStack>}
+    </VStack>
+  )
+}
+
+/**
+ * The popup that ends a run: what was installed, the trust step it needs before it opens, and — for
+ * a LiveContainer — the certificate it still has to be given.
+ */
+export function FinishedPopup({ installed, onClose }: {
+  installed: { name: string, version: string }
+  onClose: () => void
+}) {
+  return (
+    <PopupCard
+      title={t("install.finished")}
+      systemImage="checkmark.seal.fill"
+      tint={OK}
+      onClose={onClose}
+    >
+      <VStack alignment="leading" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.done", { name: installed.name, version: installed.version })}
+        </Text>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.trust", { name: installed.name })}
+        </Text>
+        {engine.certificatePush === null ? null : <CertificatePush />}
+      </VStack>
+    </PopupCard>
+  )
+}
+
 export function InstallPage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -584,21 +687,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
     milestoneTick.setValue((milestoneTick.value ?? 0) + 1)
   }
   const milestone = allDone && installed !== null && !milestoneDismissed("installed")
-    ? <PopupCard
-      title={t("install.finished")}
-      systemImage="checkmark.seal.fill"
-      tint={OK}
-      onClose={() => closeMilestone("installed")}
-    >
-      <VStack alignment="leading" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Text font="subheadline" multilineTextAlignment="leading">
-          {t("install.done", { name: installed.name, version: installed.version })}
-        </Text>
-        <Text font="subheadline" multilineTextAlignment="leading">
-          {t("install.trust", { name: installed.name })}
-        </Text>
-      </VStack>
-    </PopupCard>
+    ? <FinishedPopup installed={installed} onClose={() => closeMilestone("installed")} />
     : engine.stateOf("pair") === "running" && !milestoneDismissed("pairing")
         ? <PairingPopup code={engine.pairingCode} onClose={() => closeMilestone("pairing")} />
         : null

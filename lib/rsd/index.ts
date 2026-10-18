@@ -12,6 +12,9 @@ export { RsdClient, requireService, type RsdHandshake, type RsdService } from ".
 // AFC — file transfer
 export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo } from "./afc"
 
+// misagent — the device's provisioning profiles, which a refresh replaces
+export { MisagentClient } from "./misagent"
+
 // house_arrest — another app's container, as an AFC volume
 export { HouseArrestClient, withAppContainer, type ContainerScope, type ServiceOpener } from "./housearrest"
 export { listContainer, readFromDocuments, updateContainerPlist, writeIntoDocuments } from "./container"

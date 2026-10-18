@@ -230,6 +230,8 @@ export const en = {
   "install.pairingWriting": "Writing {app}'s pairing file to /Documents/{path}…",
   "install.pairingWritten": "{app} read the pairing file back: {bytes} bytes verified.",
   "install.pairingFailed": "Couldn't write {app}'s pairing file: {reason}",
+  "install.pairingStandalone":
+    "{app} on its own reads neither file, so neither was written.",
   "install.pairingSettings":
     "Pointed {app} at its {protocol} pairing file ({files} newer-format file(s)) and wrote /{preferences}.",
   "install.pairingSettingsNote":
@@ -246,9 +248,22 @@ export const en = {
     "No provisioned anisette identity is stored, so no certificate was handed to {app}.",
   "install.accountPromptingImporter":
     "This {app} build asks for a file password before importing Account.sideconf, and only accepts its own encrypted format, so nothing was handed over: it will offer to resign itself on first sign-in.",
+  "install.certificateReady":
+    "The certificate {app} needs to run anything is ready to send.",
+  "install.certificateSent": "Handed the certificate to LiveContainer.",
+  "install.certificateRefused":
+    "Couldn't open LiveContainer. Trust it in Settings first, then send it over again.",
   "install.done": "{name} {version} is on your iPhone.",
   "install.trust":
     "Before it can open: Settings › General › VPN & Device Management › your Apple ID › Trust, then open {name} from the Home Screen.",
+  "install.certificate.title": "Import the certificate into LiveContainer",
+  "install.certificate.body":
+    "LiveContainer signs every app it runs with this account's certificate, and iOS 26 runs none at all without one. Trust it first, then send it over: LiveContainer opens and takes it.",
+  "install.certificate.button": "Send the certificate to LiveContainer",
+  "install.certificate.sent":
+    "Sent. LiveContainer's Settings › JIT-Less should now show a certificate.",
+  "install.certificate.failed":
+    "LiveContainer didn't take it. If it isn't trusted yet: Settings › General › VPN & Device Management › your Apple ID › Trust, then send again.",
 
   "tools.planned": "Not ported yet",
   "tool.pairing": "Pairing",
@@ -336,6 +351,49 @@ export const en = {
   "install.running": "Installing",
   "install.finished": "Installed",
   "install.stepOf": "Step {index} of {total}",
+
+  "apps.nothingToRefresh":
+    "Nothing here was signed by the team you are signed in as, so there is nothing to refresh.",
+  "apps.refreshNoTeam":
+    "Sign in and pick a team first — a refresh has to cut the profile again from the account that " +
+    "signed the app.",
+  "apps.refreshBegin": "Refreshing {count} app(s)…",
+  "apps.session": "Using the saved session for {email}.",
+  "apps.listing": "The account lists {count} App ID(s).",
+  "apps.address": "Device reachable at {address}.",
+  "apps.refreshing": "Refreshing {name}…",
+  "apps.refreshed": "{name} is refreshed — the seven days start again now.",
+  "apps.refreshFailed": "{name}: {message}",
+  "apps.refreshAborted": "The refresh stopped: {message}",
+  "apps.refreshDone": "Refreshed {done} of {total} app(s).",
+  "apps.reflectionNeeded":
+    "The device is not reachable right now, and a refresh started from Shortcuts does not bring the " +
+    "VPN up. Open SideInstaller once with the VPN (or your proxy app) connected, then run this again.",
+  "intent.done": "Refreshed {refreshed} of {total} app(s).",
+  "intent.none": "No app here matches “{wanted}”.",
+  "intent.timeout":
+    "The refresh did not finish in time. A background run needs the VPN (or your proxy app) already " +
+    "connected — open SideInstaller once and try again.",
+  "apps.appIdMissing":
+    "The App ID {identifier} is not on this account any more, so there is no profile to cut for it.",
+  "apps.stopping": "Stopping after this app.",
+
+  "tab.apps": "Apps",
+  "apps.header.count": "{count} app(s)",
+  "apps.header.urgent": "{count} need refreshing",
+  "apps.refreshAll": "Refresh all",
+  "apps.stop": "Stop",
+  "apps.canRefresh":
+    "{count} app(s) here can have their profile renewed with your Apple ID. The app keeps its data, " +
+    "and its seven days start again.",
+  "apps.empty": "Nothing installed from this app yet.",
+  "apps.otherAccount":
+    "These were signed by another Apple ID, so they are not refreshed here — that account has to.",
+  "apps.expired": "Expired {date}",
+  "apps.expiresToday": "Expires today",
+  "apps.expiresTomorrow": "Expires tomorrow",
+  "apps.expiresInDays": "{days} days left",
+  "apps.noProfile": "No profile found",
 
   "language.system": "System ({name})",
   "language.name.en": "English",

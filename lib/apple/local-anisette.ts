@@ -32,6 +32,33 @@ interface Running {
 
 let running: Running | null = null
 
+/** The page of the running machine, and the device description it was booted with. */
+let pageEvaluate: ((script: string) => Promise<unknown>) | null = null
+let pageDevice: unknown = null
+
+/** What the emulated machine answers to `X-Apple-I-MD-RINFO`; the desktop tool's Android ADI. */
+export const LOCAL_ROUTING_INFO = "17106176"
+
+/**
+ * One password, asked of the page from the caller's own flow.
+ *
+ * The loopback endpoint cannot serve this: a request arrives in an HTTP handler, and a script that
+ * is not the active one — an intent, a background run — may not evaluate from there. A caller that
+ * already knows it is talking to the machine on this device asks it directly instead.
+ */
+export async function mintLocalHeaders(identifierBase64: string, adiPbBase64: string): Promise<{ otp: string, mid: string }> {
+  if (pageEvaluate === null || pageDevice === null) await startLocalAnisette()
+  const evaluate = pageEvaluate
+  if (evaluate === null || pageDevice === null) throw new Error("the local anisette page is not loaded")
+  const args = [JSON.stringify(pageDevice), adiIdentifier(identifierBase64), adiPbBase64]
+  const answer = await evaluate(
+    `return window.ani.runSync("headersSync", ${JSON.stringify(JSON.stringify(args))})`)
+  if (typeof answer === "string" && answer.startsWith("ERR: ")) throw new Error(answer.slice(5))
+  const minted = JSON.parse(String(answer))
+  if (!minted.ok) throw new Error(String(minted.error))
+  return { otp: String(minted.otp), mid: String(minted.mid) }
+}
+
 /** Whether an anisette address is this server, rather than one on the network. */
 export function isLocalAnisette(address: string): boolean {
   return address.trim().replace(/\/+$/, "").startsWith("http://127.0.0.1:")
@@ -114,6 +141,8 @@ export async function startLocalAnisette(): Promise<string> {
     }
     const booted = await call("init", [JSON.stringify(device)])
     if (!booted.ok) throw new Error(String(booted.error))
+    pageEvaluate = async (script: string) => controller.evaluateJavaScript<unknown>(script)
+    pageDevice = device
 
     api.listenAddressIPv4 = "127.0.0.1"
     api.registerAsyncHandler("/v3/client_info", async () => json({ client_info: LOCAL_CLIENT_INFO, user_agent: LOCAL_USER_AGENT }))
@@ -125,15 +154,20 @@ export async function startLocalAnisette(): Promise<string> {
       const adiPb = String(body.adi_pb ?? "")
       if (identifier === "" || adiPb === "") return json({ result: "Fail", message: "identifier and adi_pb are required" })
       try {
-        const placed = await call("setState", [JSON.stringify(device), adiIdentifier(identifier), adiPb])
-        if (!placed.ok) throw new Error(String(placed.error))
-        const otp = await call("otpOnly")
+        // This endpoint serves a client that does not know it is talking to the machine on this
+        // device: this app's own client asks the page directly (`mintLocalHeaders`), because a script
+        // that is not the active one — an intent — may not evaluate from a handler.
+        const args = [JSON.stringify(device), adiIdentifier(identifier), adiPb]
+        const answer = await evaluate(
+          `return window.ani.runSync("headersSync", ${JSON.stringify(JSON.stringify(args))})`)
+        if (typeof answer === "string" && answer.startsWith("ERR: ")) throw new Error(answer.slice(5))
+        const otp = JSON.parse(String(answer))
         if (!otp.ok) return json({ result: "Fail", message: String(otp.error) })
         return json({
           result: "Headers",
           "X-Apple-I-MD": String(otp.otp),
           "X-Apple-I-MD-M": String(otp.mid),
-          "X-Apple-I-MD-RINFO": "17106176",
+          "X-Apple-I-MD-RINFO": LOCAL_ROUTING_INFO,
         })
       } catch (error) {
         return json({ result: "Fail", message: error instanceof Error ? error.message : String(error) })
@@ -196,6 +230,8 @@ export function stopLocalAnisette(): void {
   const current = running
   if (current === null) return
   running = null
+  pageEvaluate = null
+  pageDevice = null
   try { current.pages.stop() } catch { /* already down */ }
   try { current.api.stop() } catch { /* already down */ }
   current.controller.dismiss()
