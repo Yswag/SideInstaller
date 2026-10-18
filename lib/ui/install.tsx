@@ -2,7 +2,7 @@
 // whatever the run is waiting on, the call to action that grows into the run's progress card, the
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
-  Button, HStack, Image, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
+  Button, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
@@ -18,7 +18,7 @@ import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
-  DARK_SCHEME, DisclosureChevron, ERROR, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
+  DARK_SCHEME, DisclosureChevron, ERROR, Field, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
   SURFACE_SWAP, StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
@@ -225,6 +225,11 @@ async function importIpa(): Promise<void> {
 
 /** What is being installed: which build, and which release track. */
 function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () => void }) {
+  useLiveTick()
+  const sourceName = engine.installSource === "import"
+    ? t("install.import")
+    : buildDisplayName(engine.installSource)
+
   return (
     <PanelCard>
       <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -233,18 +238,30 @@ function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () 
           <Text font="headline">{t("tab.install")}</Text>
         </HStack>
 
-        <Picker
-          title={t("tab.install")}
-          value={engine.installSource}
-          onChanged={(value: unknown) => {
-            engine.setInstallSource(value as InstallSource | "import")
-            if (value !== "import") onChanged()
-          }}
+        <Menu
           disabled={disabled}
+          label={
+            <Field>
+              <HStack frame={{ maxWidth: "infinity" }}>
+                <Text lineLimit={1}>{sourceName}</Text>
+                <Spacer />
+                <Image systemName="chevron.up.chevron.down" font="footnote" fontWeight="semibold" />
+              </HStack>
+            </Field>
+          }
         >
-          {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
-          <Text tag="import">{t("install.import")}</Text>
-        </Picker>
+          <Picker
+            title={t("tab.install")}
+            value={engine.installSource}
+            onChanged={(value: unknown) => {
+              engine.setInstallSource(value as InstallSource | "import")
+              if (value !== "import") onChanged()
+            }}
+          >
+            {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
+            <Text tag="import">{t("install.import")}</Text>
+          </Picker>
+        </Menu>
 
         {engine.installSource === "import"
           ? <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -418,34 +435,52 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   const shown = engine.selectedVersion ?? latest
   const others = catalog?.others[channel] ?? []
   const title = t("install.version.title", { name: shortName(source) })
+  const versionName = picked === undefined || picked === ""
+    ? (latest === undefined
+      ? t("install.version.latest")
+      : t("install.version.latestWith", { version: versionTitle(latest) }))
+    : (shown !== undefined ? versionTitle(shown) : picked)
 
   return (
     <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
       <HStack spacing={8}>
         <Image systemName="clock.arrow.circlepath" font="subheadline" foregroundStyle={ACCENT2} />
         <Text font="subheadline" fontWeight="semibold">{title}</Text>
-        {loading ? <ProgressView /> : null}
       </HStack>
 
-      <Picker
-        key={`${source}|${channel}|${others.length}|${failure !== undefined}|${latest?.tag ?? ""}`}
-        title={title}
-        value={picked ?? ""}
-        onChanged={(value: unknown) => {
-          const tag = String(value)
-          engine.setPickedTag(tag.length === 0 ? undefined : tag)
-        }}
+      <Menu
         disabled={disabled}
+        label={
+          <Field>
+            <HStack frame={{ maxWidth: "infinity" }}>
+              <Text lineLimit={1}>{versionName}</Text>
+              <Spacer />
+              {loading
+                ? <ProgressView />
+                : <Image systemName="chevron.up.chevron.down" font="footnote" fontWeight="semibold" />}
+            </HStack>
+          </Field>
+        }
       >
-        <Text tag="">
-          {latest === undefined
-            ? t("install.version.latest")
-            : t("install.version.latestWith", { version: versionTitle(latest) })}
-        </Text>
-        {others.map(version => (
-          <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>
-        ))}
-      </Picker>
+        <Picker
+          key={`${source}|${channel}|${others.length}|${failure !== undefined}|${latest?.tag ?? ""}`}
+          title={title}
+          value={picked ?? ""}
+          onChanged={(value: unknown) => {
+            const tag = String(value)
+            engine.setPickedTag(tag.length === 0 ? undefined : tag)
+          }}
+        >
+          <Text tag="">
+            {latest === undefined
+              ? t("install.version.latest")
+              : t("install.version.latestWith", { version: versionTitle(latest) })}
+          </Text>
+          {others.map(version => (
+            <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>
+          ))}
+        </Picker>
+      </Menu>
 
       {shown !== undefined && versionHasRemark(shown)
         ? <HStack spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
