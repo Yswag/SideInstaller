@@ -5,8 +5,8 @@ import { t } from "../i18n"
 export function pageToolbar(dismiss: () => void, onSettings: () => void) {
   return (
     <Toolbar>
-      <ToolbarItem placement="cancellationAction">
-        <Button title={t("button.close")} action={dismiss} />
+      <ToolbarItem placement="topBarLeading">
+        <Button title={t("button.close")} systemImage="xmark" action={dismiss} />
       </ToolbarItem>
       <ToolbarItem placement="topBarTrailing">
         <Button title={t("button.settings")} systemImage="gearshape" action={onSettings} />

@@ -5,12 +5,12 @@
 // only a refresh touches the device, and only to install a profile. Each row carries its own
 // countdown pill, which is also that row's refresh button — there is no separate progress card.
 import {
-  Button, Capsule, HStack, Image, Navigation, NavigationStack, ProgressView, ScrollView, Spacer,
-  Text, VStack, ZStack, useObservable, useEffect,
+  Button, Capsule, GeometryReader, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, ScrollView, Spacer,
+  Text, VStack, ZStack, gradient, modifiers, useObservable, useEffect,
   type Color,
 } from "scripting"
 import {
-  countNeedingRefresh, daysLeft, expiryOf, urgencyOf,
+  daysLeft, expiryOf, urgencyOf,
   type ExpiryUrgency, type InstalledRecord,
 } from "../apps"
 import { t } from "../i18n"
@@ -18,8 +18,8 @@ import type { RefreshJob } from "../engine"
 import { engine, useLiveTick } from "./engine"
 import { pageToolbar } from "./toolbar"
 import {
-  ACCENT2, AppBackground, BrandHeader, DARK_SCHEME, ERROR, OK, PanelCard, PrimaryButton,
-  StatusPill, WARN, cascadeProps, withAlpha,
+  ACCENT2, AppBackground, DARK_SCHEME, ERROR, OK, PanelCard,
+  WARN, cascadeProps, withAlpha,
 } from "./theme"
 
 /** A record's remaining time, as the colour its band stands for. */
@@ -73,21 +73,52 @@ function CountdownPill({ record, job, canRefresh }: {
   canRefresh: boolean
 }) {
   const urgency = urgencyOf(record)
-  const color = job?.state === "failed" ? ERROR : URGENCY_COLOR[urgency]
-  const busy = job?.state === "working"
+  const isWorking = job?.state === "pending" || job?.state === "working"
+  const isDone = job?.state === "done"
+  const isFailed = job?.state === "failed"
+
+  const color = isFailed ? ERROR : isDone ? OK : isWorking ? ACCENT2 : URGENCY_COLOR[urgency]
+  const symbol = isFailed
+    ? "exclamationmark.triangle.fill"
+    : isDone
+      ? "checkmark.circle.fill"
+      : URGENCY_SYMBOL[urgency]
+
+  const text = isWorking
+    ? t("apps.refreshingShort")
+    : expiryText(record)
 
   const body = (
     <HStack
-      spacing={5}
-      padding={{ horizontal: 12, vertical: 7 }}
-      background={<Capsule fill={withAlpha(color, 0.16)} />}
+      spacing={6}
+      padding={{ horizontal: 12, vertical: 0 }}
+      frame={{ height: 28 }}
+      background={
+        <Capsule
+          fill={withAlpha(color, isWorking ? 0.28 : isDone ? 0.35 : 0.16)}
+        />
+      }
+      overlay={isDone
+        ? <Capsule stroke={{ shapeStyle: withAlpha(OK, 0.7), strokeStyle: { lineWidth: 1 } }} />
+        : undefined}
       contentShape="capsule"
+      scaleEffect={isDone ? 1.05 : 1}
+      animation={{ animation: Animation.spring({ duration: 0.35, bounce: 0.2 }), value: job?.state ?? "idle" }}
     >
-      {busy
-        ? <ProgressView controlSize="mini" tint={color} />
-        : <Image systemName={URGENCY_SYMBOL[urgency]} font="caption" fontWeight="semibold" foregroundStyle={color} />}
+      <ZStack frame={{ width: 14, height: 14 }}>
+        {isWorking
+          ? <ProgressView controlSize="mini" tint={color} />
+          : (
+            <Image
+              systemName={symbol}
+              font="caption"
+              fontWeight="semibold"
+              foregroundStyle={color}
+            />
+          )}
+      </ZStack>
       <Text font="caption" fontWeight="semibold" foregroundStyle={color}>
-        {expiryText(record)}
+        {text}
       </Text>
     </HStack>
   )
@@ -95,8 +126,12 @@ function CountdownPill({ record, job, canRefresh }: {
   if (!canRefresh) return body
   return (
     <Button
-      action={() => { engine.refreshApps([record.identifier]) }}
-      disabled={busy}
+      action={() => {
+        withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
+          engine.refreshApps([record.identifier])
+        })
+      }}
+      disabled={isWorking}
     >
       {body}
     </Button>
@@ -138,6 +173,145 @@ function AppRow({ record, job, canRefresh }: {
   )
 }
 
+/** An animated marquee border trimmed to a capsule, ported from the long-screenshot tool. */
+function CapsuleMarqueeBorder({
+  colors,
+  lineWidth = 1.5,
+  duration = 4.5,
+}: {
+  colors: [Color, Color]
+  lineWidth?: number
+  duration?: number
+}) {
+  const rotation = useObservable(0)
+  useEffect(() => {
+    withAnimation(Animation.linear(duration).repeatForever(false), () => {
+      rotation.setValue(360)
+    })
+  }, [])
+
+  return (
+    <GeometryReader
+      frame={{
+        maxWidth: "infinity",
+        maxHeight: "infinity",
+        alignment: "center",
+      }}
+      allowsHitTesting={false}
+    >
+      {({ size }) => {
+        const frame = {
+          width: size.width,
+          height: size.height,
+        }
+        const beamDim = Math.max(frame.width, frame.height) * 1.5
+
+        return (
+          <ZStack
+            frame={frame}
+            compositingGroup
+            modifiers={modifiers().mask(
+              <Capsule
+                frame={frame}
+                stroke={{
+                  shapeStyle: "white",
+                  strokeStyle: { lineWidth, lineJoin: "round" },
+                }}
+              />
+            )}
+          >
+            <Rectangle
+              frame={{ width: beamDim, height: beamDim }}
+              fill={gradient("angular", {
+                stops: [
+                  { color: "clear", location: 0 },
+                  { color: "clear", location: 0.62 },
+                  { color: colors[0], location: 0.8 },
+                  { color: colors[1], location: 0.93 },
+                  { color: colors[0], location: 0.98 },
+                  { color: "clear", location: 1 },
+                ],
+                center: { x: 0.5, y: 0.5 },
+                startAngle: { type: "degrees", value: 0 },
+                endAngle: { type: "degrees", value: 360 },
+              })}
+              rotationEffect={{ degrees: rotation.value ?? 0, anchor: { x: 0.5, y: 0.5 } }}
+            />
+          </ZStack>
+        )
+      }}
+    </GeometryReader>
+  )
+}
+
+/** Floating refresh pill that hovers above the bottom tab bar. */
+function FloatingRefreshPill({
+  refreshing,
+  count,
+  onRefresh,
+  onCancel,
+}: {
+  refreshing: boolean
+  count: number
+  onRefresh: () => void
+  onCancel: () => void
+}) {
+  if (!refreshing && count === 0) return null
+
+  return (
+    <HStack padding={{ bottom: 20 }} frame={{ maxWidth: "infinity" }}>
+      <Button action={refreshing ? onCancel : onRefresh}>
+        <HStack
+          spacing={8}
+          padding={{ horizontal: 18, vertical: 11 }}
+          background={
+            <Capsule
+              fill={refreshing ? withAlpha(ERROR, 0.24) : "rgba(18, 26, 42, 0.92)"}
+            />
+          }
+          overlay={
+            <CapsuleMarqueeBorder
+              colors={
+                refreshing
+                  ? ["rgba(255, 69, 58, 0.4)", "rgba(255, 120, 110, 1.0)"]
+                  : ["rgba(96, 165, 250, 0.4)", "rgba(255, 255, 255, 1.0)"]
+              }
+              lineWidth={1.5}
+              duration={4}
+            />
+          }
+          shadow={{
+            color: refreshing ? withAlpha(ERROR, 0.35) : "rgba(0, 0, 0, 0.45)",
+            radius: 16,
+            x: 0,
+            y: 6,
+          }}
+          contentShape="capsule"
+          animation={{ animation: Animation.spring({ duration: 0.4, bounce: 0.2 }), value: refreshing }}
+        >
+          {refreshing
+            ? <ProgressView controlSize="mini" tint={ERROR} />
+            : (
+              <Image
+                systemName="arrow.triangle.2.circlepath"
+                font="subheadline"
+                fontWeight="semibold"
+                foregroundStyle={ACCENT2}
+              />
+            )}
+          <Text
+            font="subheadline"
+            fontWeight="semibold"
+            foregroundStyle={refreshing ? ERROR : "label"}
+          >
+            {refreshing ? t("apps.stop") : t("apps.refreshAll")}
+          </Text>
+        </HStack>
+      </Button>
+    </HStack>
+  )
+}
+
 export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -160,7 +334,6 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const jobs = engine.refreshJobs
   const jobOf = new Map(jobs.map(job => [job.bundleId, job]))
   const refreshable = new Set(engine.refreshableApps.map(record => record.identifier))
-  const expiring = countNeedingRefresh(records)
   const refreshing = engine.isRefreshing
 
   return (
@@ -171,60 +344,36 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
           toolbar={pageToolbar(dismiss, onSettings)}
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
           scrollBounceBehavior="basedOnSize"
+          safeAreaInset={{
+            bottom: {
+              content: (
+                <FloatingRefreshPill
+                  refreshing={refreshing}
+                  count={refreshable.size}
+                  onRefresh={() => {
+                    withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
+                      engine.refreshApps()
+                    })
+                  }}
+                  onCancel={() => {
+                    withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
+                      engine.cancelRefresh()
+                    })
+                  }}
+                />
+              ),
+            },
+          }}
           onAppear={reveal}
         >
           <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20, bottom: 28 }}>
             <VStack {...box(0)}>
-              <BrandHeader
-                icon="app.badge.clock"
-                title={t("tab.apps")}
-                accessory={records.length === 0
-                  ? undefined
-                  : (
-                    <StatusPill
-                      text={expiring > 0
-                        ? t("apps.header.urgent", { count: expiring })
-                        : t("apps.header.count", { count: records.length })}
-                      systemImage={expiring > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"}
-                      color={expiring > 0 ? WARN : OK}
-                    />
-                  )}
-              />
+              <Text font="largeTitle" fontWeight="bold" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                {t("tab.apps")}
+              </Text>
             </VStack>
 
-            <VStack {...box(1)} spacing={10}>
-              {refreshing
-                ? (
-                  <PrimaryButton
-                    title={t("apps.stop")}
-                    systemImage="stop.circle"
-                    action={() => engine.cancelRefresh()}
-                    fill={withAlpha(ERROR, 0.72)}
-                    glow={ERROR}
-                  />
-                )
-                : refreshable.size > 0
-                  ? (
-                    <VStack spacing={8} frame={{ maxWidth: "infinity" }}>
-                      <PrimaryButton
-                        title={t("apps.refreshAll")}
-                        systemImage="arrow.triangle.2.circlepath"
-                        action={() => engine.refreshApps()}
-                      />
-                      <Text
-                        font="caption"
-                        foregroundStyle="tertiaryLabel"
-                        multilineTextAlignment="center"
-                        frame={{ maxWidth: "infinity" }}
-                      >
-                        {t("apps.canRefresh", { count: refreshable.size })}
-                      </Text>
-                    </VStack>
-                  )
-                  : null}
-            </VStack>
-
-            <VStack {...box(2)}>
+            <VStack {...box(1)}>
               <PanelCard>
                 {records.length === 0
                   ? (
@@ -254,7 +403,7 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
 
             {records.length > 0 && refreshable.size === 0 && !refreshing
               ? (
-                <VStack {...box(3)}>
+                <VStack {...box(2)}>
                   <Text
                     font="caption"
                     foregroundStyle="tertiaryLabel"

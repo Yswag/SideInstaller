@@ -341,6 +341,7 @@ export const zhHans: Catalog = {
   "apps.listing": "这个账号列了 {count} 个 App ID。",
   "apps.address": "设备在 {address} 可连接。",
   "apps.refreshing": "正在刷新 {name}…",
+  "apps.refreshingShort": "刷新中…",
   "apps.refreshed": "{name} 已刷新——七天重新开始计算。",
   "apps.refreshFailed": "{name}：{message}",
   "apps.refreshAborted": "刷新中断了：{message}",

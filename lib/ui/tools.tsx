@@ -105,17 +105,16 @@ export function ToolsPage({ onSettings }: { onSettings: () => void }) {
   return (
     <NavigationStack {...DARK_SCHEME}>
       <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-        {/* The darker level, as the tab switch sets it in the original. */}
-        <AppBackground dark />
+        <AppBackground />
         <ScrollView
           toolbar={pageToolbar(dismiss, onSettings)}
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
           scrollBounceBehavior="basedOnSize"
           onAppear={reveal}
         >
-          <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20 }}>
+          <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20, bottom: 28 }}>
             <VStack {...box(0)}>
-              <Text font="largeTitle" fontWeight="bold" frame={{ maxWidth: "infinity" }}>
+              <Text font="largeTitle" fontWeight="bold" frame={{ maxWidth: "infinity", alignment: "leading" }}>
                 {t("tab.tools")}
               </Text>
             </VStack>

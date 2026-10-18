@@ -655,6 +655,12 @@ export class Engine {
     } finally {
       this.refreshing = false
       this.notify()
+      setTimeout(() => {
+        if (!this.refreshing) {
+          this.jobs = []
+          this.notify()
+        }
+      }, 1500)
     }
 
     this.say("apps.refreshDone", { done, total: this.jobs.length }, done === this.jobs.length ? "ok" : "warn")

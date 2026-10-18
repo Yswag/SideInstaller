@@ -772,7 +772,9 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                   expanded={advanced}
                   onToggle={() => {
                     const open = !advanced
-                    advancedExpanded.setValue(open)
+                    withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+                      advancedExpanded.setValue(open)
+                    })
                     // The list is fetched when the section is opened, rather than on every render.
                     if (open) loadCatalog()
                   }}

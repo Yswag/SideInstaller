@@ -362,6 +362,7 @@ export const en = {
   "apps.listing": "The account lists {count} App ID(s).",
   "apps.address": "Device reachable at {address}.",
   "apps.refreshing": "Refreshing {name}…",
+  "apps.refreshingShort": "Refreshing…",
   "apps.refreshed": "{name} is refreshed — the seven days start again now.",
   "apps.refreshFailed": "{name}: {message}",
   "apps.refreshAborted": "The refresh stopped: {message}",

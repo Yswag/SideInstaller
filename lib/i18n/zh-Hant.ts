@@ -341,6 +341,7 @@ export const zhHant: Catalog = {
   "apps.listing": "這個帳號列了 {count} 個 App ID。",
   "apps.address": "裝置在 {address} 連得上。",
   "apps.refreshing": "正在刷新 {name}…",
+  "apps.refreshingShort": "刷新中…",
   "apps.refreshed": "{name} 已刷新——七天重新開始算。",
   "apps.refreshFailed": "{name}：{message}",
   "apps.refreshAborted": "刷新中斷了：{message}",
