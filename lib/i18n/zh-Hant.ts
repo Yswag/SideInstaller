@@ -217,6 +217,7 @@ export const zhHant: Catalog = {
   "install.pairingWriting": "把 {app} 的配對檔寫到 /Documents/{path}…",
   "install.pairingWritten": "{app} 讀回了配對檔：已驗證 {bytes} bytes。",
   "install.pairingFailed": "寫不進 {app} 的配對檔：{reason}",
+  "install.pairingStandalone": "單獨一顆 {app} 兩個檔都不讀，所以都沒寫。",
   "install.pairingSettings":
     "已把 {app} 指向它的 {protocol} 配對檔（{files} 個新格式檔）並寫入 /{preferences}。",
   "install.pairingSettingsNote":
@@ -233,9 +234,20 @@ export const zhHant: Catalog = {
     "沒有存下已 provision 的 anisette 身分，所以沒有把憑證交給 {app}。",
   "install.accountPromptingImporter":
     "這顆 {app} 在匯入 Account.sideconf 前會先要檔案密碼，而且只吃它自己的加密格式，所以不交接憑證——它首次登入時會自己提議重新簽名。",
+  "install.certificateReady": "要給 {app} 的那張憑證備好了。",
+  "install.certificateSent": "憑證已交給 LiveContainer。",
+  "install.certificateRefused": "打不開 LiveContainer。先在設定裡信任它，再送一次。",
   "install.done": "{name} {version} 已經在你手機上了。",
   "install.trust":
     "開啟前要先信任：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任，再從主畫面開 {name}。",
+  "install.certificate.title": "把憑證匯入 LiveContainer",
+  "install.certificate.body":
+    "LiveContainer 跑的每個 app 都要靠這個帳號的憑證來簽，而 iOS 26 沒有憑證就一個都跑不起來。先信任它，再按下去送過去：LiveContainer 會開啟並收下。",
+  "install.certificate.button": "把憑證送進 LiveContainer",
+  "install.certificate.sent":
+    "已送出。LiveContainer 的 Settings › JIT-Less 現在應該看得到一張憑證。",
+  "install.certificate.failed":
+    "LiveContainer 沒收下。如果還沒信任它：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任，然後再送一次。",
 
   "tools.planned": "尚未移植",
   "tool.pairing": "配對",

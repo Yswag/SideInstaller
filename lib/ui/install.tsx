@@ -554,6 +554,74 @@ const TUNNEL_PILL: Record<ReflectionState, { key: TranslationKey, icon: string, 
   unknown: { key: "pill.tunnelUnknown", icon: "questionmark.circle.fill", color: "#8E8E93" },
 }
 
+/**
+ * The certificate a LiveContainer needs before it runs anything, which only LiveContainer can take:
+ * the install step leaves the URL, and this offers to open it.
+ */
+function CertificatePush() {
+  const busy = useObservable(false)
+  const state = engine.certificatePushState
+  const send = async () => {
+    busy.setValue(true)
+    await engine.pushCertificate()
+    busy.setValue(false)
+  }
+
+  return (
+    <VStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      <Text font="headline" multilineTextAlignment="leading">{t("install.certificate.title")}</Text>
+      <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
+        {t("install.certificate.body")}
+      </Text>
+      {state === "sent"
+        ? <Text font="footnote" foregroundStyle={OK} multilineTextAlignment="leading">
+          {t("install.certificate.sent")}
+        </Text>
+        : <VStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <PrimaryButton
+            title={t("install.certificate.button")}
+            systemImage="key.fill"
+            busy={busy.value === true}
+            action={() => { void send() }}
+          />
+          {state === "failed"
+            ? <Text font="footnote" foregroundStyle={WARN} multilineTextAlignment="leading">
+              {t("install.certificate.failed")}
+            </Text>
+            : null}
+        </VStack>}
+    </VStack>
+  )
+}
+
+/**
+ * The popup that ends a run: what was installed, the trust step it needs before it opens, and — for
+ * a LiveContainer — the certificate it still has to be given.
+ */
+export function FinishedPopup({ installed, onClose }: {
+  installed: { name: string, version: string }
+  onClose: () => void
+}) {
+  return (
+    <PopupCard
+      title={t("install.finished")}
+      systemImage="checkmark.seal.fill"
+      tint={OK}
+      onClose={onClose}
+    >
+      <VStack alignment="leading" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.done", { name: installed.name, version: installed.version })}
+        </Text>
+        <Text font="subheadline" multilineTextAlignment="leading">
+          {t("install.trust", { name: installed.name })}
+        </Text>
+        {engine.certificatePush === null ? null : <CertificatePush />}
+      </VStack>
+    </PopupCard>
+  )
+}
+
 export function InstallPage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -619,21 +687,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
     milestoneTick.setValue((milestoneTick.value ?? 0) + 1)
   }
   const milestone = allDone && installed !== null && !milestoneDismissed("installed")
-    ? <PopupCard
-      title={t("install.finished")}
-      systemImage="checkmark.seal.fill"
-      tint={OK}
-      onClose={() => closeMilestone("installed")}
-    >
-      <VStack alignment="leading" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Text font="subheadline" multilineTextAlignment="leading">
-          {t("install.done", { name: installed.name, version: installed.version })}
-        </Text>
-        <Text font="subheadline" multilineTextAlignment="leading">
-          {t("install.trust", { name: installed.name })}
-        </Text>
-      </VStack>
-    </PopupCard>
+    ? <FinishedPopup installed={installed} onClose={() => closeMilestone("installed")} />
     : engine.stateOf("pair") === "running" && !milestoneDismissed("pairing")
         ? <PairingPopup code={engine.pairingCode} onClose={() => closeMilestone("pairing")} />
         : null

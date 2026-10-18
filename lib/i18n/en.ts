@@ -230,6 +230,8 @@ export const en = {
   "install.pairingWriting": "Writing {app}'s pairing file to /Documents/{path}…",
   "install.pairingWritten": "{app} read the pairing file back: {bytes} bytes verified.",
   "install.pairingFailed": "Couldn't write {app}'s pairing file: {reason}",
+  "install.pairingStandalone":
+    "{app} on its own reads neither file, so neither was written.",
   "install.pairingSettings":
     "Pointed {app} at its {protocol} pairing file ({files} newer-format file(s)) and wrote /{preferences}.",
   "install.pairingSettingsNote":
@@ -246,9 +248,22 @@ export const en = {
     "No provisioned anisette identity is stored, so no certificate was handed to {app}.",
   "install.accountPromptingImporter":
     "This {app} build asks for a file password before importing Account.sideconf, and only accepts its own encrypted format, so nothing was handed over: it will offer to resign itself on first sign-in.",
+  "install.certificateReady":
+    "The certificate {app} needs to run anything is ready to send.",
+  "install.certificateSent": "Handed the certificate to LiveContainer.",
+  "install.certificateRefused":
+    "Couldn't open LiveContainer. Trust it in Settings first, then send it over again.",
   "install.done": "{name} {version} is on your iPhone.",
   "install.trust":
     "Before it can open: Settings › General › VPN & Device Management › your Apple ID › Trust, then open {name} from the Home Screen.",
+  "install.certificate.title": "Import the certificate into LiveContainer",
+  "install.certificate.body":
+    "LiveContainer signs every app it runs with this account's certificate, and iOS 26 runs none at all without one. Trust it first, then send it over: LiveContainer opens and takes it.",
+  "install.certificate.button": "Send the certificate to LiveContainer",
+  "install.certificate.sent":
+    "Sent. LiveContainer's Settings › JIT-Less should now show a certificate.",
+  "install.certificate.failed":
+    "LiveContainer didn't take it. If it isn't trusted yet: Settings › General › VPN & Device Management › your Apple ID › Trust, then send again.",
 
   "tools.planned": "Not ported yet",
   "tool.pairing": "Pairing",

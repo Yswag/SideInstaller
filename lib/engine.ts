@@ -18,7 +18,7 @@ import {
   type AnisetteIdentity, type AnisetteServerEntry, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { signBundle, parseProvisioningProfile, entitlementsFor, type ProvisioningProfile } from "./sign"
+import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
   AfcClient, InstallationProxy, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix, openDeviceLink,
   pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
@@ -30,6 +30,7 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { loadConnectionSettings } from "./connection"
+import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -272,7 +273,9 @@ export class Engine {
     if (this.selectionLoaded) return
     this.selectionLoaded = true
     const source = Storage.get<string>(SOURCE_KEY)
-    if (source === "sideStore" || source === "liveContainer" || source === "import") this.source = source
+    if (source === "import" || INSTALL_SOURCES.includes(source as InstallSource)) {
+      this.source = source as InstallSource | "import"
+    }
     const channel = Storage.get<string>(CHANNEL_KEY)
     if (channel === "stable" || channel === "nightly") this.channel = channel
     for (const saved of INSTALL_SOURCES) {
@@ -494,6 +497,50 @@ export class Engine {
     const name = (Storage.get<string>("install.name") ?? "").trim()
     if (name.length === 0) return null
     return { name, version: (Storage.get<string>("install.version") ?? "").trim() }
+  }
+
+  /**
+   * The certificate the last install left ready to hand over, or null when it left none.
+   *
+   * Only LiveContainer produces one: its own app group cannot be written from here, so the
+   * certificate travels in a URL its scheme takes (`lib/livecontainer.ts`).
+   */
+  get certificatePush(): string | null {
+    const url = (Storage.get<string>(CERTIFICATE_KEY) ?? "").trim()
+    return url.length === 0 ? null : url
+  }
+
+  /** The URL the last push was for, and how it went. Kept so it is not reported as pending later. */
+  private pushedURL: string | null = null
+  private pushedSent = false
+
+  /** Whether the certificate this install prepared has been handed over, and whether it took. */
+  get certificatePushState(): "idle" | "sent" | "failed" {
+    if (this.pushedURL === null || this.pushedURL !== this.certificatePush) return "idle"
+    return this.pushedSent ? "sent" : "failed"
+  }
+
+  /**
+   * Opens LiveContainer's own scheme with this account's certificate in it.
+   *
+   * LiveContainer keeps the certificate in its app group and signs the apps it runs with it; on
+   * iOS 26 it runs none at all until it has one. It has to be trusted to open at all, which is the
+   * step before this one.
+   */
+  async pushCertificate(): Promise<boolean> {
+    const url = this.certificatePush
+    if (url === null) return false
+    let opened = false
+    try {
+      opened = await Safari.openURL(url)
+    } catch {
+      opened = false
+    }
+    this.pushedURL = url
+    this.pushedSent = opened
+    this.say(opened ? "install.certificateSent" : "install.certificateRefused", {}, opened ? "ok" : "warn")
+    this.notify()
+    return opened
   }
 
   /**
@@ -1935,6 +1982,9 @@ export const installStep: StepDefinition = {
     ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
       name: certificateLabel(identity.certificate),
     })
+    // What the archives this step hands over are protected with: AltStore-family apps expect the
+    // certificate's machine id, and the file carries whatever this is either way.
+    const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
     const chain = profile.developerCertificates.filter(certificate =>
       !sameBytes(certificate, identity.certificateDer))
     ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
@@ -1995,12 +2045,10 @@ export const installStep: StepDefinition = {
         email,
         jwk,
         certificateDer: identity.certificateDer,
-        // What the archive is protected with, and what the file says it is: AltStore-family apps
-        // expect the certificate's machine id, and the file carries whatever this is either way.
-        password: identity.certificate.machineId ?? MACHINE_NAME,
+        password: certificatePassword,
         anisette: client.anisette.identity,
         importsSideconfSilently,
-      })
+      }, guest)
     } finally {
       await device.close()
     }
@@ -2008,6 +2056,19 @@ export const installStep: StepDefinition = {
     // What the finished run's popup names, which outlives this line.
     Storage.set("install.name", app.name)
     Storage.set("install.version", app.version)
+    // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
+    // afterwards instead: the popup that ends the run carries the URL its scheme takes.
+    if (isLiveContainer(app.identifier)) {
+      const p12 = buildPkcs12({
+        certificateDer: identity.certificateDer,
+        jwk,
+        password: certificatePassword,
+      })
+      Storage.set(CERTIFICATE_KEY, certificatePushURL(p12, certificatePassword))
+      ctx.say("install.certificateReady", { app: app.name })
+    } else {
+      Storage.remove(CERTIFICATE_KEY)
+    }
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
     // The original app's own guide ends here, and it is not decoration: iOS opens no
     // development-signed app until its certificate is trusted.
@@ -2040,10 +2101,18 @@ async function seedPairing(
   ctx: EngineContext,
   udid: string,
   account: SeedAccount,
+  /** Whether the bundle carries SideStore as its guest. It is the guest that reads both files. */
+  carriesGuest: boolean,
 ): Promise<void> {
   const target = pairingTargetFor(displayName, bundleId)
   if (target === null) {
     ctx.say("install.pairingNoTarget", { app: displayName })
+    return
+  }
+  // LiveContainer alone asks for neither file: nothing in it reads a pairing file, and the account
+  // config is for the SideStore guest it does not carry.
+  if (target.sideStoreHome === "liveContainer" && !carriesGuest) {
+    ctx.say("install.pairingStandalone", { app: displayName })
     return
   }
 
