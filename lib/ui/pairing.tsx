@@ -5,6 +5,8 @@ import {
   Button, HStack, Image, RoundedRectangle, ScrollView, Text, VStack, ZStack, useObservable, useEffect,
 } from "scripting"
 import { t } from "../i18n"
+import type { PairingExportFormat } from "../rpp"
+import type { Bytes } from "../util"
 import { engine, useLiveTick } from "./engine"
 import { pushedPageToolbar } from "./toolbar"
 import {
@@ -49,8 +51,10 @@ function SectionTitle({ title, systemImage }: { title: string, systemImage: stri
   )
 }
 
-/** The page's second action: hand the file to whatever app reads one. */
-function ExportButton({ disabled, action }: { disabled: boolean, action: () => void }) {
+/** A full-width pairing-record action. */
+function PairingActionButton({ disabled, action, title, systemImage }: {
+  disabled: boolean, action: () => void, title: string, systemImage: string
+}) {
   return (
     <Button action={action} disabled={disabled} frame={{ maxWidth: "infinity" }}>
       <HStack
@@ -59,8 +63,8 @@ function ExportButton({ disabled, action }: { disabled: boolean, action: () => v
         background={<RoundedRectangle {...ROUNDED(14)} fill={FIELD_FILL} />}
       >
         <HStack spacing={8} frame={{ maxWidth: "infinity" }} padding={{ vertical: 13 }}>
-          <Image systemName="square.and.arrow.up" font="subheadline" fontWeight="semibold" foregroundStyle={ACCENT} />
-          <Text font="subheadline" fontWeight="semibold" foregroundStyle={ACCENT}>{t("pairing.export")}</Text>
+          <Image systemName={systemImage} font="subheadline" fontWeight="semibold" foregroundStyle={ACCENT} />
+          <Text font="subheadline" fontWeight="semibold" foregroundStyle={ACCENT}>{title}</Text>
         </HStack>
       </HStack>
     </Button>
@@ -84,7 +88,7 @@ export function PairingPage({ onSettings }: { onSettings: () => void }) {
     // A run already in flight is not this button's to start, and `runStep` would refuse it anyway.
     if (engine.isRunning) return
     pressed.setValue(true)
-    void engine.runStep("pair")
+    void engine.runStep("pair", true)
   }
 
   // A device that has not dialled in yet can still be given up on; the code card's close is that.
@@ -92,12 +96,58 @@ export function PairingPage({ onSettings }: { onSettings: () => void }) {
 
   const closeResult = () => pressed.setValue(false)
 
-  const exportFile = () => {
-    // Written from the record here rather than read off the disk, so a pairing made before that file
-    // existed exports the same record this script will pair with.
-    const path = engine.exportPairingFile()
-    if (path === null) return
-    void ShareSheet.present([path])
+  const importRecord = async (clipboard: boolean) => {
+    try {
+      const input = clipboard ? await Pasteboard.getString() : null
+      const files = clipboard ? [] : await DocumentPicker.pickFiles({ types: ["public.data", "public.item"], allowsMultipleSelection: false })
+      if (clipboard ? !input : files.length === 0) return
+      // The runtime's byte reader returns an ArrayBuffer despite its types.
+      const raw: any = clipboard ? null : FileManager.readAsBytesSync(files[0])
+      const bytes: Bytes | string = clipboard
+        ? input!
+        : raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+      if (engine.hasPairingRecord && !await Dialog.confirm({
+        title: t("pairing.replaceTitle"), message: t("pairing.replaceMessage"),
+        confirmLabel: t("pairing.replaceConfirm"),
+      })) return
+      await engine.importPairingRecord(bytes)
+      await Dialog.alert(t("pairing.imported"))
+    } catch (error) {
+      await Dialog.alert(t("pairing.importFailed", { message: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+
+  const exportFile = async () => {
+    const formats: PairingExportFormat[] = ["xml", "binary", "json"]
+    const choice = await Dialog.actionSheet({
+      title: t("pairing.export"),
+      actions: [
+        { label: "XML plist" },
+        { label: "Binary plist" },
+        { label: "JSON" },
+      ],
+    })
+    // Some runtimes return -1 rather than null for Cancel; never pass it to the file picker.
+    if (choice !== 0 && choice !== 1 && choice !== 2) return
+    const format = formats[choice]
+    const output = engine.pairingExport(format)
+    if (output === null) return
+    try {
+      const data = typeof output === "string" ? Data.fromString(output) : Data.fromUint8Array(output)
+      if (data === null) throw new Error("Could not encode pairing record")
+      await DocumentPicker.exportFiles({ files: [{ data, name: `SideInstaller-pairing.${format === "json" ? "json" : "mobiledevicepairing"}` }] })
+    } catch (error) {
+      await Dialog.alert(t("pairing.exportFailed", { message: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+
+  const exportClipboard = async () => {
+    try {
+      const output = engine.pairingExport("xml")
+      if (typeof output === "string") await Pasteboard.setString(output)
+    } catch (error) {
+      await Dialog.alert(t("pairing.exportFailed", { message: error instanceof Error ? error.message : String(error) }))
+    }
   }
 
   const popup = generating
@@ -178,7 +228,10 @@ export function PairingPage({ onSettings }: { onSettings: () => void }) {
                   disabled={engine.isRunning}
                 />
 
-                {exists ? <ExportButton disabled={engine.isRunning} action={exportFile} /> : null}
+                <PairingActionButton disabled={engine.isRunning} action={() => { void importRecord(false) }} title={t("pairing.importFile")} systemImage="square.and.arrow.down" />
+                <PairingActionButton disabled={engine.isRunning} action={() => { void importRecord(true) }} title={t("pairing.importClipboard")} systemImage="doc.on.clipboard" />
+                {exists ? <PairingActionButton disabled={engine.isRunning} action={() => { void exportFile() }} title={t("pairing.export")} systemImage="square.and.arrow.up" /> : null}
+                {exists ? <PairingActionButton disabled={engine.isRunning} action={() => { void exportClipboard() }} title={t("pairing.exportClipboard")} systemImage="clipboard" /> : null}
               </VStack>
             </PanelCard>
           </VStack>

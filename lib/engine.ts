@@ -26,8 +26,8 @@ import {
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
-  pairingFileToXml, publishPairableHost, seesOwnPairableHost,
-  type PairingFile,
+  pairingFileToXml, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
+  type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { loadConnectionSettings } from "./connection"
 import { asDict, parsePlist, str, unpackIpa, type Bytes } from "./util"
@@ -91,7 +91,9 @@ export interface EngineContext {
   /** Null when nothing draws the code; the step then only logs it. */
   surface: PairingCodeSurface | null
   /** Which build to install, resolved from the picker. Absent means this project's one default. */
-  build?: BuildChoice
+  build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null }
+  /** A manual request to pair again rather than reuse the saved record. */
+  forcePairing?: boolean
 }
 
 /** The build the picker settled on. */
@@ -199,7 +201,8 @@ export class Engine {
   // What to install. Read from `Storage` on first use rather than here: this module is imported
   // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
   private selectionLoaded = false
-  private source: InstallSource = "sideStore"
+  private source: InstallSource | "import" = "sideStore"
+  private importedIpa: DownloadedIpa | null = null
   private channel: ReleaseChannel = "stable"
   private loadingCatalog: InstallSource | null = null
   private readonly picked = new Map<string, string>()
@@ -269,7 +272,7 @@ export class Engine {
     if (this.selectionLoaded) return
     this.selectionLoaded = true
     const source = Storage.get<string>(SOURCE_KEY)
-    if (source === "sideStore" || source === "liveContainer") this.source = source
+    if (source === "sideStore" || source === "liveContainer" || source === "import") this.source = source
     const channel = Storage.get<string>(CHANNEL_KEY)
     if (channel === "stable" || channel === "nightly") this.channel = channel
     for (const saved of INSTALL_SOURCES) {
@@ -280,18 +283,34 @@ export class Engine {
     }
   }
 
-  get installSource(): InstallSource {
+  get installSource(): InstallSource | "import" {
     this.loadSelection()
     return this.source
   }
 
-  setInstallSource(source: InstallSource) {
+  setInstallSource(source: InstallSource | "import") {
     this.loadSelection()
     if (this.source === source) return
     this.source = source
     Storage.set(SOURCE_KEY, source)
+    if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
+
+  get importedFileName(): string | null {
+    return this.source === "import" ? this.importedName : null
+  }
+
+  setImportedIpa(ipa: DownloadedIpa, name: string) {
+    const previous = this.importedIpa?.path
+    this.importedIpa = ipa
+    this.importedName = name
+    if (this.stateOf("install") !== "pending") this.reset("install")
+    this.notify()
+    if (previous !== undefined && previous !== ipa.path) FileManager.removeSync(previous)
+  }
+
+  private importedName: string | null = null
 
   get releaseChannel(): ReleaseChannel {
     this.loadSelection()
@@ -303,21 +322,24 @@ export class Engine {
     if (this.channel === channel) return
     this.channel = channel
     Storage.set(CHANNEL_KEY, channel)
+    if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
 
   /** The release picked under Advanced for this build and channel, or undefined for "Latest". */
   get pickedTag(): string | undefined {
     this.loadSelection()
-    return this.picked.get(`${this.source}|${this.channel}`)
+    return this.source === "import" ? undefined : this.picked.get(`${this.source}|${this.channel}`)
   }
 
   setPickedTag(tag: string | undefined) {
     this.loadSelection()
+    if (this.source === "import") return
     const key = `${this.source}|${this.channel}`
     if (tag === undefined) this.picked.delete(key)
     else this.picked.set(key, tag)
     Storage.set(versionKey(this.source, this.channel), tag ?? "")
+    if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
 
@@ -325,6 +347,7 @@ export class Engine {
   get selectedVersion(): ReleaseVersion | undefined {
     const tag = this.pickedTag
     if (tag === undefined) return undefined
+    if (this.installSource === "import") return undefined
     const catalog = this.catalogOf(this.installSource)
     if (catalog === undefined) return undefined
     return catalogVersions(catalog).find(version => version.tag === tag)
@@ -483,21 +506,23 @@ export class Engine {
     return new PairStore().hasRecord()
   }
 
-  /**
-   * Writes the record out for a share sheet and returns the path, or null when there is nothing to
-   * write or the write failed; the log says which.
-   */
-  exportPairingFile(): string | null {
+  /** Imports a complete pairing record, replacing the host identity and device selection together. */
+  async importPairingRecord(input: Bytes | string): Promise<void> {
+    if (this.isRunning) throw new Error("Cannot import while installing")
+    const { udid, name } = await new PairStore().importRecord(input)
+    Storage.set("device.udid", udid)
+    Storage.set("device.name", name)
+    this.reset("pair")
+    this.reset("install")
+    this.notify()
+  }
+
+  /** Serialized record for file export or clipboard. Contains the host private key. */
+  pairingExport(format: PairingExportFormat): Bytes | string | null {
     const file = new PairStore().load()
     if (file === null) return null
-    try {
-      return writePairingFile(file)
-    } catch (error) {
-      this.say("step.pair.fileWriteFailed", {
-        reason: error instanceof Error ? error.message : String(error),
-      }, "warn")
-      return null
-    }
+    return exportPairingRecord(file, (Storage.get<string>("device.udid") ?? "").trim(),
+      (Storage.get<string>("device.name") ?? "").trim(), format)
   }
 
   /** The iPhone the last successful pairing was with, or null when none has paired. */
@@ -542,6 +567,8 @@ export class Engine {
   }
 
   reset(id: StepId) {
+    this.details.delete(id)
+    this.failureKeys.delete(id)
     this.setState(id, "pending")
   }
 
@@ -563,7 +590,7 @@ export class Engine {
     stopLocalAnisette()
   }
 
-  async runStep(id: StepId): Promise<void> {
+  async runStep(id: StepId, forcePairing = false): Promise<void> {
     const step = this.steps.find(s => s.id === id)
     if (step === undefined) throw new Error(`unknown step ${id}`)
     if (this.isRunning) {
@@ -571,7 +598,7 @@ export class Engine {
       return
     }
 
-    const ctx = this.context()
+    const ctx = this.context(forcePairing)
 
     if (step.run === undefined) {
       const reasonKey: TranslationKey = step.blockedKey ?? "state.blocked"
@@ -600,18 +627,17 @@ export class Engine {
   }
 
   /** What a step runs with; an account switch signs in through the same context. */
-  private context(): EngineContext {
+  private context(forcePairing = false): EngineContext {
     return {
+      forcePairing,
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
       t: this.t,
       directory: this.directory,
       surface: this.surface,
-      build: {
-        source: this.installSource,
-        channel: this.releaseChannel,
-        version: this.selectedVersion,
-      },
+      build: this.installSource === "import"
+        ? { source: "import", ipa: this.importedIpa }
+        : { source: this.installSource, channel: this.releaseChannel, version: this.selectedVersion },
     }
   }
 
@@ -1522,20 +1548,18 @@ export const pairStep: StepDefinition = {
   titleKey: "step.pair.title",
   summaryKey: "step.pair.summary",
   async run(ctx) {
-    const createServer = require("node:net").createServer
-
-    ctx.say("step.pair.loading_identity")
     const store = new PairStore()
+    const saved = store.load()
+    const udid = (Storage.get<string>("device.udid") ?? "").trim()
+    if (!ctx.forcePairing && saved?.deviceAltIrk && udid.length > 0) {
+      ctx.say("step.pair.already_paired")
+      return
+    }
+
+    const createServer = require("node:net").createServer
+    ctx.say("step.pair.loading_identity")
     const identity = await store.identity()
     const signingKey = await store.signingKey(identity)
-
-    const existing = store.load()
-    if (existing?.deviceAltIrk) {
-      ctx.say("step.pair.already_paired")
-      // Only this side is cleared: the device keeps its own record either way, and pairing again
-      // replaces it.
-      store.clear()
-    }
 
     const server = createServer()
     await new Promise<void>((resolve, reject) => {
@@ -1610,7 +1634,7 @@ export const pairStep: StepDefinition = {
 
       store.save(outcome.file)
       // The copy a person can hand to SideStore, StikDebug or Feather. Failing to write it is not a
-      // failed pairing: `exportPairingFile` writes it again from the record when one is asked for.
+      // failed pairing: `pairingExport` writes it again from the record when one is asked for.
       try {
         writePairingFile(outcome.file)
       } catch (error) {
@@ -1764,7 +1788,9 @@ export async function downloadIpa(url: string, ctx: EngineContext): Promise<Down
  * reported as there being nothing to install.
  */
 async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
-  const choice: BuildChoice = ctx.build ?? { source: "sideStore", channel: "stable" }
+  const choice: BuildChoice = ctx.build?.source === "import"
+    ? { source: "sideStore", channel: "stable" }
+    : ctx.build ?? { source: "sideStore", channel: "stable" }
   const search = searchFor(choice.source, choice.channel, choice.version, {
     getJson,
     repoGone,
@@ -1831,15 +1857,16 @@ export const installStep: StepDefinition = {
     const teamId = loadTeam(email)
     if (teamId === "") throw new StepError("install.noTeam")
 
-    // 1. the archive. `install.ipaURL` still overrides everything, for a build this project knows
-    //    nothing about; otherwise the picker's choice is looked for where the downloader knows to
-    //    look.
+    // 1. the archive. An imported IPA takes precedence over the URL override; remote builds
+    //    continue using the existing download search.
     const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
-    const downloaded = override.length > 0
+    const imported = ctx.build?.source === "import" ? ctx.build.ipa : undefined
+    if (ctx.build?.source === "import" && imported === null) throw new StepError("install.importRequired")
+    const downloaded = imported !== undefined && imported !== null ? imported : override.length > 0
       ? await downloadIpa(override, ctx)
       : await fetchChosenBuild(ctx)
     const ipaPath = downloaded.path
-    ctx.say("install.downloaded", {
+    ctx.say(imported !== undefined ? "install.imported" : "install.downloaded", {
       megabytes: (downloaded.bytes / (1024 * 1024)).toFixed(1),
       path: ipaPath,
     })

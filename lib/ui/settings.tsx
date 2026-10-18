@@ -192,20 +192,18 @@ export function SettingsPage() {
 
         <Section header={<Text>{t("settings.log.count", { count: lineCount })}</Text>}>
           <LogConsole tick={tick} />
-          <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            <Button
-              title={t("button.copy")}
-              action={() => {
-                const text = engine.log
-                  .slice()
-                  .reverse()
-                  .map(l => `${l.at.toISOString()} [${l.level}] ${l.text}`)
-                  .join("\n")
-                void Pasteboard.setString(text)
-              }}
-            />
-            <Button title={t("button.clear")} action={() => engine.clearLog()} />
-          </HStack>
+          <Button
+            title={t("button.copy")}
+            action={() => {
+              const text = engine.log
+                .slice()
+                .reverse()
+                .map(l => `${l.at.toISOString()} [${l.level}] ${l.text}`)
+                .join("\n")
+              void Pasteboard.setString(text)
+            }}
+          />
+          <Button title={t("button.clear")} action={() => engine.clearLog()} />
         </Section>
       </List>
     </NavigationStack>

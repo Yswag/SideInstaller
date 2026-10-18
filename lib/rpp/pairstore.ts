@@ -5,7 +5,7 @@
 //   - the DEVICE's altIRK, which arrives in the M5 Info blob and goes into the pairing file.
 // Re-pairing reuses the host key pair and host altIRK, and clears the device's.
 import type { Bytes } from "../util"
-import { concat, fromBase64, fromBase64Url, randomBytes, toBase64, toBase64Url, utf8 } from "../util"
+import { concat, fromBase64, fromBase64Url, fromUtf8, randomBytes, toBase64, toBase64Url, utf8, writeBinaryPlist } from "../util"
 import { globalStore, type KeyValueStore } from "../util"
 import { asDict, parsePlist, str, writeXml, type PlistDict, type PlistValue } from "../util"
 
@@ -106,6 +106,61 @@ export function pairingFileFromXml(xml: string): PairingFile {
   return pairingFileFromPlist(parsePlist(xml))
 }
 
+export type PairingExportFormat = "xml" | "binary" | "json"
+
+function recordBytes(value: unknown): Bytes | null {
+  if (value instanceof Uint8Array) return value
+  if (Array.isArray(value) && value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    return new Uint8Array(value)
+  }
+  if (typeof value !== "string") return null
+  const clean = value.trim().replace(/^<|>$/g, "")
+  if (/^(?:[0-9a-f]{2})+$/i.test(clean)) return new Uint8Array(clean.match(/../g)!.map(pair => parseInt(pair, 16)))
+  try { return fromBase64(clean) } catch { return null }
+}
+
+/** Reads XML/binary plist and WLOC/Device Toolbox JSON without logging private keys. */
+export function parsePairingRecord(input: Bytes | string): { file: PairingFile, udid: string, name: string, hostAltIrk: Bytes | null } {
+  const bytes = typeof input === "string" ? utf8(input) : input
+  if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) throw new Error("pairing file: empty or too large")
+  const text = fromUtf8(bytes)
+  const json = text.trimStart().startsWith("{")
+  const root = json ? JSON.parse(text) : parsePlist(bytes)
+  const dict = asDict(root)
+  const pick = (...keys: string[]) => keys.map(key => dict[key]).find(value => value !== undefined)
+  const publicKey = recordBytes(pick("public_key", "publicKey", "hostPublicKey", "HostPublicKey"))
+  const privateKey = recordBytes(pick("private_key", "privateKey", "hostPrivateSeed", "HostPrivateKey"))
+  const deviceAltIrk = recordBytes(pick("alt_irk", "altIrk", "AltIRK"))
+  const hostAltIrk = recordBytes(pick("host_alt_irk", "hostAltIrk"))
+  const identifier = pick("identifier", "HostID", "hostId", "host_id")
+  const udid = pick("device_udid", "deviceUDID", "DeviceUDID", "UDID", "udid")
+  const name = pick("device_name", "deviceName", "DeviceName", "name")
+  if (publicKey?.length !== 32 || privateKey?.length !== 32 || deviceAltIrk?.length !== 16 ||
+      typeof identifier !== "string" || identifier.length === 0) {
+    throw new Error("pairing file: incomplete host key or device IRK")
+  }
+  if (typeof udid !== "string" || udid.trim().length === 0) throw new Error("pairing file: device UDID is required for installation")
+  if (hostAltIrk !== null && hostAltIrk.length !== 16) throw new Error("pairing file: invalid host IRK")
+  return {
+    file: { publicKey, privateKey, identifier, deviceAltIrk },
+    udid: udid.trim(), name: typeof name === "string" && name.trim() ? name.trim() : "iPhone",
+    hostAltIrk,
+  }
+}
+
+export function exportPairingRecord(file: PairingFile, udid: string, name: string, format: PairingExportFormat): Bytes | string {
+  const dict: PlistDict = { ...pairingFileToPlist(file) }
+  if (udid) dict.device_udid = udid
+  if (name) dict.device_name = name
+  if (format === "binary") return writeBinaryPlist(dict)
+  if (format === "xml") return writeXml(dict)
+  const hex = (bytes: Bytes) => Array.from(bytes).map(byte => byte.toString(16).padStart(2, "0")).join("")
+  return JSON.stringify({
+    identifier: file.identifier, privateKey: hex(file.privateKey), publicKey: hex(file.publicKey),
+    altIrk: file.deviceAltIrk === null ? "" : hex(file.deviceAltIrk), deviceUDID: udid, deviceName: name,
+  }, null, 2)
+}
+
 // MARK: - store
 
 const IDENTITY_KEY = "rpp.host.identity"
@@ -199,6 +254,30 @@ export class PairStore {
 
   save(file: PairingFile): void {
     this.store.set(PAIRING_FILE_KEY, pairingFileToXml(file))
+  }
+
+  /** Keep the host identity and pairing file in sync for pair-verify. */
+  async importRecord(input: Bytes | string): Promise<{ udid: string, name: string }> {
+    const { file, udid, name, hostAltIrk } = parsePairingRecord(input)
+    const previous = this.store.get<StoredIdentity>(IDENTITY_KEY)
+    const sameHost = previous?.identifier === file.identifier && previous.privateKey === toBase64(file.privateKey)
+    const identity: HostIdentity = {
+      publicKey: file.publicKey, privateKey: file.privateKey, identifier: file.identifier,
+      altIrk: hostAltIrk ?? (sameHost && previous !== null ? fromBase64(previous.altIrk) : randomBytes(16)),
+    }
+    const signer = await this.signingKey(identity)
+    const verifier = await this.verifyKey(file.publicKey)
+    const challenge = utf8("sideinstaller-pairing-import")
+    const signature = await crypto.subtle.sign({ name: "Ed25519" }, signer, challenge)
+    if (!await crypto.subtle.verify({ name: "Ed25519" }, verifier, signature, challenge)) {
+      throw new Error("pairing file: public and private keys do not match")
+    }
+    this.store.set<StoredIdentity>(IDENTITY_KEY, {
+      publicKey: toBase64(file.publicKey), privateKey: toBase64(file.privateKey),
+      identifier: file.identifier, altIrk: toBase64(identity.altIrk),
+    })
+    this.save(file)
+    return { udid, name }
   }
 
   /** True once a device has completed pair-setup against us. */

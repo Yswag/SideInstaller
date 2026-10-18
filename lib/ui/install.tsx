@@ -193,6 +193,36 @@ function ProgressBar({ progress, tint, fill }: {
 
 // MARK: - Page pieces
 
+/** Keep a private copy of the picked IPA for the installation step. */
+let importing = false
+async function importIpa(): Promise<void> {
+  if (importing || engine.isRunning) return
+  importing = true
+  try {
+    const [path] = await DocumentPicker.pickFiles({ types: ["public.data"], allowsMultipleSelection: false })
+    if (path === undefined || engine.isRunning) return
+    const name = path.split("/").pop() ?? ""
+    if (!/\.ipa$/i.test(name)) {
+      await Dialog.alert(t("install.importWrongExtension", { name }))
+      return
+    }
+    const copy = `${FileManager.temporaryDirectory}/sideinstaller-import-${Date.now()}.ipa`
+    await FileManager.copyFile(path, copy)
+    const stat = FileManager.statSync(copy)
+    if (stat.size <= 0) {
+      FileManager.removeSync(copy)
+      await Dialog.alert(t("install.importInvalid"))
+      return
+    }
+    if (engine.isRunning || engine.installSource !== "import") FileManager.removeSync(copy)
+    else engine.setImportedIpa({ path: copy, bytes: stat.size }, name)
+  } catch (error) {
+    await Dialog.alert(t("install.importFailed", { message: error instanceof Error ? error.message : String(error) }))
+  } finally {
+    importing = false
+  }
+}
+
 /** What is being installed: which build, and which release track. */
 function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () => void }) {
   return (
@@ -207,26 +237,38 @@ function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () 
           title={t("tab.install")}
           value={engine.installSource}
           onChanged={(value: unknown) => {
-            engine.setInstallSource(value as InstallSource)
-            onChanged()
+            engine.setInstallSource(value as InstallSource | "import")
+            if (value !== "import") onChanged()
           }}
           disabled={disabled}
         >
           {INSTALL_SOURCES.map(id => <Text key={id} tag={id}>{buildDisplayName(id)}</Text>)}
+          <Text tag="import">{t("install.import")}</Text>
         </Picker>
 
-        <Picker
-          title={t("install.channel")}
-          value={engine.releaseChannel}
-          onChanged={(value: unknown) => {
-            engine.setReleaseChannel(value as ReleaseChannel)
-            onChanged()
-          }}
-          disabled={disabled}
-          pickerStyle="segmented"
-        >
-          {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
-        </Picker>
+        {engine.installSource === "import"
+          ? <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            <HStack frame={{ maxWidth: "infinity" }}>
+              <Spacer />
+              <Button title={t("install.importFile")} disabled={disabled} action={() => { void importIpa() }} />
+              <Spacer />
+            </HStack>
+            {engine.importedFileName !== null
+              ? <Text font="footnote" foregroundStyle="secondaryLabel">{engine.importedFileName}</Text>
+              : null}
+          </VStack>
+          : <Picker
+            title={t("install.channel")}
+            value={engine.releaseChannel}
+            onChanged={(value: unknown) => {
+              engine.setReleaseChannel(value as ReleaseChannel)
+              onChanged()
+            }}
+            disabled={disabled}
+            pickerStyle="segmented"
+          >
+            {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
+          </Picker>}
       </VStack>
     </PanelCard>
   )
@@ -366,6 +408,7 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   // never change, so nothing else would rebuild it when the catalogue arrives.
   useLiveTick()
   const source = engine.installSource
+  if (source === "import") return null
   const channel = engine.releaseChannel
   const catalog = engine.catalogOf(source)
   const loading = engine.catalogLoading === source
@@ -458,7 +501,7 @@ function AdvancedSection({ expanded, onToggle, running }: {
           frame={{ maxWidth: "infinity", alignment: "leading" }}
           transition={CARD_APPEAR}
         >
-          <VersionPicker disabled={running} />
+          {engine.installSource !== "import" ? <VersionPicker disabled={running} /> : null}
         </VStack>
         : null}
     </VStack>
@@ -522,11 +565,15 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
 
   // What the button names, and the label both buttons carry.
   const chosenVersion = engine.selectedVersion
-  const targetName = chosenVersion === undefined
-    ? shortName(engine.installSource)
-    : `${shortName(engine.installSource)} ${versionTitle(chosenVersion)}`
+  const targetName = engine.installSource === "import"
+    ? engine.importedFileName ?? t("install.import")
+    : chosenVersion === undefined
+      ? shortName(engine.installSource)
+      : `${shortName(engine.installSource)} ${versionTitle(chosenVersion)}`
   const installLabel = allDone ? t("button.allDone") : t("install.cta", { name: targetName })
-  const loadCatalog = () => { void engine.loadCatalog(engine.installSource) }
+  const loadCatalog = () => {
+    if (engine.installSource !== "import") void engine.loadCatalog(engine.installSource)
+  }
 
   // The prompt a milestone raises: the pairing step's while it runs, the finished run's once it is
   // over. What the finished one names comes from what the steps stored, so the popup is rebuilt from
@@ -612,7 +659,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                 expanded={expanded}
                 onToggle={() => stepsExpanded.setValue(!expanded)}
                 label={installLabel}
-                enabled={nextStep !== null && !running}
+                enabled={nextStep !== null && !running && (engine.installSource !== "import" || engine.importedFileName !== null)}
                 onInstall={() => { void engine.runAll() }}
               />
             </VStack>
@@ -623,25 +670,27 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                   title={installLabel}
                   systemImage={allDone ? "checkmark.circle.fill" : "square.and.arrow.down.fill"}
                   action={() => { void engine.runAll() }}
-                  disabled={nextStep === null}
+                  disabled={nextStep === null || (engine.installSource === "import" && engine.importedFileName === null)}
                   fill={allDone ? tintGradient(OK) : BRAND}
                   glow={allDone ? OK : ACCENT}
                 />
               </VStack>
               : null}
 
-            <VStack {...box(cascade + 2)}>
-              <AdvancedSection
-                expanded={advanced}
-                onToggle={() => {
-                  const open = !advanced
-                  advancedExpanded.setValue(open)
-                  // The list is fetched when the section is opened, rather than on every render.
-                  if (open) loadCatalog()
-                }}
-                running={running}
-              />
-            </VStack>
+            {engine.installSource !== "import"
+              ? <VStack {...box(cascade + 2)}>
+                <AdvancedSection
+                  expanded={advanced}
+                  onToggle={() => {
+                    const open = !advanced
+                    advancedExpanded.setValue(open)
+                    // The list is fetched when the section is opened, rather than on every render.
+                    if (open) loadCatalog()
+                  }}
+                  running={running}
+                />
+              </VStack>
+              : null}
           </VStack>
         </ScrollView>
 
