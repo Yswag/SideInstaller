@@ -135,8 +135,9 @@ export async function ensureSigningIdentity(
           "https://developer.apple.com/account/resources/certificates and run this again.",
         )
       }
-      // 7252 from here means the chosen serial is not an iOS certificate, which the picker is in a
-      // better position to fix than any retry loop: the error is left to travel.
+      // A 7252 from here means the serial is not in the listing at all — already revoked, by this
+      // app or another one — and `revokeCertificate` has already tried deleting it by id. Nothing
+      // about the picker would help, so the error is left to travel.
       await client.revokeCertificate(teamId, serial)
       continue
     }

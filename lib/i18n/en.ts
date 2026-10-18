@@ -38,6 +38,7 @@ export const en = {
   "settings.log.count": "Activity Log ({count})",
 
   "button.close": "Close",
+  "button.cancel": "Cancel",
   "button.settings": "Settings",
   "button.done": "Done",
   "button.continue": "Continue — {title}",
@@ -248,6 +249,40 @@ export const en = {
   "tool.pairing": "Pairing",
   "tool.certificates": "Certificates",
   "tool.entitlements": "Entitlements",
+
+  "certs.load": "Load certificates",
+  "certs.refresh": "Refresh",
+  "certs.signingIn": "Signing in",
+  "certs.refreshing": "Refreshing",
+  "certs.count": "{count} certificate(s)",
+  "certs.team": "team: {name} ({teamId})",
+  "certs.unnamed": "Unnamed certificate",
+  "certs.expired": "Expired",
+  "certs.expires": "Expires {date}",
+  "certs.empty.title": "No certificates",
+  "certs.empty.body": "This Apple ID has no development certificates to revoke.",
+  "certs.revoke": "Revoke",
+  "certs.revoking": "Revoking",
+  "certs.revoke.title": "Revoke this certificate?",
+  "certs.revoke.message":
+    "“{name}” will be revoked. Apps already signed with it will stop launching on every device. " +
+    "This can't be undone.",
+  "certs.noAccount": "No Apple ID saved. Add one in Settings › Account.",
+  "certs.noSession": "The session for {email} cannot be used to list certificates.",
+  "certs.signInFailed": "Signing in as {email} did not work — Apple's own message is in the activity log.",
+  "certs.noTeams":
+    "This Apple ID is on no team, so it has no certificates. Accept the free developer agreement at " +
+    "developer.apple.com, then try again.",
+  "certs.noSerial": "This certificate has no serial number, so it can't be revoked.",
+  "certs.listFailed": "Listing certificates failed: {message}",
+  "certs.revokeFailed": "Revoke failed: {message}",
+  "certs.log.loading": "Certificates: loading…",
+  "certs.log.sessionFailed": "Certificates: the saved session did not work ({message})",
+  "certs.log.signingIn": "Certificates: signing in as {email}…",
+  "certs.log.team": "Certificates: team {name} ({teamId})",
+  "certs.log.listed": "Certificates: {count} iOS development certificate(s).",
+  "certs.log.revoking": "Certificates: revoking {name} ({serial})…",
+  "certs.log.revoked": "Certificates: revoked {name}.",
 
   "pairing.file": "Pairing file",
   "pairing.fileReady": "Pairing file ready",

@@ -6,6 +6,7 @@ import {
   Spacer, Text, VStack, ZStack, useObservable, useEffect, type VirtualNode,
 } from "scripting"
 import { t, type TranslationKey } from "../i18n"
+import { CertsPage } from "./certs"
 import { useLiveTick } from "./engine"
 import { PairingPage } from "./pairing"
 import { pageToolbar } from "./toolbar"
@@ -13,7 +14,6 @@ import { AppBackground, BRAND, DARK_SCHEME, PanelCard, ROUNDED, cascadeProps } f
 
 /** The tool pages that are not ported yet, in the app's order. */
 const PLANNED: { systemImage: string, titleKey: TranslationKey }[] = [
-  { systemImage: "checkmark.seal", titleKey: "tool.certificates" },
   { systemImage: "list.bullet.rectangle", titleKey: "tool.entitlements" },
 ]
 
@@ -130,8 +130,16 @@ export function ToolsPage({ onSettings }: { onSettings: () => void }) {
               />
             </VStack>
 
+            <VStack {...box(2)}>
+              <ToolLink
+                systemImage="checkmark.seal"
+                title={t("tool.certificates")}
+                destination={<CertsPage onSettings={onSettings} />}
+              />
+            </VStack>
+
             {PLANNED.map((tool, index) => (
-              <VStack key={tool.titleKey} {...box(index + 2)}>
+              <VStack key={tool.titleKey} {...box(index + 3)}>
                 <ToolRow systemImage={tool.systemImage} title={t(tool.titleKey)} />
               </VStack>
             ))}

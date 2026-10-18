@@ -4,7 +4,7 @@ import { PlistDict, str } from "../util"
 import { AnisetteServer } from "./anisette"
 import {
   AppleHttpError, AppleRequest, AppleResponse, HeaderMap, HeaderSource, PortalError, bytesField,
-  checkPortalResult, dictField, intField, listField, parseBarePlist, requireStr, send, xmlBytes,
+  checkPortalResult, dateField, dictField, intField, listField, parseBarePlist, requireStr, send, xmlBytes,
 } from "./http"
 
 export const DEV_HOST = "developerservices2.apple.com"
@@ -108,6 +108,8 @@ export interface DeveloperCertificate {
   content: Bytes | null
   /** `ios`, `mac`, … — the platform segment the endpoint was called under filters nothing. */
   platform: string
+  /** When Apple stops honouring it, or null when the listing left it out. */
+  expirationDate: Date | null
 }
 
 export interface RegisteredDevice {
@@ -292,13 +294,13 @@ export class PortalClient {
   // MARK: - certificates
 
   /**
-   * Every development certificate on the team, as the portal lists them.
+   * Every development certificate on the team, cross-platform ones included.
    *
-   * `listAllDevelopmentCerts` also returns the cross-platform "Apple Development" certificates
-   * Xcode makes, and only the iOS ones can sign an iOS bundle. The filter matches the reference
-   * implementations': the platform field, else the type's platform, else assume iOS.
+   * Only some of these can sign an iOS bundle, so a caller that wants to sign takes
+   * `listCertificates` instead. Revoking needs this unfiltered view: a certificate Apple refuses to
+   * revoke by serial is usually one of the cross-platform ones.
    */
-  async listCertificates(teamId: string): Promise<DeveloperCertificate[]> {
+  async listAllDevelopmentCertificates(teamId: string): Promise<DeveloperCertificate[]> {
     const entries = await this.action("listAllDevelopmentCerts", { teamId }, "certificates")
     const out: DeveloperCertificate[] = []
     for (const entry of Array.isArray(entries) ? entries : []) {
@@ -307,7 +309,6 @@ export class PortalClient {
       const type = dictField(cert, "certificateType")
       const platform = str(cert, "certificatePlatform")
         ?? (type === undefined ? undefined : str(type, "platform")) ?? "ios"
-      if (platform.toLowerCase() !== "ios") continue
       out.push({
         name: str(cert, "name") ?? "",
         certificateId: str(cert, "certificateId") ?? null,
@@ -316,9 +317,22 @@ export class PortalClient {
         machineName: str(cert, "machineName") ?? null,
         content: bytesField(cert, "certContent") ?? null,
         platform,
+        expirationDate: dateField(cert, "expirationDate") ?? null,
       })
     }
     return out
+  }
+
+  /**
+   * The ones that can sign an iOS bundle: the cross-platform "Apple Development" certificates
+   * Xcode makes are not all usable here.
+   *
+   * The filter matches the reference implementations': the platform field, else the type's
+   * platform, else assume iOS.
+   */
+  async listCertificates(teamId: string): Promise<DeveloperCertificate[]> {
+    const all = await this.listAllDevelopmentCertificates(teamId)
+    return all.filter(certificate => certificate.platform.toLowerCase() === "ios")
   }
 
   /**
@@ -345,7 +359,45 @@ export class PortalClient {
    * apps this project never touched. The caller is expected to have asked a person first.
    */
   async revokeCertificate(teamId: string, serialNumber: string): Promise<void> {
-    await this.call("revokeDevelopmentCert", { teamId, serialNumber })
+    try {
+      await this.call("revokeDevelopmentCert", { teamId, serialNumber })
+      return
+    } catch (error) {
+      // 7252 …: the per-platform endpoint only revokes its own kind of certificate, and the
+      // cross-platform "Apple Development" ones Xcode makes are not it. Those are deleted by id
+      // instead. A serial the team does not hold at all is a real refusal, and Apple's stands.
+      if (!(error instanceof PortalError) || error.code !== 7252) throw error
+      const wanted = serialNumber.toLowerCase()
+      const listed = await this.listAllDevelopmentCertificates(teamId)
+      const match = listed.find(certificate => (certificate.serialNumber ?? "").toLowerCase() === wanted)
+      if (match === undefined || match.certificateId === null) throw error
+      await this.deleteCertificate(teamId, match.certificateId)
+    }
+  }
+
+  /**
+   * Deletes one certificate by id, whatever kind it is.
+   *
+   * Xcode's `services/v1` is a different API from the `.action` endpoints: it is always POSTed,
+   * the real method rides in `X-HTTP-Method-Override`, the query goes in the body, and both sides
+   * speak JSON.
+   */
+  async deleteCertificate(teamId: string, certificateId: string): Promise<void> {
+    const url = `${DEV_BASE}/services/v1/certificates/${certificateId}`
+    const headers = this.headers(false)
+    headers["Content-Type"] = "application/vnd.api+json"
+    headers["Accept"] = "application/vnd.api+json"
+    headers["X-HTTP-Method-Override"] = "DELETE"
+    const response = await this.transport({
+      method: "POST",
+      url,
+      headers,
+      json: { urlEncodedQueryParams: `teamId=${teamId}` },
+      timeoutSeconds: 60,
+      label: `portal certificates/${certificateId}`,
+    }, this.anisette)
+    // A delete answers 204 with no content; anything else is Apple refusing it.
+    if (response.status !== 200 && response.status !== 204) throw new AppleHttpError(response.status, url)
   }
 
   // MARK: - devices

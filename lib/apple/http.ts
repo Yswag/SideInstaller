@@ -202,6 +202,15 @@ export function listField(dict: PlistDict, key: string): PlistValue[] | undefine
   return Array.isArray(value) ? value : undefined
 }
 
+/**
+ * A plist `<date>`, which the parser hands back as a `Date`. Certificate expiries arrive this way,
+ * and the XML form is the same instant in UTC, so no second parse is needed.
+ */
+export function dateField(dict: PlistDict, key: string): Date | undefined {
+  const value = dict[key]
+  return value instanceof Date ? value : undefined
+}
+
 export function requireStr(dict: PlistDict, key: string, what: string): string {
   const value = str(dict, key)
   if (value === undefined) throw new Error(`${what} is missing its '${key}'`)
