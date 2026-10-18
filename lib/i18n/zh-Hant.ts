@@ -337,11 +337,20 @@ export const zhHant: Catalog = {
   "apps.nothingToRefresh": "這裡沒有你用目前團隊簽的 App，所以沒有東西可以刷新。",
   "apps.refreshNoTeam": "請先登入並選好團隊——刷新要用當初簽這個 App 的帳號重新切描述檔。",
   "apps.refreshBegin": "開始刷新 {count} 個 App…",
+  "apps.session": "使用 {email} 已存的登入。",
+  "apps.listing": "這個帳號列了 {count} 個 App ID。",
+  "apps.address": "裝置在 {address} 連得上。",
   "apps.refreshing": "正在刷新 {name}…",
   "apps.refreshed": "{name} 已刷新——七天重新開始算。",
   "apps.refreshFailed": "{name}：{message}",
   "apps.refreshAborted": "刷新中斷了：{message}",
   "apps.refreshDone": "已刷新 {done}／{total} 個 App。",
+  "apps.reflectionNeeded":
+    "現在連不到裝置，而從「捷徑」啟動的刷新不會自己拉 VPN。先開一次 SideInstaller、確認 VPN（或代理工具）已連上，再執行一次。",
+  "intent.done": "已刷新 {refreshed}／{total} 個 App。",
+  "intent.none": "沒有符合「{wanted}」的 App。",
+  "intent.timeout":
+    "刷新沒有在時間內完成。背景執行需要 VPN（或代理工具）已經連上——先開一次 SideInstaller，再試一次。",
   "apps.appIdMissing": "這個帳號上已經沒有 App ID {identifier}，所以切不出描述檔。",
   "apps.stopping": "跑完目前這個 App 就停。",
 

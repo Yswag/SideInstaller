@@ -337,11 +337,20 @@ export const zhHans: Catalog = {
   "apps.nothingToRefresh": "这里没有你用当前团队签名的 App，因此没有可刷新的内容。",
   "apps.refreshNoTeam": "请先登录并选好团队——刷新要用当初签署这个 App 的账号重新签发描述文件。",
   "apps.refreshBegin": "开始刷新 {count} 个 App…",
+  "apps.session": "使用 {email} 已保存的登录。",
+  "apps.listing": "这个账号列了 {count} 个 App ID。",
+  "apps.address": "设备在 {address} 可连接。",
   "apps.refreshing": "正在刷新 {name}…",
   "apps.refreshed": "{name} 已刷新——七天重新开始计算。",
   "apps.refreshFailed": "{name}：{message}",
   "apps.refreshAborted": "刷新中断了：{message}",
   "apps.refreshDone": "已刷新 {done}／{total} 个 App。",
+  "apps.reflectionNeeded":
+    "现在连不到设备，而从「快捷指令」启动的刷新不会自己拉起 VPN。先开一次 SideInstaller、确认 VPN（或代理工具）已连上，再执行一次。",
+  "intent.done": "已刷新 {refreshed}／{total} 个 App。",
+  "intent.none": "没有符合「{wanted}」的 App。",
+  "intent.timeout":
+    "刷新没有在时间内完成。后台执行需要 VPN（或代理工具）已经连上——先开一次 SideInstaller，再试一次。",
   "apps.appIdMissing": "该账号上已经没有 App ID {identifier}，因此无法签发描述文件。",
   "apps.stopping": "跑完当前这个 App 就停。",
 

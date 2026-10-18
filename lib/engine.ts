@@ -201,6 +201,27 @@ export interface RefreshJob {
   reason: string
 }
 
+/** How a run is run. */
+export interface RefreshOptions {
+  /**
+   * Leave the reflection alone: what a Shortcut needs, since nobody is in front of the app to
+   * answer for a VPN, and a run that starts one behind a shortcut is a surprise. The address has to
+   * be live already, and a run without one fails with a message saying so.
+   */
+  background?: boolean
+}
+
+/** What a run did, for a caller that is not the page (a Shortcut). */
+export interface RefreshSummary {
+  ok: boolean
+  /** How many apps the run meant to renew. */
+  total: number
+  /** How many of them now have a new profile. */
+  refreshed: number
+  /** Why nothing happened, or the run's failure; null when every app was renewed. */
+  message: string | null
+}
+
 export class Engine {
   readonly steps: StepDefinition[]
   private readonly t: Translate
@@ -540,18 +561,22 @@ export class Engine {
    * Renews the profile of each app this account signed, one app at a time.
    *
    * `bundleIds` narrows the run to those apps. Stopping takes effect between apps: a profile install
-   * is one request and is not interrupted.
+   * is one request and is not interrupted. The summary is for a caller that cannot read the page — a
+   * Shortcut runs it with `options.background`.
    */
-  async refreshApps(bundleIds?: string[]): Promise<void> {
+  async refreshApps(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
+    const nothing = (key: TranslationKey): RefreshSummary => ({
+      ok: false, total: 0, refreshed: 0, message: this.t(key),
+    })
     if (this.refreshing || this.isRunning) {
       this.say("log.busy", undefined, "warn")
-      return
+      return nothing("log.busy")
     }
     const email = this.savedAccount ?? ""
     const teamId = loadTeam(email)
     if (email === "" || teamId === "") {
       this.say("apps.refreshNoTeam", undefined, "warn")
-      return
+      return nothing("apps.refreshNoTeam")
     }
     const refreshable = this.refreshableApps
     const targets = bundleIds === undefined
@@ -559,7 +584,7 @@ export class Engine {
       : refreshable.filter(record => bundleIds.includes(record.identifier))
     if (targets.length === 0) {
       this.say("apps.nothingToRefresh", undefined, "warn")
-      return
+      return nothing("apps.nothingToRefresh")
     }
 
     this.refreshing = true
@@ -581,15 +606,24 @@ export class Engine {
     }
 
     let done = 0
+    let firstFailure: string | null = null
     try {
       // One session and one device link for the whole run: the portal is rate-limited, and a tunnel
       // allows four connections at a time.
       const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
       const client = await openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
       if (client === null) throw new StepError("identity.noSession", { email })
+      this.say("apps.session", { email })
       const listed = await client.listAppIds(teamId)
+      this.say("apps.listing", { count: listed.appIds.length })
 
-      const address = await reflectionForDevice(this.context())
+      const address = options.background === true
+        // Nobody is in front of the app to answer for a VPN, so a background run uses whatever is
+        // already live and says so when nothing is.
+        ? await liveReflectionAddress()
+        : await reflectionForDevice(this.context())
+      if (address.length === 0) throw new StepError("apps.reflectionNeeded")
+      this.say("apps.address", { address })
       const device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
       try {
         for (const [index, job] of this.jobs.entries()) {
@@ -605,6 +639,7 @@ export class Engine {
           } catch (error) {
             const reason = this.describe(error)
             setJob(index, { state: "failed", reason })
+            if (firstFailure === null) firstFailure = `${job.name}: ${reason}`
             this.say("apps.refreshFailed", { name: job.name, message: reason }, "error")
           }
         }
@@ -614,6 +649,7 @@ export class Engine {
     } catch (error) {
       // Failing before the loop is the run's failure, not one app's.
       const reason = this.describe(error)
+      if (firstFailure === null) firstFailure = reason
       this.jobs = this.jobs.map(job => job.state === "pending" ? { ...job, state: "failed", reason } : job)
       this.say("apps.refreshAborted", { message: reason }, "error")
     } finally {
@@ -622,6 +658,7 @@ export class Engine {
     }
 
     this.say("apps.refreshDone", { done, total: this.jobs.length }, done === this.jobs.length ? "ok" : "warn")
+    return { ok: done === this.jobs.length, total: this.jobs.length, refreshed: done, message: firstFailure }
   }
 
   /** Stops the run after the app being refreshed; a profile install is not interrupted. */
@@ -1330,6 +1367,20 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
     await new Promise<void>(resolve => { setTimeout(() => resolve(), intervalMs) })
   }
   return null
+}
+
+/**
+ * The address the device is reachable at right now, without bringing anything up.
+ *
+ * A run started by a Shortcut has nobody in front of the app to answer for a VPN, so it uses this:
+ * whatever is live is used, and an empty answer means the run fails with a message instead of
+ * starting a tunnel behind a shortcut.
+ */
+export async function liveReflectionAddress(): Promise<string> {
+  const connection = loadConnectionSettings()
+  if (connection.source === "proxyApp") return connection.host
+  const local = await readLocalDevState()
+  return local === null ? "" : reflectedAddressOf(local)
 }
 
 /**

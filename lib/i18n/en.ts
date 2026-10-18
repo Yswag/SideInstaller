@@ -358,11 +358,22 @@ export const en = {
     "Sign in and pick a team first — a refresh has to cut the profile again from the account that " +
     "signed the app.",
   "apps.refreshBegin": "Refreshing {count} app(s)…",
+  "apps.session": "Using the saved session for {email}.",
+  "apps.listing": "The account lists {count} App ID(s).",
+  "apps.address": "Device reachable at {address}.",
   "apps.refreshing": "Refreshing {name}…",
   "apps.refreshed": "{name} is refreshed — the seven days start again now.",
   "apps.refreshFailed": "{name}: {message}",
   "apps.refreshAborted": "The refresh stopped: {message}",
   "apps.refreshDone": "Refreshed {done} of {total} app(s).",
+  "apps.reflectionNeeded":
+    "The device is not reachable right now, and a refresh started from Shortcuts does not bring the " +
+    "VPN up. Open SideInstaller once with the VPN (or your proxy app) connected, then run this again.",
+  "intent.done": "Refreshed {refreshed} of {total} app(s).",
+  "intent.none": "No app here matches “{wanted}”.",
+  "intent.timeout":
+    "The refresh did not finish in time. A background run needs the VPN (or your proxy app) already " +
+    "connected — open SideInstaller once and try again.",
   "apps.appIdMissing":
     "The App ID {identifier} is not on this account any more, so there is no profile to cut for it.",
   "apps.stopping": "Stopping after this app.",
