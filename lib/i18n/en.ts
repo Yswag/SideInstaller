@@ -177,7 +177,7 @@ export const en = {
     "Run the step again and leave for Settings only after the island shows the code.",
   "activity.pair.refused": "The system refused the card ({message}), so the code is only in this log.",
 
-  "step.install.title": "Install SideStore",
+  "step.install.title": "Install {name}",
   "step.install.summary": "Sign the IPA, then install it over the device link",
   "install.noReflection":
     "The reflection is not active and did not come back up, so there is nothing to reach the device " +

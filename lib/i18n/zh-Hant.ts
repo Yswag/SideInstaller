@@ -173,7 +173,7 @@ export const zhHant: Catalog = {
     "App 已經在背景時就來不及升起卡片了，所以驗證碼只在這份日誌裡。請再跑一次這個步驟，等動態島出現驗證碼後再去「設定」。",
   "activity.pair.refused": "系統拒絕了這張卡片（{message}），所以驗證碼只在這份日誌裡。",
 
-  "step.install.title": "安裝 SideStore",
+  "step.install.title": "安裝 {name}",
   "step.install.summary": "把 IPA 簽好，再從裝置連線裝上去",
   "install.noReflection": "反射沒有回復，所以連不到裝置。請重新啟動 VPN（或重跑第一個步驟）再試一次。",
   "install.reflectionGone": "反射已經不是 active 了（{status}，先前是 {address}）。連裝置之前先把它重新拉起來。",

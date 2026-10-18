@@ -2,8 +2,8 @@
 // whatever the run is waiting on, the call to action that grows into the run's progress card, the
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
-  Button, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
-  RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, useObservable, useEffect,
+  Button, Circle, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
+  RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, gradient, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
 import { reflectionState, type ReflectionState, type StepDefinition, type StepState } from "../engine"
@@ -58,30 +58,88 @@ function glyphColor(state: StepState): Color {
   return "white"
 }
 
-/** Status circle for a step. The running step gets a halo that pulses out of it. */
-function StepNode({ state }: { state: StepState }) {
-  const live = state === "running"
+/** Breathing pulse node with animated ripple for the running step. */
+function PulseNode() {
+  const pulsing = useObservable(false)
+  useEffect(() => {
+    pulsing.setValue(true)
+  }, [])
+
   return (
     <ZStack frame={{ width: 28, height: 28 }}>
-      <Rectangle
+      {/* 向外擴散的外圈光暈漣漪 */}
+      <Circle
+        frame={{ width: 28, height: 28 }}
+        fill="clear"
+        overlay={
+          <Circle
+            stroke={{
+              shapeStyle: withAlpha(ACCENT, 0.75),
+              strokeStyle: { lineWidth: 1.5 },
+            }}
+          />
+        }
+        scaleEffect={pulsing.value ? 1.55 : 1}
+        opacity={pulsing.value ? 0 : 0.75}
+        animation={{ animation: Animation.smooth({ duration: 0.9 }).repeatForever(true), value: pulsing.value }}
+      />
+
+      {/* 靜態外框底 */}
+      <Circle
+        frame={{ width: 28, height: 28 }}
+        fill="clear"
+        overlay={
+          <Circle
+            stroke={{
+              shapeStyle: ACCENT,
+              strokeStyle: { lineWidth: 1.5 },
+            }}
+          />
+        }
+      />
+
+      {/* 中心呼吸發光藍點 */}
+      <Circle
+        frame={{ width: 10, height: 10 }}
+        fill="#38BDF8"
+        shadow={{ color: ACCENT, radius: 8 }}
+        scaleEffect={pulsing.value ? 1.25 : 0.75}
+        animation={{ animation: Animation.smooth({ duration: 0.9 }).repeatForever(true), value: pulsing.value }}
+      />
+    </ZStack>
+  )
+}
+
+/** Status circle for a step. The running step gets an elegant breathing pulse core and ripple. */
+function StepNode({ state }: { state: StepState }) {
+  if (state === "running") {
+    return <PulseNode />
+  }
+
+  return (
+    <ZStack frame={{ width: 28, height: 28 }}>
+      <Circle
+        fill={nodeFill(state)}
+        frame={{ width: 28, height: 28 }}
+      />
+      <Circle
         fill="clear"
         frame={{ width: 28, height: 28 }}
-        clipShape={ROUNDED(14)}
-        overlay={<RoundedRectangle {...ROUNDED(14)} stroke={{ shapeStyle: withAlpha(ACCENT, 0.75), strokeStyle: { lineWidth: 2 } }} />}
-        scaleEffect={live ? 1.5 : 1}
-        opacity={live ? 0 : 0.75}
-        animation={{ animation: Animation.smooth({ duration: 0.8 }).repeatForever(true), value: live }}
+        overlay={
+          <Circle
+            stroke={{
+              shapeStyle: nodeStroke(state),
+              strokeStyle: { lineWidth: 1.5 },
+            }}
+          />
+        }
       />
-      <Rectangle fill={nodeFill(state)} frame={{ width: 28, height: 28 }} clipShape={ROUNDED(14)} />
-      <Rectangle
-        fill="clear"
-        frame={{ width: 28, height: 28 }}
-        clipShape={ROUNDED(14)}
-        overlay={<RoundedRectangle {...ROUNDED(14)} stroke={{ shapeStyle: nodeStroke(state), strokeStyle: { lineWidth: 1.5 } }} />}
+      <Image
+        systemName={nodeGlyph(state)}
+        font={13}
+        fontWeight="bold"
+        foregroundStyle={glyphColor(state)}
       />
-      {live
-        ? <ProgressView />
-        : <Image systemName={nodeGlyph(state)} font={13} fontWeight="bold" foregroundStyle={glyphColor(state)} />}
     </ZStack>
   )
 }
@@ -97,6 +155,20 @@ export function StepBadge({ state }: { state: StepState }) {
       {t("state.blocked")}
     </Text>
   )
+}
+
+function targetShortName(): string {
+  if (engine.installSource === "import") {
+    return engine.importedFileName ?? t("install.import")
+  }
+  return shortName(engine.installSource)
+}
+
+function stepTitle(step: StepDefinition): string {
+  if (step.id === "install") {
+    return t("step.install.title", { name: targetShortName() })
+  }
+  return t(step.titleKey)
 }
 
 /** One row of the timeline: a status node, the step, and its detail line. */
@@ -131,7 +203,7 @@ function StepRow({ step, state, detail, isLast }: {
             fontWeight={state === "pending" ? "regular" : "medium"}
             foregroundStyle={state === "pending" ? "secondaryLabel" : "label"}
           >
-            {t(step.titleKey)}
+            {stepTitle(step)}
           </Text>
           <Spacer />
           <StepBadge state={state} />
@@ -155,7 +227,7 @@ function CurrentStepRow({ step, state, index, total }: {
     <HStack spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }} padding={{ vertical: 9 }}>
       <StepNode state={state} />
       <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Text font="subheadline" fontWeight="medium" lineLimit={1}>{t(step.titleKey)}</Text>
+        <Text font="subheadline" fontWeight="medium" lineLimit={1}>{stepTitle(step)}</Text>
         <Text font="caption2" foregroundStyle="secondaryLabel">{t("install.stepOf", { index, total })}</Text>
       </VStack>
       <Spacer />
@@ -166,24 +238,48 @@ function CurrentStepRow({ step, state, index, total }: {
 
 // MARK: - Progress
 
-/** Gradient bar for the run: a lit fill over the track. */
-function ProgressBar({ progress, tint, fill }: {
+function progressFill(tint: Color): ShapeStyle {
+  if (tint === ACCENT) {
+    return gradient("linear", {
+      colors: ["#38BDF8", "#2563EB"],
+      startPoint: { x: 0, y: 0.5 },
+      endPoint: { x: 1, y: 0.5 },
+    })
+  }
+  if (tint === OK) {
+    return gradient("linear", {
+      colors: ["#34D399", "#059669"],
+      startPoint: { x: 0, y: 0.5 },
+      endPoint: { x: 1, y: 0.5 },
+    })
+  }
+  if (tint === ERROR) {
+    return gradient("linear", {
+      colors: ["#F87171", "#DC2626"],
+      startPoint: { x: 0, y: 0.5 },
+      endPoint: { x: 1, y: 0.5 },
+    })
+  }
+  return tintGradient(tint)
+}
+
+/** Gradient bar for the run: a slim illuminated fill over a deep translucent track. */
+function ProgressBar({ progress, tint }: {
   progress: number
   tint: Color
-  fill: ShapeStyle
 }) {
   const clamped = Math.max(0.03, Math.min(1, progress))
   return (
     <VStack
       spacing={0}
-      frame={{ maxWidth: "infinity", height: 12, alignment: "leading" }}
-      background={<RoundedRectangle {...ROUNDED(6)} fill="tertiarySystemFill" />}
-      clipShape={ROUNDED(6)}
+      frame={{ maxWidth: "infinity", height: 7, alignment: "leading" }}
+      background={<RoundedRectangle {...ROUNDED(3.5)} fill="rgba(255, 255, 255, 0.08)" />}
+      clipShape={ROUNDED(3.5)}
     >
       <Rectangle
-        fill={fill}
+        fill={progressFill(tint)}
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-        shadow={{ color: withAlpha(tint, 0.5), radius: 9 }}
+        shadow={{ color: withAlpha(tint, 0.65), radius: 8 }}
         scaleEffect={{ x: clamped, y: 1, anchor: { x: 0, y: 0.5 } }}
         animation={{ animation: Animation.smooth({ duration: 0.45 }), value: clamped }}
       />
@@ -300,7 +396,7 @@ function RequirementCallout({ step, state }: { step: StepDefinition, state: Step
       <HStack alignment="top" spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <Image systemName={glyph} font="title2" foregroundStyle={tint} />
         <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font="subheadline" fontWeight="semibold">{t(step.titleKey)}</Text>
+          <Text font="subheadline" fontWeight="semibold">{stepTitle(step)}</Text>
           <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
             {engine.detailOf(step.id)}
           </Text>
@@ -336,12 +432,14 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
       clipShape={ROUNDED(22)}
       transition={SURFACE_SWAP}
       {...cardSurface(22)}
+      overlay={<RoundedRectangle {...ROUNDED(22)} stroke={{ shapeStyle: withAlpha(tint, 0.38), strokeStyle: { lineWidth: 1 } }} />}
+      shadow={{ color: withAlpha(tint, 0.22), radius: 18, x: 0, y: 4 }}
     >
       <VStack alignment="leading" spacing={16} frame={{ maxWidth: "infinity", alignment: "leading" }} padding={18}>
-        <HStack spacing={10} frame={{ maxWidth: "infinity" }}>
-          <Text font="headline">{t("install.running")}</Text>
+        <HStack spacing={12} frame={{ maxWidth: "infinity" }}>
+          <Text font="headline" fontWeight="bold">{finished ? t("install.finished") : failed ? t("state.failed") : t("install.running")}</Text>
           <Spacer />
-          <Text font="headline" monospacedDigit foregroundStyle={tint}>{`${Math.round(progress * 100)}%`}</Text>
+          <Text font="headline" fontWeight="bold" monospacedDigit foregroundStyle={tint}>{`${Math.round(progress * 100)}%`}</Text>
           <Button action={onToggle}>
             <CircleChip>
               <DisclosureChevron expanded={expanded} />
@@ -349,7 +447,7 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
           </Button>
         </HStack>
 
-        <ProgressBar progress={progress} tint={tint} fill={tintGradient(tint)} />
+        <ProgressBar progress={progress} tint={tint} />
 
         <VStack spacing={0} frame={{ maxWidth: "infinity", alignment: "leading" }} animation={{ animation: Animation.smooth({ duration: 0.38 }), value: expanded }}>
           {expanded
@@ -627,6 +725,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   useLiveTick()
   const stepsExpanded = useObservable(false)
   const advancedExpanded = useObservable(false)
+  const progressDismissed = useObservable(false)
   // Bumped when a milestone's popup is closed: the flags live in the module, so nothing else would
   // rebuild the page for it.
   const milestoneTick = useObservable(0)
@@ -637,7 +736,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   const running = engine.isRunning
   const nextStep = engine.currentStep
   const allDone = total > 0 && doneCount === total
-  const showProgress = running || doneCount > 0
+  const showProgress = running || (!progressDismissed.value && doneCount > 0)
   const stoppedStep = steps.find(step => {
     const state = engine.stateOf(step.id)
     return state === "blocked" || state === "failed"
@@ -674,6 +773,13 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
       ? shortName(engine.installSource)
       : `${shortName(engine.installSource)} ${versionTitle(chosenVersion)}`
   const installLabel = allDone ? t("button.allDone") : t("install.cta", { name: targetName })
+  const handleDone = () => {
+    withAnimation(Animation.smooth({ duration: 0.35 }), () => {
+      progressDismissed.setValue(true)
+      engine.reset("install")
+    })
+  }
+
   const loadCatalog = () => {
     if (engine.installSource !== "import") void engine.loadCatalog(engine.installSource)
   }
@@ -731,7 +837,15 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
             </VStack>
 
             <VStack {...box(1)}>
-              <TargetCard disabled={running} onChanged={loadCatalog} />
+              <TargetCard
+                disabled={running}
+                onChanged={() => {
+                  withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+                    progressDismissed.setValue(true)
+                  })
+                  loadCatalog()
+                }}
+              />
             </VStack>
 
             {stoppedStep !== null
@@ -749,17 +863,23 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                 onToggle={() => stepsExpanded.setValue(!expanded)}
                 label={installLabel}
                 enabled={nextStep !== null && !running && (engine.installSource !== "import" || engine.importedFileName !== null)}
-                onInstall={() => { void engine.runAll() }}
+                onInstall={() => {
+                  progressDismissed.setValue(false)
+                  void engine.runAll()
+                }}
               />
             </VStack>
 
             {showProgress && !running
               ? <VStack {...box(cascade + 1)}>
                 <PrimaryButton
-                  title={installLabel}
+                  title={allDone ? t("button.done") : installLabel}
                   systemImage={allDone ? "checkmark.circle.fill" : "square.and.arrow.down.fill"}
-                  action={() => { void engine.runAll() }}
-                  disabled={nextStep === null || (engine.installSource === "import" && engine.importedFileName === null)}
+                  action={allDone ? handleDone : () => {
+                    progressDismissed.setValue(false)
+                    void engine.runAll()
+                  }}
+                  disabled={!allDone && (nextStep === null || (engine.installSource === "import" && engine.importedFileName === null))}
                   fill={allDone ? tintGradient(OK) : BRAND}
                   glow={allDone ? OK : ACCENT}
                 />

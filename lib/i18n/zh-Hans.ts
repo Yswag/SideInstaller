@@ -173,7 +173,7 @@ export const zhHans: Catalog = {
     "App 切换到后台时无法拉起实时活动卡片，验证码仅记录在此日志中。请重新运行此步骤，等待灵动岛出现验证码后再前往“设置”。",
   "activity.pair.refused": "系统拒绝了实时活动请求（{message}），验证码仅显示在此日志中。",
 
-  "step.install.title": "安装 SideStore",
+  "step.install.title": "安装 {name}",
   "step.install.summary": "签名 IPA 并通过设备通道完成安装",
   "install.noReflection": "反射未恢复，无法连接设备。请重新开启 VPN（或重试第一步）。" ,
   "install.reflectionGone": "反射已失效（{status}，此前为 {address}）。请在连接设备前重新拉起反射。",
