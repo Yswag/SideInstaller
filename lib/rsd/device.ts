@@ -7,7 +7,7 @@
 //
 // The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
 // table, and every service after that is another `connect({ port })` to a port from that table.
-import { PairStore, PairVerifyClient, SocketPeer, StreamChannel } from "../rpp"
+import { PairStore, PairVerifyClient, SocketPeer, StreamChannel, type PairingFile } from "../rpp"
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
 import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
@@ -42,6 +42,11 @@ async function connectOn(tunnel: RsdTunnel, port: number, label: string): Promis
 export interface OpenDeviceOptions {
   /** The reflected IPv4 alias, which is where remoted and the tunnel are reached. */
   address: string
+  /**
+   * The record to verify with, when the caller holds one of its own — an imported file, a probe.
+   * Defaults to the one this app saved, which is the only record the device is expected to know.
+   */
+  credentials?: { file: PairingFile, signingKey: CryptoKey }
   /** How long any single step may take. */
   stepTimeoutMs?: number
   /** Progress, in the caller's words. */
@@ -68,10 +73,9 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   const say = options.onStep ?? (() => {})
   const store = new PairStore()
 
-  const file = store.load()
+  const file = options.credentials?.file ?? store.load()
   if (file === null) throw new Error("this device is not paired: there is no pairing file to verify with")
-  const identity = await store.identity()
-  const signingKey = await store.signingKey(identity)
+  const signingKey = options.credentials?.signingKey ?? await store.signingKey(await store.identity())
 
   // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK.
   say("connecting to remoted")

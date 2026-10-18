@@ -352,6 +352,38 @@ export const en = {
   "install.finished": "Installed",
   "install.stepOf": "Step {index} of {total}",
 
+  "apps.nothingToRefresh":
+    "Nothing here was signed by the team you are signed in as, so there is nothing to refresh.",
+  "apps.refreshNoTeam":
+    "Sign in and pick a team first — a refresh has to cut the profile again from the account that " +
+    "signed the app.",
+  "apps.refreshBegin": "Refreshing {count} app(s)…",
+  "apps.refreshing": "Refreshing {name}…",
+  "apps.refreshed": "{name} is refreshed — the seven days start again now.",
+  "apps.refreshFailed": "{name}: {message}",
+  "apps.refreshAborted": "The refresh stopped: {message}",
+  "apps.refreshDone": "Refreshed {done} of {total} app(s).",
+  "apps.appIdMissing":
+    "The App ID {identifier} is not on this account any more, so there is no profile to cut for it.",
+  "apps.stopping": "Stopping after this app.",
+
+  "tab.apps": "Apps",
+  "apps.header.count": "{count} app(s)",
+  "apps.header.urgent": "{count} need refreshing",
+  "apps.refreshAll": "Refresh all",
+  "apps.stop": "Stop",
+  "apps.canRefresh":
+    "{count} app(s) here can have their profile renewed with your Apple ID. The app keeps its data, " +
+    "and its seven days start again.",
+  "apps.empty": "Nothing installed from this app yet.",
+  "apps.otherAccount":
+    "These were signed by another Apple ID, so they are not refreshed here — that account has to.",
+  "apps.expired": "Expired {date}",
+  "apps.expiresToday": "Expires today",
+  "apps.expiresTomorrow": "Expires tomorrow",
+  "apps.expiresInDays": "{days} days left",
+  "apps.noProfile": "No profile found",
+
   "language.system": "System ({name})",
   "language.name.en": "English",
   "language.name.zh-Hant": "繁體中文",
