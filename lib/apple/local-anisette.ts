@@ -40,13 +40,28 @@ let pageDevice: unknown = null
 export const LOCAL_ROUTING_INFO = "17106176"
 
 /**
+ * Whether the page may be asked from here.
+ *
+ * `evaluateJavaScript` is main-thread-only, and WebKit kills the whole process when it is called
+ * from another thread (`crashDueToApplicationCallingMainThreadOnlyWebKitAPIFromBackgroundThread`,
+ * seen on this device). So the direct path is taken only where that is allowed — a sign-in leaves the
+ * anisette call on a background thread — and everyone else goes through the loopback endpoint, which
+ * Scripting marshals itself.
+ */
+export function canAskPageDirectly(): boolean {
+  const thread = (globalThis as any).Thread
+  return thread !== undefined && thread.isMainThread === true
+}
+
+/**
  * One password, asked of the page from the caller's own flow.
  *
- * The loopback endpoint cannot serve this: a request arrives in an HTTP handler, and a script that
- * is not the active one — an intent, a background run — may not evaluate from there. A caller that
- * already knows it is talking to the machine on this device asks it directly instead.
+ * For a caller that cannot use the loopback endpoint: a request arrives in an HTTP handler, and a
+ * script that is not the active one — an intent, a background run — may not evaluate from there.
  */
 export async function mintLocalHeaders(identifierBase64: string, adiPbBase64: string): Promise<{ otp: string, mid: string }> {
+  // Checked before the machine is brought up: the WebView itself may only be touched from here.
+  if (!canAskPageDirectly()) throw new Error("anisette: the machine on this device may only be asked from the main thread")
   if (pageEvaluate === null || pageDevice === null) await startLocalAnisette()
   const evaluate = pageEvaluate
   if (evaluate === null || pageDevice === null) throw new Error("the local anisette page is not loaded")
