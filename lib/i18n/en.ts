@@ -42,6 +42,18 @@ export const en = {
   "settings.refresh.note":
     "When set to all saved accounts, Refresh All will queue and renew apps for each account in sequence.",
 
+  "settings.ddi": "Developer Image",
+  "settings.ddi.note":
+    "The image is cached in this app's Documents/DDI. Enable JIT installs it on the device when it is " +
+    "missing; deleting the files only means downloading them again (about 17 MB).",
+  "settings.ddi.ready": "Files are here ({size}).",
+  "settings.ddi.missing": "{present} of {total} files here.",
+  "settings.ddi.download": "Download Now",
+  "settings.ddi.downloading": "Downloading…",
+  "settings.ddi.delete": "Delete Files",
+  "settings.ddi.deleteConfirm": "Delete the cached developer image files? The next JIT run downloads them again.",
+  "settings.ddi.failed": "Could not download: {message}",
+
   "settings.log.count": "Activity Log ({count})",
 
   "button.close": "Close",
@@ -469,6 +481,35 @@ export const en = {
   "apps.removeMessage": "This drops the record on this page only. The app on the device is left alone.",
   "apps.removeAction": "Remove from List",
   "apps.removed": "Removed {name} from the list.",
+  "apps.menuMessage":
+    "Enable JIT attaches a debugger to this app; removing drops it from this list only.",
+  "apps.jitAction": "Enable JIT",
+  "apps.jitWorking": "Enabling JIT",
+  "apps.jitBegin": "Enabling JIT for {name}…",
+  "apps.jitLaunched": "Started stopped at the entry point (pid {pid}).",
+  "apps.jitAttached": "Debugger attached.",
+  "apps.jitRegions": "Prepared {count} executable region(s).",
+  "apps.jitDone": "{name} can use JIT now ({count} region(s)).",
+  "apps.jitNoRequest": "{name} never asked for JIT, so nothing was prepared.",
+  "apps.jitFailed": "Could not enable JIT for {name} — {message}",
+  "apps.jitStage.launch": "launching the app",
+  "apps.jitStage.attach": "attaching the debugger",
+  "apps.jitStage.regions": "preparing executable regions",
+  "apps.jitStage.detach": "detaching",
+  "apps.ddi.check": "Checking for the developer image…",
+  "apps.ddi.download": "Downloading the developer image…",
+  "apps.ddi.identify": "Reading this device's identifiers…",
+  "apps.ddi.nonce": "Reading the cryptex nonce…",
+  "apps.ddi.ticket": "Asking Apple to sign the image…",
+  "apps.ddi.install": "Installing the developer image…",
+  "apps.ddi.verify": "Checking the image the device reports…",
+  "apps.ddiDownload": "Getting {detail}.",
+  "apps.ddiDetail": "{stage}: {detail}",
+  "apps.ddiInstalled": "Developer image installed ({version}).",
+  "apps.ddiReady": "Developer image already mounted ({version}).",
+  "apps.ddiMountConflict":
+    "Something already holds /System/Developer but the device will not report it as mounted. " +
+    "Restart the device and try again. ({message})",
   "apps.otherAccount":
     "These were signed by another Apple ID, so they are not refreshed here — that account has to.",
   "apps.otherAccountBadge": "Other account",

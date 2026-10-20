@@ -139,10 +139,43 @@ function CountdownPill({ record, job, canRefresh }: {
 }
 
 /**
- * Long press on a row: the one thing a record offers, which is being dropped.
+ * Long press on a row: what a record offers.
  *
- * Only this app's note goes; the app on the device is not touched.
+ * Enable JIT attaches a debugger to the app and answers its region requests; removing drops this
+ * app's note only. Leaving the app on the device alone is what "remove" always meant.
  */
+async function askWhatToDo(record: InstalledRecord): Promise<void> {
+  const index = await Dialog.actionSheet({
+    title: record.name,
+    message: t("apps.menuMessage"),
+    actions: [
+      { label: t("apps.jitAction") },
+      { label: t("apps.removeAction"), destructive: true },
+    ],
+  })
+  if (index === 0) {
+    void engine.enableJIT(record.identifier)
+    return
+  }
+  if (index === 1) await askToRemove(record)
+}
+
+/** Shown while that app's JIT is being enabled, in place of the countdown. */
+function JitPill() {
+  return (
+    <HStack
+      spacing={6}
+      padding={{ horizontal: 12, vertical: 0 }}
+      frame={{ height: 28 }}
+      background={<Capsule fill={withAlpha(ACCENT2, 0.2)} />}
+    >
+      <ProgressView controlSize="mini" tint={ACCENT2} />
+      <Text font="caption" fontWeight="semibold" foregroundStyle={ACCENT2}>
+        {t("apps.jitWorking")}
+      </Text>
+    </HStack>
+  )
+}
 async function askToRemove(record: InstalledRecord): Promise<void> {
   const index = await Dialog.actionSheet({
     title: t("apps.removeTitle", { name: record.name }),
@@ -153,10 +186,12 @@ async function askToRemove(record: InstalledRecord): Promise<void> {
 }
 
 /** One app: its name, the App ID it was signed as, and the countdown that also refreshes it. */
-function AppRow({ record, job, canRefresh }: {
+function AppRow({ record, job, canRefresh, enabling, failure }: {
   record: InstalledRecord
   job: RefreshJob | undefined
   canRefresh: boolean
+  enabling: boolean
+  failure: string
 }) {
   // Held down: the row shrinks and dims a little, so the press answers before the sheet appears.
   const pressing = useObservable(false)
@@ -174,7 +209,7 @@ function AppRow({ record, job, canRefresh }: {
       onLongPressGesture={{
         perform: () => {
           void Haptics.transient(0.7, 0.5)
-          void askToRemove(record)
+          void askWhatToDo(record)
         },
         onPressingChanged: state => pressing.setValue(state),
       }}
@@ -193,7 +228,7 @@ function AppRow({ record, job, canRefresh }: {
           </Text>
         </VStack>
         <Spacer />
-        <CountdownPill record={record} job={job} canRefresh={canRefresh} />
+        {enabling ? <JitPill /> : <CountdownPill record={record} job={job} canRefresh={canRefresh} />}
       </HStack>
       {job?.state === "failed" && job.reason.length > 0
         ? (
@@ -201,7 +236,13 @@ function AppRow({ record, job, canRefresh }: {
             {job.reason}
           </Text>
         )
-        : null}
+        : failure.length > 0
+          ? (
+            <Text font="caption2" foregroundStyle={ERROR} multilineTextAlignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+              {failure}
+            </Text>
+          )
+          : null}
     </VStack>
   )
 }
@@ -499,6 +540,8 @@ function AccountGroupCard({
   refreshableIds,
   savedAccounts,
   switchingAccount,
+  enablingId,
+  failureOf,
   onSwitch,
 }: {
   group: AccountAppsGroup
@@ -506,6 +549,8 @@ function AccountGroupCard({
   refreshableIds: Set<string>
   savedAccounts: string[]
   switchingAccount: string | null
+  enablingId: string | null
+  failureOf: (identifier: string) => string
   onSwitch: (account: string) => void
 }) {
   const isSwitching = switchingAccount !== null &&
@@ -529,6 +574,8 @@ function AccountGroupCard({
               record={record}
               job={jobOf.get(record.identifier)}
               canRefresh={refreshableIds.has(record.identifier)}
+              enabling={enablingId === record.identifier}
+              failure={failureOf(record.identifier)}
             />
           ))}
         </VStack>
@@ -573,6 +620,7 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const savedAccount = engine.savedAccount
   const savedAccounts = engine.savedAccounts
   const switchingAccount = useObservable<string | null>(null)
+  const enablingJIT = engine.enablingJIT
 
   const groups = groupAppsByAccount(records, savedAccount, refreshable)
 
@@ -635,6 +683,8 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
                     refreshableIds={refreshable}
                     savedAccounts={savedAccounts}
                     switchingAccount={switchingAccount.value}
+                    enablingId={enablingJIT}
+                    failureOf={identifier => engine.jitFailureOf(identifier)}
                     onSwitch={account => {
                       if (switchingAccount.value !== null || engine.isRunning || engine.accountBusy) return
                       withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {

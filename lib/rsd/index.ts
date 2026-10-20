@@ -2,12 +2,15 @@
 // install apps (installation_proxy). Internal framing (length-prefixed plist) is hidden.
 
 // Stream layer
-export { rsdCheckin, SERVICES, type ByteStream } from "./stream"
+export { PlistStream, rsdCheckin, SERVICES, type ByteStream } from "./stream"
 
 // Reaching the device: the tunnel and the service table on it
 export { openDeviceLink, REMOTED_PORT, type DeviceLink, type RsdTunnel } from "./device"
 export { probeTcp, type TcpProbe } from "./probe"
-export { RsdClient, requireService, type RsdHandshake, type RsdService } from "./rsd"
+export { RsdClient, requireService, toPlain, type RsdHandshake, type RsdService } from "./rsd"
+
+// RemoteXPC on a service port (CoreDevice services)
+export { RemoteXpcSession } from "./remote-xpc"
 
 // AFC — file transfer
 export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo } from "./afc"

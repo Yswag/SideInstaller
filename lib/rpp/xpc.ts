@@ -1,6 +1,7 @@
 // Apple's binary XPC body format, the 24-byte XPC wrapper, and the RSD HTTP/2 handshake.
 
-import { Bytes, concat, utf8 } from "../util"
+import { type Bytes, concat, utf8 } from "../util"
+import { PlistReal, PlistUid, type PlistValue } from "../util"
 
 export const XPC_BODY_MAGIC = 0x42133742
 export const XPC_BODY_VERSION = 5
@@ -101,6 +102,28 @@ export function xpcDictionary(value: XpcDictionaryEntry[]): XpcValue {
 
 export function xpcFileTransfer(msgId: bigint, value: XpcValue): XpcValue {
   return { type: "fileTransfer", msgId, value }
+}
+
+/**
+ * A plist value as the XPC object the same value would be on the wire.
+ *
+ * Dictionaries keep their order: the encoder writes entries in the order given, and a device that
+ * compares them sees a reordering.
+ */
+export function xpcFromPlist(value: PlistValue): XpcValue {
+  if (value === null) return xpcNull
+  if (typeof value === "boolean") return xpcBool(value)
+  if (typeof value === "string") return xpcString(value)
+  if (typeof value === "bigint") return xpcInt64(value)
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? xpcInt64(BigInt(value)) : xpcDouble(value)
+  }
+  if (value instanceof Uint8Array) return xpcData(value)
+  if (value instanceof Date) return xpcDate(BigInt(value.getTime()) * 1_000_000n)
+  if (value instanceof PlistReal) return xpcDouble(value.value)
+  if (value instanceof PlistUid) return xpcUInt64(BigInt(value.value))
+  if (Array.isArray(value)) return xpcArray(value.map(xpcFromPlist))
+  return xpcDictionary(Object.entries(value).map(([key, entry]) => [key, xpcFromPlist(entry)]))
 }
 
 // MARK: - body
@@ -393,8 +416,8 @@ export function http2HeadersFrame(streamId: number): Bytes {
   return frameHeader(0, 0x01, 0x04, streamId)
 }
 
-export function http2DataFrame(payload: Bytes, streamId: number): Bytes {
-  return concat(frameHeader(payload.length, 0x00, 0x00, streamId), payload)
+export function http2DataFrame(payload: Bytes, streamId: number, endStream = false): Bytes {
+  return concat(frameHeader(payload.length, 0x00, endStream ? 0x01 : 0x00, streamId), payload)
 }
 
 /** Parse one frame; null while the buffer does not yet hold a complete one. */

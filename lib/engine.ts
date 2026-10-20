@@ -35,6 +35,8 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { loadConnectionSettings } from "./connection"
+import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
+import { EnableJITError, enableJIT, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { asDict, parsePlist, str, unpackIpa, type Bytes, type PlistDict } from "./util"
 import {
@@ -44,7 +46,6 @@ import {
 } from "./builds"
 
 export type StepId = string
-
 export type StepState = "pending" | "running" | "done" | "failed" | "blocked" | "skipped"
 
 export type LogLevel = "info" | "ok" | "warn" | "error"
@@ -221,6 +222,52 @@ export interface RefreshSummary {
   refreshed: number
   /** Why nothing happened, or the run's failure; null when every app was renewed. */
   message: string | null
+}
+
+/** The stage an enabling run stopped at, named in the log line that reports it. */
+const JIT_STAGE: Record<EnableStep, TranslationKey> = {
+  launch: "apps.jitStage.launch",
+  attach: "apps.jitStage.attach",
+  regions: "apps.jitStage.regions",
+  detach: "apps.jitStage.detach",
+}
+
+/** The same, for getting the developer image onto the device first. */
+const DDI_STAGE: Record<DdiStage, TranslationKey> = {
+  check: "apps.ddi.check",
+  download: "apps.ddi.download",
+  identify: "apps.ddi.identify",
+  nonce: "apps.ddi.nonce",
+  ticket: "apps.ddi.ticket",
+  install: "apps.ddi.install",
+  verify: "apps.ddi.verify",
+}
+
+/**
+ * Keeps this script running while another app is in front, and hands back the release.
+ *
+ * A background script's timers and socket callbacks stop, which turns a 20-second wait into "as long
+ * as the person stays away". Only the main app can ask for this, so a run elsewhere goes without.
+ */
+async function holdBackground(): Promise<() => Promise<void>> {
+  const keeper: any = (globalThis as any).BackgroundKeeper
+  if (keeper === undefined) return async () => {}
+
+  let held = false
+  try {
+    held = await keeper.keepAlive()
+  } catch {
+    held = false
+  }
+  if (!held) return async () => {}
+
+  return async () => {
+    try {
+      await keeper.stopKeepAlive()
+    } catch {
+      // Nothing to release if the engine is already gone.
+    }
+  }
 }
 
 export class Engine {
@@ -556,6 +603,101 @@ export class Engine {
     this.jobs = this.jobs.filter(job => job.bundleId !== identifier)
     this.say("apps.removed", { name: record.name }, "ok")
     this.notify()
+  }
+
+  // MARK: JIT
+
+  private jitTarget: string | null = null
+  private readonly jitFailures = new Map<string, string>()
+
+  /** The app whose JIT is being enabled right now, if any. */
+  get enablingJIT(): string | null {
+    return this.jitTarget
+  }
+
+  /** Why enabling JIT last failed for that app, until it is tried again. */
+  jitFailureOf(identifier: string): string {
+    return this.jitFailures.get(identifier) ?? ""
+  }
+
+  /**
+   * Attaches a debugger to an app and answers its requests for executable regions.
+   *
+   * The app is launched stopped, so an app the device refuses to start is the first thing that can
+   * fail — before anything is attached or prepared.
+   */
+  async enableJIT(identifier: string): Promise<void> {
+    const record = this.installedApps.find(candidate => candidate.identifier === identifier)
+    if (record === undefined || this.jitTarget !== null) return
+
+    this.jitTarget = identifier
+    this.jitFailures.delete(identifier)
+    this.notify()
+    this.say("apps.jitBegin", { name: record.name })
+
+    // Launching the app puts this one in the background, and a background script stops running:
+    // the debugger's wait would only resume once the person came back, by which time the app has
+    // given up. The request is made while this app is still in front.
+    const release = await holdBackground()
+
+    let device: DeviceLink | null = null
+    try {
+      const address = await reflectionForDevice(this.context())
+      if (address.length === 0) throw new StepError("apps.reflectionNeeded")
+      device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
+
+      const image = await ensureDeveloperImage(device, {
+        onProgress: (stage, detail) => {
+          if (stage === "download" && detail !== undefined) this.say("apps.ddiDownload", { detail })
+          else if (detail !== undefined) this.say("apps.ddiDetail", { stage: this.t(DDI_STAGE[stage]), detail })
+          else this.say(DDI_STAGE[stage])
+        },
+      })
+      if (image.installed) this.say("apps.ddiInstalled", { version: image.version }, "ok")
+      else this.say("apps.ddiReady", { version: image.version }, "ok")
+
+      // The service table was read before the image was there, so it names none of its services.
+      if (image.installed) {
+        await device.close()
+        device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
+      }
+
+      const result = await enableJIT(device, {
+        bundleIdentifier: identifier,
+        // Long enough for an app that only asks while it is starting up, and for the person to
+        // watch it happen; the app runs while this waits.
+        windowMs: 20_000,
+        onStep: (step, detail) => {
+          if (step === "launch") this.say("apps.jitLaunched", { pid: detail ?? "" })
+          if (step === "attach") this.say("apps.jitAttached")
+          if (step === "regions") this.say("apps.jitRegions", { count: Number(detail ?? "0") })
+        },
+        onTrace: line => this.sayRaw(line),
+      })
+      if (result.regions > 0) {
+        this.say("apps.jitDone", { name: record.name, count: result.regions }, "ok")
+      } else {
+        // Nothing was prepared: the app never asked. On a device without TXM the attach alone is
+        // all it needed; on one with it, this app is not JIT-capable (or did not get that far).
+        const message = this.t("apps.jitNoRequest", { name: record.name })
+        this.jitFailures.set(identifier, message)
+        this.say("apps.jitNoRequest", { name: record.name }, "warn")
+      }
+    } catch (error) {
+      const stage = error instanceof EnableJITError
+        ? `${this.t(JIT_STAGE[error.stage])}: `
+        : error instanceof DdiError ? `${this.t(DDI_STAGE[error.stage])}: ` : ""
+      const message = `${stage}${this.describe(error)}`
+      this.jitFailures.set(identifier, message)
+      // The daemon names the mount point when something else already holds it.
+      if (message.includes("mkdir custom mount path")) this.say("apps.ddiMountConflict", { message }, "error")
+      else this.say("apps.jitFailed", { name: record.name, message }, "error")
+    } finally {
+      if (device !== null) await device.close()
+      await release()
+      this.jitTarget = null
+      this.notify()
+    }
   }
 
   /** The refresh scope: "currentAccount" or "allAccounts". */
