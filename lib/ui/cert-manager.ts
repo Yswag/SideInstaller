@@ -18,23 +18,28 @@ function log(key: TranslationKey, params?: Record<string, string | number>, leve
  *
  * A session Apple no longer accepts comes back as null rather than as a throw — "there is nothing to
  * reuse" is an answer, and the caller's next move (ask for the password) is the same either way.
+ *
+ * Shared with the other portal tools, which is why the log key is the caller's: a session that would
+ * not open for the Entitlements page is not news about Certificates.
  */
-async function savedPortal(email: string): Promise<PortalClient | null> {
+export async function savedPortal(
+  email: string, failureKey: TranslationKey = "certs.log.sessionFailed",
+): Promise<PortalClient | null> {
   try {
     const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
     return await openSavedSession(email, log, bag, provisioningFrom(bag))
   } catch (error) {
-    log("certs.log.sessionFailed", { message: error instanceof Error ? error.message : String(error) }, "warn")
+    log(failureKey, { message: error instanceof Error ? error.message : String(error) }, "warn")
     return null
   }
 }
 
 /**
  * The sign-in Settings and the gates already run: the anisette candidates, the 2FA prompt, and the
- * session saved at the end of it. The Swift app's cert tool signs in for itself; there is nothing
- * here that repeating it would improve.
+ * session saved at the end of it. The Swift app's tools sign in for themselves; there is nothing here
+ * that repeating it would improve.
  */
-const signIn = (email: string): Promise<boolean> => engine.useAccount(email)
+export const signIn = (email: string): Promise<boolean> => engine.useAccount(email)
 
 export const certificates = new Certificates({
   account: () => engine.savedAccount,

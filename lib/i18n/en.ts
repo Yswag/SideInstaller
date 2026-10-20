@@ -314,6 +314,52 @@ export const en = {
   "certs.log.revoking": "Certificates: revoking {name} ({serial})…",
   "certs.log.revoked": "Certificates: revoked {name}.",
 
+  "entitlements.load": "Load App IDs",
+  "entitlements.refresh": "Refresh",
+  "entitlements.signingIn": "Signing in",
+  "entitlements.refreshing": "Refreshing",
+  "entitlements.count": "{count} App ID(s)",
+  "entitlements.team": "team: {name} ({teamId})",
+  "entitlements.empty.title": "No App IDs",
+  "entitlements.empty.body":
+    "This Apple ID hasn't registered any apps yet. Install something with SideInstaller first, then come back.",
+  "entitlements.enabled": "{count} of {total} enabled",
+  "entitlements.group.memory": "Memory and performance",
+  "entitlements.group.other": "Other free capabilities",
+  "entitlements.beta": "Beta",
+  "entitlements.recommended": "Recommended",
+  "entitlements.selectAll": "Select all",
+  "entitlements.none": "None",
+  "entitlements.apply": "Enable {count} selected",
+  "entitlements.applying": "Asking Apple",
+  "entitlements.apply.note":
+    "Apple records these for the App ID's next profile. The app has to be signed again and reinstalled — a " +
+    "refresh alone does not apply them.",
+  "entitlements.results.reinstall":
+    "Install the app again for these to take effect: only a new signature carries the App ID's next " +
+    "profile.",
+  "entitlements.results.appGroups":
+    "App Groups is switched on for the App ID only. The group itself is created and assigned when the app is " +
+    "installed through SideInstaller.",
+  "entitlements.error.title": "Something went wrong",
+  "entitlements.noAccount": "No Apple ID saved. Add one in Settings › Account.",
+  "entitlements.noSession": "The session for {email} cannot be used to list App IDs.",
+  "entitlements.sessionChanged": "The Apple ID changed while this App ID was open. Load the App IDs again before enabling capabilities.",
+  "entitlements.signInFailed":
+    "Signing in as {email} did not work — Apple's own message is in the activity log.",
+  "entitlements.noTeams":
+    "This Apple ID is on no team, so it has no App IDs. Accept the free developer agreement at " +
+    "developer.apple.com, then try again.",
+  "entitlements.listFailed": "Listing App IDs failed: {message}",
+  "entitlements.enableFailed": "Enabling capabilities failed: {message}",
+  "entitlements.log.loading": "Entitlements: loading App IDs…",
+  "entitlements.log.sessionFailed": "Entitlements: the saved session did not work ({message})",
+  "entitlements.log.signingIn": "Entitlements: signing in as {email}…",
+  "entitlements.log.team": "Entitlements: team {name} ({teamId})",
+  "entitlements.log.listed": "Entitlements: {count} App ID(s).",
+  "entitlements.log.enabling": "Entitlements: asking Apple for {count} capability(ies) on {identifier}…",
+  "entitlements.log.enabled": "Entitlements: Apple accepted {granted} of {total} on {identifier}.",
+
   "pairing.file": "Pairing file",
   "pairing.fileReady": "Pairing file ready",
   "pairing.fileNone": "No pairing file",

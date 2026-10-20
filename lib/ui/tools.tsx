@@ -1,21 +1,16 @@
 // Tools: the menu of utility pages, laid out like the Swift app's `ToolsView` — a large title over one
-// card per tool, each pushing its own page. Tools without one say so where the original shows its
-// chevron, so the menu is never a set of dead links.
+// card per tool, each pushing its own page.
 import {
-  HStack, Image, Navigation, NavigationLink, NavigationStack, Rectangle, RoundedRectangle, ScrollView,
+  HStack, Image, Navigation, NavigationLink, NavigationStack, Rectangle, ScrollView,
   Spacer, Text, VStack, ZStack, useObservable, useEffect, type VirtualNode,
 } from "scripting"
-import { t, type TranslationKey } from "../i18n"
+import { t } from "../i18n"
 import { CertsPage } from "./certs"
+import { EntitlementsPage } from "./entitlements"
 import { useLiveTick } from "./engine"
 import { PairingPage } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import { AppBackground, BRAND, DARK_SCHEME, PanelCard, ROUNDED, cascadeProps } from "./theme"
-
-/** The tool pages that are not ported yet, in the app's order. */
-const PLANNED: { systemImage: string, titleKey: TranslationKey }[] = [
-  { systemImage: "list.bullet.rectangle", titleKey: "tool.entitlements" },
-]
 
 /**
  * The inside of a tool row: its glyph on the brand gradient, its name, and whatever sits on the right.
@@ -60,28 +55,6 @@ function ToolLink({ systemImage, title, destination }: {
         )}
       />
     </NavigationLink>
-  )
-}
-
-/** A tool without one, which says what is missing instead of opening something empty. */
-function ToolRow({ systemImage, title }: { systemImage: string, title: string }) {
-  return (
-    <ToolRowBody
-      systemImage={systemImage}
-      title={title}
-      trailing={(
-        <Text
-          font="caption2"
-          fontWeight="bold"
-          foregroundStyle="secondaryLabel"
-          padding={{ horizontal: 9, vertical: 4 }}
-          background={<RoundedRectangle {...ROUNDED(11)} fill="tertiarySystemFill" />}
-          fixedSize
-        >
-          {t("tools.planned")}
-        </Text>
-      )}
-    />
   )
 }
 
@@ -137,11 +110,13 @@ export function ToolsPage({ onSettings }: { onSettings: () => void }) {
               />
             </VStack>
 
-            {PLANNED.map((tool, index) => (
-              <VStack key={tool.titleKey} {...box(index + 3)}>
-                <ToolRow systemImage={tool.systemImage} title={t(tool.titleKey)} />
-              </VStack>
-            ))}
+            <VStack {...box(3)}>
+              <ToolLink
+                systemImage="list.bullet.rectangle"
+                title={t("tool.entitlements")}
+                destination={<EntitlementsPage onSettings={onSettings} />}
+              />
+            </VStack>
           </VStack>
         </ScrollView>
       </ZStack>

@@ -1,5 +1,5 @@
 // The developer portal: developerservices2 — the legacy Xcode "REST" API, plist in and out.
-import { Bytes, randomBytes, toHex } from "../util"
+import { Bytes, fromUtf8, randomBytes, toHex } from "../util"
 import { PlistDict, str } from "../util"
 import { AnisetteServer } from "./anisette"
 import {
@@ -9,6 +9,8 @@ import {
 
 export const DEV_HOST = "developerservices2.apple.com"
 export const DEV_BASE = `https://${DEV_HOST}`
+/** The media type Xcode's own `services/v1` speaks, on both sides of the exchange. */
+export const JSON_API = "application/vnd.api+json"
 /** What identifies us to the portal as Xcode. Not decorative: `.action` 404s without it. */
 export const DEV_CLIENT_ID = "XABBG36SBA"
 export const DEV_PROTOCOL = "QH65B2"
@@ -137,6 +139,15 @@ export interface AppIdListing {
   availableQuantity: number | null
 }
 
+/** What Apple said about one capability. One entry per request, refusals included. */
+export interface CapabilityResult {
+  /** Apple's capability id, e.g. `INCREASED_MEMORY_LIMIT`. */
+  capability: string
+  ok: boolean
+  /** Apple's own words when `ok` is false; empty otherwise. */
+  error: string
+}
+
 /**
  * The portal's capability key for App Groups on an App ID (`app_ids.rs`: `ensure_group_feature`).
  *
@@ -206,6 +217,97 @@ function parseAppGroup(dict: PlistDict, fallbackIdentifier: string): AppGroup {
     identifier,
     applicationGroup: str(dict, "applicationGroup") ?? identifier,
   }
+}
+
+/**
+ * The one document a capability `PATCH` sends: the App ID as the portal holds it, plus the single
+ * `bundleIdCapabilities` entry that switches one capability on.
+ */
+interface CapabilityDocument {
+  data: {
+    relationships: {
+      bundleIdCapabilities: {
+        data: [{
+          relationships: { capability: { data: { id: string, type: "capabilities" } } }
+          type: "bundleIdCapabilities"
+          attributes: { settings: never[], enabled: true }
+        }]
+      }
+    }
+    id: string
+    attributes: {
+      hasExclusiveManagedCapabilities: false
+      teamId: string
+      bundleType: "bundle"
+      identifier: string
+      seedId: string
+      name: string
+    }
+    type: "bundleIds"
+  }
+}
+
+/**
+ * The body one capability's `PATCH` carries, built the way the Swift app builds it: the App ID's
+ * own metadata (which is why it is re-read just before) and one `bundleIdCapabilities` entry saying
+ * "enabled". Only this one capability is named; what Apple makes of the ones already on the App ID
+ * is Apple's business, and the tool neither reads nor sends them.
+ */
+function capabilityBody(teamId: string, app: AppId, capability: string): CapabilityDocument {
+  return {
+    data: {
+      relationships: {
+        bundleIdCapabilities: {
+          data: [{
+            relationships: {
+              capability: { data: { id: capability, type: "capabilities" } },
+            },
+            type: "bundleIdCapabilities",
+            attributes: { settings: [], enabled: true },
+          }],
+        },
+      },
+      id: app.appIdId,
+      attributes: {
+        hasExclusiveManagedCapabilities: false,
+        teamId,
+        bundleType: "bundle",
+        identifier: app.identifier,
+        seedId: teamId,
+        name: app.name,
+      },
+      type: "bundleIds",
+    },
+  }
+}
+
+/**
+ * The readable part of Apple's refusal: its JSON:API `errors[]` detail (else title), or the status
+ * with a short body when the reply is not JSON at all — an HTML error page, say.
+ */
+function appleErrorMessage(status: number, body: string): string {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    const errors: unknown = (parsed as { errors?: unknown } | null)?.errors
+    if (Array.isArray(errors)) {
+      const messages: string[] = []
+      for (const entry of errors) {
+        const fields = entry as { detail?: unknown, title?: unknown } | null
+        const message = typeof fields?.detail === "string" ? fields.detail
+          : typeof fields?.title === "string" ? fields.title
+          : undefined
+        if (message !== undefined) messages.push(message)
+      }
+      if (messages.length > 0) return messages.join("; ")
+    }
+  } catch {
+    // Not JSON: the body itself is all there is.
+  }
+  const trimmed = body.trim()
+  if (trimmed === "") return `Apple returned HTTP ${status}.`
+  // Long bodies (an HTML error page) would swamp the row that shows this.
+  const short = Array.from(trimmed).slice(0, 200).join("")
+  return `HTTP ${status}: ${short}`
 }
 
 export class PortalClient {
@@ -477,6 +579,60 @@ export class PortalClient {
     }, "appId", describeAppIdError))
     if (created === null) throw new Error("the portal created an App ID and replied with something else")
     return parseAppId(created, identifier, normalizeAppIdName(name))
+  }
+
+  /**
+   * Asks Apple to turn these capabilities on for one App ID, and reports what it said about each.
+   *
+   * A real `PATCH` on `services/v1/bundleIds/{id}` — the route Xcode uses — one request per
+   * capability, so one refusal does not decide another. The App ID is listed again first because
+   * its identifier and name travel in the body, and the list's copy may have been renamed since;
+   * an App ID that is gone from the team is an overall failure rather than a per-capability one.
+   *
+   * Headers are minted per request: the anisette password is one-time and can expire during a
+   * batch. `Content-Type` is set on the map rather than beside it, because a second one is what
+   * Apple answers with an empty 400.
+   */
+  async enableCapabilities(
+    teamId: string, appIdId: string, capabilities: string[],
+  ): Promise<CapabilityResult[]> {
+    const listing = await this.listAppIds(teamId)
+    const app = listing.appIds.find(entry => entry.appIdId === appIdId)
+    if (app === undefined) throw new Error(`App ID ${appIdId} is no longer on this team`)
+
+    const url = `${DEV_BASE}/services/v1/bundleIds/${app.appIdId}`
+    const results: CapabilityResult[] = []
+    for (const capability of capabilities) {
+      const headers = this.headers(false)
+      headers["Content-Type"] = JSON_API
+      headers["Accept"] = JSON_API
+      try {
+        const response = await this.transport({
+          method: "PATCH",
+          url,
+          headers,
+          body: JSON.stringify(capabilityBody(teamId, app, capability)),
+          timeoutSeconds: 60,
+          label: `portal bundleIds/${app.appIdId} ${capability}`,
+        }, this.anisette)
+        if (response.status >= 200 && response.status < 300) {
+          results.push({ capability, ok: true, error: "" })
+        } else {
+          results.push({
+            capability, ok: false,
+            error: appleErrorMessage(response.status, fromUtf8(response.body)),
+          })
+        }
+      } catch (error) {
+        // Whatever stopped this one request — the anisette headers, the network — is this
+        // capability's failure, and the rest of the batch still goes out.
+        results.push({
+          capability, ok: false,
+          error: `request failed: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+    }
+    return results
   }
 
   // MARK: - App Groups

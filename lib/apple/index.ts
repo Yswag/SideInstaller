@@ -41,7 +41,7 @@ export type { AppToken } from "./grandslam"
 // --- the developer portal, opened with a token --------------------------------------------------
 
 export { PortalClient } from "./portal"
-export type { AppGroup, AppId, DeveloperCertificate, Team } from "./portal"
+export type { AppGroup, AppId, CapabilityResult, DeveloperCertificate, Team } from "./portal"
 
 // --- the signing identity: the key we keep, and the certificate Apple issues for it -------------
 
