@@ -36,7 +36,7 @@ import {
 } from "./rpp"
 import { loadConnectionSettings } from "./connection"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
-import { EnableJITError, enableJIT, type EnableStep } from "./jit"
+import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { asDict, parsePlist, str, unpackIpa, type Bytes, type PlistDict } from "./util"
 import {
@@ -664,6 +664,8 @@ export class Engine {
 
       const result = await enableJIT(device, {
         bundleIdentifier: identifier,
+        // Which dialect this app speaks; the table is StikDebug's AutoScriptAssignments.
+        script: scriptForAppName(record.name),
         // Long enough for an app that only asks while it is starting up, and for the person to
         // watch it happen; the app runs while this waits.
         windowMs: 20_000,

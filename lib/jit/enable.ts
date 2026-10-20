@@ -10,6 +10,7 @@
 import type { DeviceLink } from "../rsd"
 import { AppService } from "./appservice"
 import { Clock } from "./clock"
+import { type JitScript, regionTargetOf } from "./scripts"
 import {
   DebugProxy,
   REGISTER,
@@ -28,6 +29,19 @@ const BRK_LEGACY = 0x69
 const BRK_SCRIPT = 0x68
 /** `brk #0xf00d` — the current one: the command is in x16. */
 const BRK_UNIVERSAL = 0xf00d
+/** `brk #0x70` — Geode's instruction patch: x0 destination, x1 source, x2 size. */
+const BRK_PATCH = 0x70
+/** `brk #0x71` — Geode's "let go". */
+const BRK_DETACH = 0x71
+
+/** What Geode's region request falls back to when it names no size. */
+const GEODE_DEFAULT_REGION = 0x10000n
+/** How much Geode's patch copies per packet. */
+const PATCH_CHUNK = 0x4000n
+/** Past this a patch freezes the app, so the reference script refuses it and so does this. */
+const PATCH_LIMIT = 4n * 1024n * 1024n
+/** How many requests Geode may not know before the session is given up. */
+const GEODE_UNKNOWN_LIMIT = 10
 
 const COMMAND_DETACH = 0n
 const COMMAND_PREPARE_REGION = 1n
@@ -51,6 +65,8 @@ export interface EnableJITOptions {
   windowMs?: number
   /** How long a single debug proxy packet may take. */
   timeoutMs?: number
+  /** Which debug script the app speaks; see `scriptForAppName`. */
+  script?: JitScript
 }
 
 export interface EnableJITResult {
@@ -70,6 +86,7 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
   const trace = options.onTrace ?? (() => {})
   const timeoutMs = options.timeoutMs ?? 10_000
   const windowMs = options.windowMs ?? 5_000
+  const script = options.script ?? "universal"
 
   // Armed here, on the main queue: every later wait happens in a continuation, where a timer of its
   // own cannot be created.
@@ -97,9 +114,10 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
     await proxy.startNoAckMode()
     const attached = await proxy.attach(pid)
     trace(`attach: ${short(attached)}`)
+    trace(`script: ${script}`)
 
     stage = "regions"
-    const regions = await answerRegionRequests(proxy, clock, windowMs, say, trace)
+    const regions = await answerRegionRequests(proxy, clock, windowMs, say, trace, script)
     return { pid, regions }
   } catch (error) {
     if (error instanceof EnableJITError) throw error
@@ -132,10 +150,11 @@ async function answerRegionRequests(
   windowMs: number,
   say: (step: EnableStep, detail?: string) => void,
   trace: (line: string) => void,
+  script: JitScript,
 ): Promise<number> {
   let regions = 0
   let attempts = 0
-  let refused = 0
+  let unknown = 0
   let stop = await nextStop(proxy, clock, windowMs, trace)
   while (stop !== null) {
     if (++attempts > MAX_STOPS) {
@@ -178,61 +197,170 @@ async function answerRegionRequests(
     const immediate = breakpointImmediate(word)
     trace(`brk 0x${immediate.toString(16)} at 0x${pc.toString(16)} tid=0x${thread.toString(16)}, x0=0x${x0.toString(16)} x1=0x${x1.toString(16)} x16=0x${x16.toString(16)}`)
 
-    // Whichever dialect, the stop is skipped before the command runs, or it stops again forever.
-    await proxy.writeRegister(REGISTER.pc, thread, pc + 4n)
+    const context: StopContext = { proxy, script, thread, pc, registers: reply.registers, trace }
+    const outcome = await answerStop(context, immediate)
 
-    // A region that will not take the writes is this request's problem, not the session's: say so
-    // and let the app carry on, which is what the reference scripts do.
-    if (immediate === BRK_UNIVERSAL) {
-      if (x16 === COMMAND_DETACH) {
-        trace("the app asks to detach")
+    if (outcome === "prepared") {
+      regions++
+      say("regions", String(regions))
+      const target = regionTargetOf(script)
+      if (target !== null && regions >= target) {
+        trace(`the ${script} script is done after ${regions} region(s)`)
         break
       }
-      if (x16 === COMMAND_PREPARE_REGION) {
-        try {
-          const address = await prepareRegion(proxy, reply.registers, trace)
-          await proxy.writeRegister(REGISTER.x0, thread, address)
-          regions++
-          say("regions", String(regions))
-        } catch (error) {
-          trace(`preparing the region failed: ${messageOf(error)}`)
-        }
-      } else {
-        trace(`command ${x16} is a script this cannot run`)
+      if (regions >= MAX_REGIONS) break
+    } else if (outcome === "detach") {
+      trace("the script is done")
+      break
+    } else if (outcome === "unknown") {
+      // A request this script does not answer: let the app run on with the signal it stopped with.
+      unknown++
+      if (script === "geode" && unknown >= GEODE_UNKNOWN_LIMIT) {
+        trace(`${GEODE_UNKNOWN_LIMIT} requests this script does not know — giving up`)
+        break
       }
-    } else if (immediate === BRK_LEGACY) {
-      // The universal dialect answers the old request by putting an error code in x0, which is how an
-      // app learns to use the JIT26 calls instead. Nothing is prepared here.
-      await proxy.writeRegisterRaw(REGISTER.x0, thread, LEGACY_REFUSED)
-      if (refused++ === 0) trace("the old request was answered with 0xE0000069")
-    } else if (immediate === BRK_SCRIPT) {
-      trace("a script payload is not run here")
+      stop = await nextStop(proxy, clock, windowMs, trace, { signal: reply.signal, thread })
+      continue
     }
-
-    if (regions >= MAX_REGIONS) break
     stop = await nextStop(proxy, clock, windowMs, trace)
   }
   return regions
 }
 
-/** The region the app named, or one the debug server allocates when it named none. */
-async function prepareRegion(
-  proxy: DebugProxy,
-  registers: Map<number, bigint>,
-  trace: (line: string) => void,
-): Promise<bigint> {
-  const address = registers.get(REGISTER.x0) ?? 0n
-  const size = registers.get(REGISTER.x1) ?? 0n
+/** What a stop asked for, once it has been answered. */
+type StopOutcome = "resume" | "prepared" | "detach" | "unknown"
+
+interface StopContext {
+  proxy: DebugProxy
+  script: JitScript
+  thread: bigint
+  pc: bigint
+  registers: Map<number, bigint>
+  trace: (line: string) => void
+}
+
+/** Answers one `brk`, in the dialect the app speaks. */
+async function answerStop(context: StopContext, immediate: number): Promise<StopOutcome> {
+  if (context.script === "legacy" || context.script === "maciOS") return answerOldRequest(context, immediate)
+  if (context.script === "geode") return answerGeode(context, immediate)
+  return answerUniversal(context, immediate)
+}
+
+/** The current dialect: `brk #0xf00d`, with the command in x16. */
+async function answerUniversal(context: StopContext, immediate: number): Promise<StopOutcome> {
+  const { proxy, thread, pc, trace } = context
+
+  if (immediate === BRK_UNIVERSAL) {
+    await skipBreakpoint(proxy, thread, pc)
+    const command = context.registers.get(REGISTER.x16) ?? 0n
+    if (command === COMMAND_DETACH) {
+      trace("the app asks to detach")
+      return "detach"
+    }
+    if (command !== COMMAND_PREPARE_REGION) {
+      trace(`command ${command} is a script this cannot run`)
+      return "resume"
+    }
+    const address = await prepareNamedRegion(context, true)
+    await proxy.writeRegister(REGISTER.x0, thread, address)
+    return "prepared"
+  }
+
+  if (immediate === BRK_LEGACY) {
+    await skipBreakpoint(proxy, thread, pc)
+    // The reply is an error code, which is how an app learns to use the JIT26 calls instead.
+    await proxy.writeRegisterRaw(REGISTER.x0, thread, LEGACY_REFUSED)
+    trace("the old request was answered with 0xE0000069")
+    return "resume"
+  }
+
+  if (immediate === BRK_SCRIPT) {
+    await skipBreakpoint(proxy, thread, pc)
+    trace("a script payload is not run here")
+    return "resume"
+  }
+
+  return "unknown"
+}
+
+/** The old protocol: `brk #0x69` names a region, and maciOS reads its address back out of x0. */
+async function answerOldRequest(context: StopContext, immediate: number): Promise<StopOutcome> {
+  if (immediate !== BRK_LEGACY) return "unknown"
+
+  const address = await prepareNamedRegion(context, false)
+  if (context.script === "maciOS") {
+    await context.proxy.writeRegister(REGISTER.x0, context.thread, address)
+  }
+  await skipBreakpoint(context.proxy, context.thread, context.pc)
+  return "prepared"
+}
+
+/** Geode: a region request, an instruction patch, and its own way of saying stop. */
+async function answerGeode(context: StopContext, immediate: number): Promise<StopOutcome> {
+  const { proxy, thread, pc, trace } = context
+
+  if (immediate === BRK_DETACH) {
+    trace("the app asks to detach")
+    return "detach"
+  }
+
+  if (immediate === BRK_LEGACY) {
+    const named = context.registers.get(REGISTER.x1) ?? 0n
+    const region = {
+      ...context,
+      registers: new Map(context.registers).set(REGISTER.x1, named > 0n ? named : GEODE_DEFAULT_REGION),
+    }
+    await prepareNamedRegion(region, false)
+    await skipBreakpoint(proxy, thread, pc)
+    return "prepared"
+  }
+
+  if (immediate === BRK_PATCH) {
+    await copyPatchedInstructions(context)
+    await skipBreakpoint(proxy, thread, pc)
+    return "prepared"
+  }
+
+  return "unknown"
+}
+
+/** `brk #0x70`: copies x2 bytes from x1 to x0, a packet at a time. */
+async function copyPatchedInstructions(context: StopContext): Promise<void> {
+  const { proxy, trace } = context
+  const destination = context.registers.get(REGISTER.x0) ?? 0n
+  const source = context.registers.get(REGISTER.x1) ?? 0n
+  const size = context.registers.get(REGISTER.x2) ?? 10n
+
+  if (size > PATCH_LIMIT) {
+    trace(`a patch of 0x${size.toString(16)} bytes is too large — skipped`)
+    return
+  }
+
+  for (let done = 0n; done < size; done += PATCH_CHUNK) {
+    const chunk = size - done < PATCH_CHUNK ? size - done : PATCH_CHUNK
+    const bytes = await proxy.readMemory(source + done, Number(chunk))
+    await proxy.writeMemory(destination + done, bytes)
+  }
+  trace(`copied 0x${size.toString(16)} bytes to 0x${destination.toString(16)}`)
+}
+
+/** Writes one byte into every page of the region the request named. */
+async function prepareNamedRegion(context: StopContext, allocateWhenNameless: boolean): Promise<bigint> {
+  const address = context.registers.get(REGISTER.x0) ?? 0n
+  const size = context.registers.get(REGISTER.x1) ?? 0n
   if (size <= 0n) return address
 
-  const start = address === 0n ? await proxy.allocateExecutable(size) : address
-  const refused = await proxy.prepareRegion(start, size)
-  if (refused > 0) trace(`${refused} page(s) of 0x${start.toString(16)} would not take the write`)
+  const start = allocateWhenNameless && address === 0n
+    ? await context.proxy.allocateExecutable(size)
+    : address
+  const refused = await context.proxy.prepareRegion(start, size)
+  if (refused > 0) context.trace(`${refused} page(s) of 0x${start.toString(16)} would not take the write`)
   return start
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+/** Moves the target past the `brk` it stopped on, or it stops again on the same instruction. */
+async function skipBreakpoint(proxy: DebugProxy, thread: bigint, pc: bigint): Promise<void> {
+  await proxy.writeRegister(REGISTER.pc, thread, pc + 4n)
 }
 
 /** The next stop, or null once the window closes — at which point the target is stopped again. */

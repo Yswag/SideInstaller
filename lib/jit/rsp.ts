@@ -26,6 +26,7 @@ export const REGION_PAGE = 16384
 export const REGISTER = {
   x0: 0,
   x1: 1,
+  x2: 2,
   x16: 16,
   sp: 31,
   pc: 32,

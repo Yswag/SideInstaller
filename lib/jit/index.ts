@@ -17,6 +17,12 @@ export {
   type EnableStep,
 } from "./enable"
 export {
+  scriptForAppName,
+  isKnownAppName,
+  regionTargetOf,
+  type JitScript,
+} from "./scripts"
+export {
   DebugProxy,
   REGISTER,
   breakpointImmediate,
