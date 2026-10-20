@@ -369,6 +369,7 @@ export const zhHans: Catalog = {
   "apps.otherAccount": "这些是用另一个 Apple ID 签名的，在这里不刷新——要用那个账号才行。",
   "apps.otherAccountBadge": "其他账号",
   "apps.switchAccount": "切换",
+  "apps.switchingAccount": "切换中…",
   "apps.unknownAccount": "未知账号",
   "apps.expired": "{date} 已过期",
   "apps.expiresToday": "今天到期",

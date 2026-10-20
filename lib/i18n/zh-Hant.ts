@@ -369,6 +369,7 @@ export const zhHant: Catalog = {
   "apps.otherAccount": "這些是用另一個 Apple ID 簽的，在這裡不刷新——要用那個帳號才行。",
   "apps.otherAccountBadge": "其他帳號",
   "apps.switchAccount": "切換",
+  "apps.switchingAccount": "切換中…",
   "apps.unknownAccount": "未知帳號",
   "apps.expired": "{date} 已過期",
   "apps.expiresToday": "今天到期",

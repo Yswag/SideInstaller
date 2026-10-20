@@ -360,13 +360,38 @@ function groupAppsByAccount(
   })
 }
 
+function SpinningSwitchIcon({ spinning, tint }: { spinning: boolean, tint: Color }) {
+  const rotation = useObservable(0)
+  useEffect(() => {
+    if (spinning) {
+      withAnimation(Animation.linear(1.0).repeatForever(false), () => {
+        rotation.setValue(360)
+      })
+    } else {
+      rotation.setValue(0)
+    }
+  }, [spinning])
+
+  return (
+    <Image
+      systemName="arrow.triangle.2.circlepath"
+      font="caption2"
+      fontWeight="bold"
+      foregroundStyle={tint}
+      rotationEffect={{ degrees: rotation.value ?? 0, anchor: { x: 0.5, y: 0.5 } }}
+    />
+  )
+}
+
 function AccountGroupHeader({
   group,
   savedAccounts,
+  isSwitching,
   onSwitch,
 }: {
   group: AccountAppsGroup
   savedAccounts: string[]
+  isSwitching: boolean
   onSwitch?: (account: string) => void
 }) {
   const accountTitle = group.account.length > 0
@@ -377,6 +402,9 @@ function AccountGroupHeader({
     group.account.length > 0 &&
     savedAccounts.some(acc => acc.toLowerCase() === group.account.toLowerCase()) &&
     onSwitch !== undefined
+
+  const buttonTint = isSwitching ? "white" : ACCENT2
+  const buttonBg = isSwitching ? withAlpha(ACCENT, 0.45) : withAlpha(ACCENT, 0.18)
 
   return (
     <HStack spacing={10} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -411,17 +439,19 @@ function AccountGroupHeader({
       {canSwitch ? (
         <Button
           action={() => onSwitch(group.account)}
-          disabled={engine.isRunning || engine.accountBusy}
+          disabled={isSwitching || engine.isRunning || engine.accountBusy}
         >
           <HStack
-            spacing={4}
+            spacing={5}
             padding={{ horizontal: 10, vertical: 5 }}
-            background={<Capsule fill={withAlpha(ACCENT, 0.18)} />}
+            background={<Capsule fill={buttonBg} />}
             contentShape="capsule"
+            scaleEffect={isSwitching ? 0.95 : 1}
+            animation={{ animation: Animation.spring({ duration: 0.35, bounce: 0.2 }), value: isSwitching }}
           >
-            <Image systemName="arrow.triangle.2.circlepath" font="caption2" fontWeight="bold" foregroundStyle={ACCENT2} />
-            <Text font="caption2" fontWeight="bold" foregroundStyle={ACCENT2}>
-              {t("apps.switchAccount")}
+            <SpinningSwitchIcon spinning={isSwitching} tint={buttonTint} />
+            <Text font="caption2" fontWeight="bold" foregroundStyle={buttonTint}>
+              {isSwitching ? t("apps.switchingAccount") : t("apps.switchAccount")}
             </Text>
           </HStack>
         </Button>
@@ -435,20 +465,27 @@ function AccountGroupCard({
   jobOf,
   refreshableIds,
   savedAccounts,
+  switchingAccount,
   onSwitch,
 }: {
   group: AccountAppsGroup
   jobOf: Map<string, RefreshJob>
   refreshableIds: Set<string>
   savedAccounts: string[]
+  switchingAccount: string | null
   onSwitch: (account: string) => void
 }) {
+  const isSwitching = switchingAccount !== null &&
+    group.account.length > 0 &&
+    switchingAccount.toLowerCase() === group.account.toLowerCase()
+
   return (
     <PanelCard>
       <VStack alignment="leading" spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <AccountGroupHeader
           group={group}
           savedAccounts={savedAccounts}
+          isSwitching={isSwitching}
           onSwitch={onSwitch}
         />
         <Hairline />
@@ -502,6 +539,7 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const refreshing = engine.isRefreshing
   const savedAccount = engine.savedAccount
   const savedAccounts = engine.savedAccounts
+  const switchingAccount = useObservable<string | null>(null)
 
   const groups = groupAppsByAccount(records, savedAccount, refreshable)
 
@@ -563,10 +601,21 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
                     jobOf={jobOf}
                     refreshableIds={refreshable}
                     savedAccounts={savedAccounts}
+                    switchingAccount={switchingAccount.value}
                     onSwitch={account => {
+                      if (switchingAccount.value !== null || engine.isRunning || engine.accountBusy) return
                       withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
-                        void engine.useAccount(account)
+                        switchingAccount.setValue(account)
                       })
+                      void (async () => {
+                        try {
+                          await engine.useAccount(account)
+                        } finally {
+                          withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
+                            switchingAccount.setValue(null)
+                          })
+                        }
+                      })()
                     }}
                   />
                 </VStack>

@@ -397,6 +397,7 @@ export const en = {
     "These were signed by another Apple ID, so they are not refreshed here — that account has to.",
   "apps.otherAccountBadge": "Other account",
   "apps.switchAccount": "Switch",
+  "apps.switchingAccount": "Switching…",
   "apps.unknownAccount": "Unknown account",
   "apps.expired": "Expired {date}",
   "apps.expiresToday": "Expires today",
