@@ -13,9 +13,10 @@ import {
   importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveAnisettePick, saveSession, savedAnisettePick,
   selectIdentity, sideconfBytes,
   localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
-  activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam,
+  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadTeam,
+  rememberAccount, saveAppIdQuota, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppToken, type DeveloperCertificate,
+  type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
@@ -580,6 +581,72 @@ export class Engine {
     return this.refreshing
   }
 
+  /** The cached App ID quota for the currently active Apple ID. */
+  get appIdQuota(): AppIdQuota | null {
+    const email = this.savedAccount
+    if (email === null) return null
+    return loadAppIdQuota(email)
+  }
+
+  /** Queries Apple Developer Portal for the active account's App ID quota and caches it. */
+  async refreshAppIdQuota(): Promise<AppIdQuota | null> {
+    const email = this.savedAccount
+    if (email === null) return null
+    const teamId = loadTeam(email)
+    if (teamId === "") return null
+    try {
+      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+      const client = await openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
+      if (client === null) return null
+      const listed = await client.listAppIds(teamId)
+      const quota: AppIdQuota = {
+        used: listed.appIds.length,
+        total: listed.maxQuantity ?? 10,
+        updatedAt: new Date().toISOString(),
+      }
+      saveAppIdQuota(email, quota)
+      this.notify()
+      return quota
+    } catch {
+      return null
+    }
+  }
+
+  /** The number of apps installed under the active account (or all apps if none is active). */
+  get activeAccountAppsCount(): number {
+    const email = this.savedAccount
+    if (email === null) return this.installedApps.length
+    const teamId = loadTeam(email)
+    const apps = this.installedApps.filter(record =>
+      (record.account.length > 0 && record.account.toLowerCase() === email.toLowerCase()) ||
+      (teamId !== "" && record.teamId === teamId),
+    )
+    return apps.length
+  }
+
+  /** The shortest remaining days among installed apps for the active account. */
+  get minDaysLeft(): number | null {
+    const email = this.savedAccount
+    const teamId = email ? loadTeam(email) : ""
+    const apps = this.installedApps.filter(record =>
+      !email ||
+      (record.account.length > 0 && record.account.toLowerCase() === email.toLowerCase()) ||
+      (teamId !== "" && record.teamId === teamId),
+    )
+    if (apps.length === 0) return null
+    let minDays: number | null = null
+    for (const app of apps) {
+      if (app.expiresAt === null) continue
+      const expiry = new Date(app.expiresAt)
+      if (Number.isNaN(expiry.getTime())) continue
+      const diffDays = Math.ceil((expiry.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+      if (minDays === null || diffDays < minDays) {
+        minDays = diffDays
+      }
+    }
+    return minDays
+  }
+
   /** The run's per-app results, or the last run's until another starts. */
   get refreshJobs(): RefreshJob[] {
     return this.jobs
@@ -673,6 +740,11 @@ export class Engine {
               if (client === null) throw new StepError("identity.noSession", { email: targetAccount })
               this.say("apps.session", { email: targetAccount })
               const listed = await client.listAppIds(targetTeam)
+              saveAppIdQuota(targetAccount, {
+                used: listed.appIds.length,
+                total: listed.maxQuantity ?? 10,
+                updatedAt: new Date().toISOString(),
+              })
               listedAppIds = listed.appIds
               this.say("apps.listing", { count: listedAppIds.length })
             }
@@ -2273,6 +2345,11 @@ export const installStep: StepDefinition = {
     ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
 
     const listing = await client.listAppIds(teamId)
+    saveAppIdQuota(email, {
+      used: listing.appIds.length,
+      total: listing.maxQuantity ?? 10,
+      updatedAt: new Date().toISOString(),
+    })
     const known = listing.appIds.find(appId => appId.identifier === identifier)
     let appId = known ?? await client.addAppId(teamId, identifier, app.name)
     ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })

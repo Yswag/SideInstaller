@@ -2,7 +2,7 @@
 // whatever the run is waiting on, the call to action that grows into the run's progress card, the
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
-  Button, Circle, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
+  Button, Capsule, Circle, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, gradient, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
@@ -643,6 +643,154 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   )
 }
 
+/** A single statistic metric tile in the dashboard. */
+function StatTile({
+  icon,
+  label,
+  value,
+  subtext,
+  tint,
+  action,
+}: {
+  icon: string
+  label: string
+  value: string
+  subtext: string
+  tint: Color
+  action?: () => void
+}) {
+  const content = (
+    <VStack
+      alignment="leading"
+      spacing={6}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      padding={{ horizontal: 12, vertical: 10 }}
+      background={<RoundedRectangle {...ROUNDED(14)} fill="rgba(255, 255, 255, 0.04)" />}
+      overlay={
+        <RoundedRectangle
+          {...ROUNDED(14)}
+          stroke={{ shapeStyle: "rgba(255, 255, 255, 0.07)", strokeStyle: { lineWidth: 1 } }}
+        />
+      }
+    >
+      <HStack spacing={5} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Image systemName={icon} font="caption" fontWeight="semibold" foregroundStyle={tint} />
+        <Text font="caption2" fontWeight="medium" foregroundStyle="secondaryLabel" lineLimit={1}>
+          {label}
+        </Text>
+      </HStack>
+      <Text font="headline" fontWeight="bold" foregroundStyle="label" lineLimit={1}>
+        {value}
+      </Text>
+      <Text font="caption2" foregroundStyle="tertiaryLabel" lineLimit={1}>
+        {subtext}
+      </Text>
+    </VStack>
+  )
+
+  if (action !== undefined) {
+    return (
+      <Button action={action} frame={{ maxWidth: "infinity" }}>
+        {content}
+      </Button>
+    )
+  }
+  return content
+}
+
+/** Dashboard showing active sideload count, App ID quota and profile expiry for the signing account. */
+function QuotaDashboardCard() {
+  useLiveTick()
+  const querying = useObservable(false)
+  const quota = engine.appIdQuota
+  const activeAppsCount = engine.activeAccountAppsCount
+  const minDays = engine.minDaysLeft
+  const email = engine.savedAccount
+
+  const handleQuery = () => {
+    if (querying.value || !email) return
+    querying.setValue(true)
+    void (async () => {
+      try {
+        await engine.refreshAppIdQuota()
+      } finally {
+        querying.setValue(false)
+      }
+    })()
+  }
+
+  const appRemaining = Math.max(0, 3 - activeAppsCount)
+  const appsVal = `${activeAppsCount} / 3`
+  const appsSub = activeAppsCount >= 3 ? t("dashboard.maxReached") : t("dashboard.remaining", { count: appRemaining })
+
+  const quotaVal = quota ? `${quota.used} / ${quota.total}` : (email ? t("dashboard.check") : "--")
+  const quotaSub = quota
+    ? t("dashboard.remaining", { count: Math.max(0, quota.total - quota.used) })
+    : t("dashboard.limitTen")
+
+  const expiryVal = minDays !== null ? t("dashboard.daysLeft", { days: minDays }) : "--"
+  const expirySub = minDays !== null
+    ? (minDays <= 1 ? t("dashboard.expiringSoon") : t("dashboard.valid"))
+    : t("dashboard.noApps")
+
+  return (
+    <PanelCard>
+      <VStack alignment="leading" spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <HStack spacing={8} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <Image systemName="gauge.with.needle.fill" font="headline" foregroundStyle={ACCENT2} />
+          <Text font="headline" foregroundStyle="label">{t("dashboard.title")}</Text>
+          <Spacer />
+          {email ? (
+            <Button action={handleQuery} disabled={querying.value}>
+              <HStack
+                spacing={4}
+                padding={{ horizontal: 8, vertical: 4 }}
+                background={<Capsule fill={withAlpha(ACCENT, 0.16)} />}
+                contentShape="capsule"
+              >
+                <Image
+                  systemName="arrow.triangle.2.circlepath"
+                  font="caption2"
+                  fontWeight="bold"
+                  foregroundStyle={ACCENT2}
+                />
+                <Text font="caption2" fontWeight="bold" foregroundStyle={ACCENT2}>
+                  {t("dashboard.check")}
+                </Text>
+              </HStack>
+            </Button>
+          ) : null}
+        </HStack>
+
+        <HStack spacing={8} frame={{ maxWidth: "infinity" }}>
+          <StatTile
+            icon="square.grid.2x2.fill"
+            label={t("dashboard.installedApps")}
+            value={appsVal}
+            subtext={appsSub}
+            tint={activeAppsCount >= 3 ? WARN : OK}
+          />
+          <StatTile
+            icon="number.square.fill"
+            label={t("dashboard.appIdQuota")}
+            value={quotaVal}
+            subtext={quotaSub}
+            tint={quota && (quota.total - quota.used <= 1) ? WARN : ACCENT2}
+            action={email && !quota ? handleQuery : undefined}
+          />
+          <StatTile
+            icon="clock.badge.checkmark.fill"
+            label={t("dashboard.certExpiry")}
+            value={expiryVal}
+            subtext={expirySub}
+            tint={minDays !== null && minDays <= 1 ? ERROR : minDays !== null && minDays <= 3 ? WARN : OK}
+          />
+        </HStack>
+      </VStack>
+    </PanelCard>
+  )
+}
+
 /** The advanced section, folded away until its title is tapped: which release is being installed. */
 function AdvancedSection({ expanded, onToggle, running }: {
   expanded: boolean
@@ -930,8 +1078,12 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
               />
             </VStack>
 
+            <VStack {...box(cascade + 1)}>
+              <QuotaDashboardCard />
+            </VStack>
+
             {showProgress && !running
-              ? <VStack {...box(cascade + 1)}>
+              ? <VStack {...box(cascade + 2)}>
                 <PrimaryButton
                   title={allDone ? t("button.done") : installLabel}
                   systemImage={allDone ? "checkmark.circle.fill" : "square.and.arrow.down.fill"}
@@ -947,7 +1099,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
               : null}
 
             {engine.installSource !== "import"
-              ? <VStack {...box(cascade + 2)}>
+              ? <VStack {...box(cascade + 3)}>
                 <AdvancedSection
                   expanded={advanced}
                   onToggle={() => {

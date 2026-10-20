@@ -79,3 +79,25 @@ export function forgetTeam(email: string): void {
   Storage.remove(teamKey(email))
   if (activeAccount()?.toLowerCase() === email.trim().toLowerCase()) Storage.remove(LEGACY_TEAM_KEY)
 }
+
+export interface AppIdQuota {
+  used: number
+  total: number
+  updatedAt: string
+}
+
+function quotaKey(email: string): string {
+  return `developer.quota.${accountHash(email)}`
+}
+
+export function loadAppIdQuota(email: string): AppIdQuota | null {
+  const data = Storage.get<AppIdQuota>(quotaKey(email))
+  if (data && typeof data.used === "number" && typeof data.total === "number") {
+    return data
+  }
+  return null
+}
+
+export function saveAppIdQuota(email: string, quota: AppIdQuota): void {
+  Storage.set(quotaKey(email), quota)
+}

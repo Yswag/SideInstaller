@@ -53,7 +53,11 @@ export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } f
 
 // --- the Apple IDs this device knows, and which one is in use ----------------------------------
 
-export { activeAccount, dropAccount, forgetTeam, loadAccounts, loadTeam, rememberAccount, saveTeam } from "./accounts"
+export {
+  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadTeam,
+  rememberAccount, saveAppIdQuota, saveTeam,
+  type AppIdQuota,
+} from "./accounts"
 
 // --- the account hand-off: what SideStore imports to reuse our certificate ---------------------
 

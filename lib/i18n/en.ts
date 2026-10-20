@@ -368,6 +368,19 @@ export const en = {
   "install.finished": "Installed",
   "install.stepOf": "Step {index} of {total}",
 
+  "dashboard.title": "Account limits",
+  "dashboard.installedApps": "Active Apps",
+  "dashboard.appIdQuota": "App IDs",
+  "dashboard.certExpiry": "Profile Expiry",
+  "dashboard.daysLeft": "{days}d left",
+  "dashboard.noApps": "No apps",
+  "dashboard.maxReached": "Max reached",
+  "dashboard.remaining": "{count} left",
+  "dashboard.limitTen": "Limit 10",
+  "dashboard.check": "Check",
+  "dashboard.valid": "Normal",
+  "dashboard.expiringSoon": "Expiring soon",
+
   "apps.nothingToRefresh":
     "Nothing here was signed by the team you are signed in as, so there is nothing to refresh.",
   "apps.refreshNoTeam":
