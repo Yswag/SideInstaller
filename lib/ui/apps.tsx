@@ -5,7 +5,7 @@
 // only a refresh touches the device, and only to install a profile. Each row carries its own
 // countdown pill, which is also that row's refresh button — there is no separate progress card.
 import {
-  Button, Capsule, GeometryReader, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, ScrollView, Spacer,
+  Button, Capsule, Circle, GeometryReader, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, ScrollView, Spacer,
   Text, VStack, ZStack, gradient, modifiers, useObservable, useEffect,
   type Color,
 } from "scripting"
@@ -18,7 +18,7 @@ import type { RefreshJob } from "../engine"
 import { engine, useLiveTick } from "./engine"
 import { pageToolbar } from "./toolbar"
 import {
-  ACCENT2, AppBackground, DARK_SCHEME, ERROR, OK, PanelCard,
+  ACCENT, ACCENT2, AppBackground, DARK_SCHEME, ERROR, Hairline, OK, PanelCard,
   WARN, cascadeProps, withAlpha,
 } from "./theme"
 
@@ -312,6 +312,171 @@ function FloatingRefreshPill({
   )
 }
 
+interface AccountAppsGroup {
+  key: string
+  account: string
+  teamId: string
+  isCurrent: boolean
+  records: InstalledRecord[]
+}
+
+function groupAppsByAccount(
+  records: InstalledRecord[],
+  currentAccount: string | null,
+  refreshableIds: Set<string>,
+): AccountAppsGroup[] {
+  const groupsMap = new Map<string, AccountAppsGroup>()
+
+  for (const record of records) {
+    const rawAccount = record.account.trim()
+    const rawTeam = record.teamId.trim()
+    const key = rawAccount.length > 0 ? rawAccount.toLowerCase() : (rawTeam.length > 0 ? rawTeam : "unknown")
+
+    let group = groupsMap.get(key)
+    if (!group) {
+      const isCurrent = refreshableIds.has(record.identifier) ||
+        (currentAccount !== null && rawAccount.length > 0 && rawAccount.toLowerCase() === currentAccount.toLowerCase())
+
+      group = {
+        key,
+        account: rawAccount,
+        teamId: rawTeam,
+        isCurrent,
+        records: [],
+      }
+      groupsMap.set(key, group)
+    } else if (!group.isCurrent && refreshableIds.has(record.identifier)) {
+      group.isCurrent = true
+    }
+    group.records.push(record)
+  }
+
+  return Array.from(groupsMap.values()).sort((a, b) => {
+    if (a.isCurrent && !b.isCurrent) return -1
+    if (!a.isCurrent && b.isCurrent) return 1
+    const nameA = a.account || a.teamId
+    const nameB = b.account || b.teamId
+    return nameA.localeCompare(nameB)
+  })
+}
+
+function AccountGroupHeader({
+  group,
+  savedAccounts,
+  onSwitch,
+}: {
+  group: AccountAppsGroup
+  savedAccounts: string[]
+  onSwitch?: (account: string) => void
+}) {
+  const accountTitle = group.account.length > 0
+    ? group.account
+    : (group.teamId.length > 0 ? `Team ${group.teamId}` : t("apps.unknownAccount"))
+
+  const canSwitch = !group.isCurrent &&
+    group.account.length > 0 &&
+    savedAccounts.some(acc => acc.toLowerCase() === group.account.toLowerCase()) &&
+    onSwitch !== undefined
+
+  return (
+    <HStack spacing={10} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      <Image
+        systemName="person.crop.circle.fill"
+        font="title3"
+        foregroundStyle={group.isCurrent ? ACCENT2 : "secondaryLabel"}
+      />
+      <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1} truncationMode="middle">
+          {accountTitle}
+        </Text>
+        <HStack spacing={6} alignment="center">
+          {group.isCurrent ? (
+            <HStack spacing={4} alignment="center">
+              <Circle fill={OK} frame={{ width: 6, height: 6 }} />
+              <Text font="caption2" fontWeight="semibold" foregroundStyle={OK}>
+                {t("settings.account.inUse")}
+              </Text>
+            </HStack>
+          ) : (
+            <Text font="caption2" foregroundStyle="secondaryLabel">
+              {t("apps.otherAccountBadge")}
+            </Text>
+          )}
+          <Text font="caption2" foregroundStyle="tertiaryLabel">
+            · {t("apps.header.count", { count: group.records.length })}
+          </Text>
+        </HStack>
+      </VStack>
+      <Spacer />
+      {canSwitch ? (
+        <Button
+          action={() => onSwitch(group.account)}
+          disabled={engine.isRunning || engine.accountBusy}
+        >
+          <HStack
+            spacing={4}
+            padding={{ horizontal: 10, vertical: 5 }}
+            background={<Capsule fill={withAlpha(ACCENT, 0.18)} />}
+            contentShape="capsule"
+          >
+            <Image systemName="arrow.triangle.2.circlepath" font="caption2" fontWeight="bold" foregroundStyle={ACCENT2} />
+            <Text font="caption2" fontWeight="bold" foregroundStyle={ACCENT2}>
+              {t("apps.switchAccount")}
+            </Text>
+          </HStack>
+        </Button>
+      ) : null}
+    </HStack>
+  )
+}
+
+function AccountGroupCard({
+  group,
+  jobOf,
+  refreshableIds,
+  savedAccounts,
+  onSwitch,
+}: {
+  group: AccountAppsGroup
+  jobOf: Map<string, RefreshJob>
+  refreshableIds: Set<string>
+  savedAccounts: string[]
+  onSwitch: (account: string) => void
+}) {
+  return (
+    <PanelCard>
+      <VStack alignment="leading" spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <AccountGroupHeader
+          group={group}
+          savedAccounts={savedAccounts}
+          onSwitch={onSwitch}
+        />
+        <Hairline />
+        <VStack alignment="leading" spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          {group.records.map(record => (
+            <AppRow
+              key={record.identifier}
+              record={record}
+              job={jobOf.get(record.identifier)}
+              canRefresh={refreshableIds.has(record.identifier)}
+            />
+          ))}
+        </VStack>
+        {!group.isCurrent ? (
+          <Text
+            font="caption2"
+            foregroundStyle="tertiaryLabel"
+            multilineTextAlignment="leading"
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+          >
+            {t("apps.otherAccount")}
+          </Text>
+        ) : null}
+      </VStack>
+    </PanelCard>
+  )
+}
+
 export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -335,6 +500,10 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const jobOf = new Map(jobs.map(job => [job.bundleId, job]))
   const refreshable = new Set(engine.refreshableApps.map(record => record.identifier))
   const refreshing = engine.isRefreshing
+  const savedAccount = engine.savedAccount
+  const savedAccounts = engine.savedAccounts
+
+  const groups = groupAppsByAccount(records, savedAccount, refreshable)
 
   return (
     <NavigationStack {...DARK_SCHEME}>
@@ -373,48 +542,36 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
               </Text>
             </VStack>
 
-            <VStack {...box(1)}>
-              <PanelCard>
-                {records.length === 0
-                  ? (
-                    <Text
-                      font="subheadline"
-                      foregroundStyle="secondaryLabel"
-                      multilineTextAlignment="leading"
-                      frame={{ maxWidth: "infinity", alignment: "leading" }}
-                    >
-                      {t("apps.empty")}
-                    </Text>
-                  )
-                  : (
-                    <VStack alignment="leading" spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-                      {records.map(record => (
-                        <AppRow
-                          key={record.identifier}
-                          record={record}
-                          job={jobOf.get(record.identifier)}
-                          canRefresh={refreshable.has(record.identifier)}
-                        />
-                      ))}
-                    </VStack>
-                  )}
-              </PanelCard>
-            </VStack>
-
-            {records.length > 0 && refreshable.size === 0 && !refreshing
-              ? (
-                <VStack {...box(2)}>
+            {groups.length === 0 ? (
+              <VStack {...box(1)}>
+                <PanelCard>
                   <Text
-                    font="caption"
-                    foregroundStyle="tertiaryLabel"
+                    font="subheadline"
+                    foregroundStyle="secondaryLabel"
                     multilineTextAlignment="leading"
                     frame={{ maxWidth: "infinity", alignment: "leading" }}
                   >
-                    {t("apps.otherAccount")}
+                    {t("apps.empty")}
                   </Text>
+                </PanelCard>
+              </VStack>
+            ) : (
+              groups.map((group, index) => (
+                <VStack key={group.key} {...box(index + 1)}>
+                  <AccountGroupCard
+                    group={group}
+                    jobOf={jobOf}
+                    refreshableIds={refreshable}
+                    savedAccounts={savedAccounts}
+                    onSwitch={account => {
+                      withAnimation(Animation.spring({ duration: 0.35, bounce: 0.2 }), () => {
+                        void engine.useAccount(account)
+                      })
+                    }}
+                  />
                 </VStack>
-              )
-              : null}
+              ))
+            )}
           </VStack>
         </ScrollView>
       </ZStack>
