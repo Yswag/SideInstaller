@@ -17,7 +17,7 @@ import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./eng
 import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import {
-  ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
+  ACCENT, ACCENT2, AppBackground, BRAND, CARD_APPEAR, CalloutCard, CircleChip,
   DARK_SCHEME, DisclosureChevron, ERROR, Field, Hairline, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
   SURFACE_SWAP, StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
@@ -880,18 +880,19 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
           onAppear={reveal}
         >
-          <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={20}>
+          <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20, bottom: 28 }}>
             <VStack {...box(0)}>
-              <BrandHeader
-                icon="arrow.down.app.fill"
-                title={t("app.title")}
-                animateIcon={running}
-                accessory={<StatusPill
+              <HStack alignment="center" frame={{ maxWidth: "infinity" }}>
+                <Text font="largeTitle" fontWeight="bold">
+                  {t("app.title")}
+                </Text>
+                <Spacer />
+                <StatusPill
                   text={t(pillFor(reflection.value).key)}
                   systemImage={pillFor(reflection.value).icon}
                   color={pillFor(reflection.value).color}
-                />}
-              />
+                />
+              </HStack>
             </VStack>
 
             <VStack {...box(1)}>
