@@ -101,7 +101,7 @@ export class SocketPeer implements RPPeer {
 export class PeerFrames {
   private readonly channel = new RPChannel("device")
 
-  constructor(private readonly peer: RPPeer) {}
+  constructor(private readonly peer: RPPeer, private readonly label = "pair-setup") {}
 
   async send(payload: unknown): Promise<void> {
     await this.peer.write(this.channel.plain(payload))
@@ -114,7 +114,7 @@ export class PeerFrames {
   /** The next envelope; throws at EOF, because a peer vanishing mid-exchange is an error. */
   async receive(): Promise<unknown> {
     const value = await this.peer.read()
-    if (value === null) throw new Error("pair-setup: the peer closed the connection")
+    if (value === null) throw new Error(`${this.label}: the peer closed the connection`)
     return value
   }
 }

@@ -176,6 +176,7 @@ export const zhHans: Catalog = {
   "step.install.title": "安装 {name}",
   "step.install.summary": "签名 IPA 并通过设备通道完成安装",
   "install.noReflection": "反射未恢复，无法连接设备。请重新开启 VPN（或重试第一步）。" ,
+  "install.needsWifi": "设备的配对服务只在 Wi-Fi 上开启。请打开 Wi-Fi 再试一次——目前还没有开始签名。",
   "install.reflectionGone": "反射已失效（{status}，此前为 {address}）。请在连接设备前重新拉起反射。",
   "install.notPaired": "尚未与此设备完成配对。请先执行配对步骤。",
   "install.noTeam": "未保存开发团队。请先执行签名身份步骤。",
@@ -308,6 +309,8 @@ export const zhHans: Catalog = {
   "pill.tunnelOn": "通道已连接",
   "pill.tunnelOff": "通道未连接",
   "pill.tunnelNoService": "回环通畅，但无服务响应",
+  "pill.tunnelNoServiceNoWifi": "请打开 Wi-Fi",
+  "pill.tunnelNoServiceWifi": "Wi-Fi 已开，但配对服务未响应",
   "pill.tunnelUnknown": "通道状态未知",
 
   "channel.stable": "稳定版",

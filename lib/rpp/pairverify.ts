@@ -110,7 +110,7 @@ export class PairVerifyClient {
   private readonly frames: PeerFrames
 
   constructor(private readonly options: PairVerifyOptions, peer: RPPeer) {
-    this.frames = new PeerFrames(peer)
+    this.frames = new PeerFrames(peer, "pair-verify")
   }
 
   async run(): Promise<PairVerifyResult> {

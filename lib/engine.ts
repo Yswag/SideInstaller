@@ -277,7 +277,14 @@ export class Engine {
   }
 
   titleOf(step: StepDefinition): string {
+    if (step.id === "install") return this.t(step.titleKey, { name: this.installTargetName() })
     return this.t(step.titleKey)
+  }
+
+  /** What the install step's title names, before its IPA has been unpacked. */
+  private installTargetName(): string {
+    if (this.source === "import") return this.importedName ?? this.t("install.import")
+    return this.source === "sideStore" ? "SideStore" : "LiveContainer"
   }
 
   /** Newest first — that is how the console reads. */
@@ -1477,6 +1484,37 @@ export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionSt
   return reflectionStateOf(await probeTcp(address, port, PROBE_TIMEOUT_MS))
 }
 
+/**
+ * Whether the system path runs over Wi-Fi right now. Null when the system will not say.
+ *
+ * The device's pairing listener binds to the Wi-Fi interface, so this is the one fact that turns a
+ * refused probe into something a person can act on. It is not a switch reading: a Wi-Fi that is on
+ * but joined to nothing may still report no Wi-Fi path.
+ */
+export async function wifiPresent(): Promise<boolean | null> {
+  const device: any = (globalThis as any).Device
+  if (device === undefined || typeof device.getNetworkState !== "function") return null
+  try {
+    const state = await device.getNetworkState()
+    const interfaces: unknown[] = Array.isArray(state?.interfaces) ? state.interfaces : []
+    return interfaces.includes("wifi")
+  } catch {
+    return null
+  }
+}
+
+export interface ReflectionSnapshot {
+  state: ReflectionState
+  /** Null when the system will not say. */
+  wifi: boolean | null
+}
+
+/** The link's state with the one context that explains a refusal. */
+export async function reflectionSnapshot(port = REMOTED_PORT): Promise<ReflectionSnapshot> {
+  const [state, wifi] = await Promise.all([reflectionState(port), wifiPresent()])
+  return { state, wifi }
+}
+
 // MARK: - the gates
 
 /**
@@ -2149,6 +2187,10 @@ export const installStep: StepDefinition = {
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
     // true on its own, and `Connection refused` at the device link is what that looks like.
     const address = await reflectionForDevice(ctx)
+    // The device's pairing listener exists only on its Wi-Fi interface. Without Wi-Fi the download
+    // and the signature below would be spent before anything could reach the device.
+    const link = await reflectionSnapshot()
+    if (link.state === "noService" && link.wifi === false) throw new StepError("install.needsWifi")
     const udid = (Storage.get<string>("device.udid") ?? "").trim()
     if (udid === "") throw new StepError("install.notPaired")
     const deviceName = (Storage.get<string>("device.name") ?? "iPhone").trim()

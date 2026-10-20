@@ -176,6 +176,7 @@ export const zhHant: Catalog = {
   "step.install.title": "安裝 {name}",
   "step.install.summary": "把 IPA 簽好，再從裝置連線裝上去",
   "install.noReflection": "反射沒有回復，所以連不到裝置。請重新啟動 VPN（或重跑第一個步驟）再試一次。",
+  "install.needsWifi": "裝置的配對服務只在 Wi-Fi 上開著。請開 Wi-Fi 再試一次——目前還沒有簽名。",
   "install.reflectionGone": "反射已經不是 active 了（{status}，先前是 {address}）。連裝置之前先把它重新拉起來。",
   "install.notPaired": "這台手機還沒跟裝置配對。請先跑配對步驟。",
   "install.noTeam": "沒有存下開發團隊。請先跑簽名身分步驟。",
@@ -308,6 +309,8 @@ export const zhHant: Catalog = {
   "pill.tunnelOn": "通道已連線",
   "pill.tunnelOff": "通道未連線",
   "pill.tunnelNoService": "回環通了，但沒有服務",
+  "pill.tunnelNoServiceNoWifi": "請開 Wi-Fi",
+  "pill.tunnelNoServiceWifi": "Wi-Fi 有了，但配對服務沒起來",
   "pill.tunnelUnknown": "通道狀態未知",
 
   "channel.stable": "穩定版",

@@ -179,6 +179,9 @@ export const en = {
 
   "step.install.title": "Install {name}",
   "step.install.summary": "Sign the IPA, then install it over the device link",
+  "install.needsWifi":
+    "The device's pairing service only listens on Wi-Fi. Turn Wi-Fi on and try again. Nothing has " +
+    "been signed yet.",
   "install.noReflection":
     "The reflection is not active and did not come back up, so there is nothing to reach the device " +
     "at. Restart the VPN (or run the first step again) and try once more.",
@@ -326,6 +329,8 @@ export const en = {
   "pill.tunnelOn": "Tunnel connected",
   "pill.tunnelOff": "Tunnel off",
   "pill.tunnelNoService": "Reflection up, no service",
+  "pill.tunnelNoServiceNoWifi": "Turn on Wi-Fi",
+  "pill.tunnelNoServiceWifi": "Wi-Fi is up, but the pairing service is not",
   "pill.tunnelUnknown": "Tunnel state unknown",
 
   "channel.stable": "Stable",

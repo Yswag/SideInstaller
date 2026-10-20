@@ -6,7 +6,7 @@ import {
   RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, gradient, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
-import { reflectionState, type ReflectionState, type StepDefinition, type StepState } from "../engine"
+import { reflectionSnapshot, type ReflectionSnapshot, type ReflectionState, type StepDefinition, type StepState } from "../engine"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, shortName,
   versionHasRemark, versionMenuTitle, versionTitle,
@@ -652,6 +652,15 @@ const TUNNEL_PILL: Record<ReflectionState, { key: TranslationKey, icon: string, 
   unknown: { key: "pill.tunnelUnknown", icon: "questionmark.circle.fill", color: "#8E8E93" },
 }
 
+/** The pill's words: a refusal the Wi-Fi state explains says so instead of naming the port. */
+function pillFor(link: ReflectionSnapshot): { key: TranslationKey, icon: string, color: Color } {
+  const base = TUNNEL_PILL[link.state]
+  if (link.state !== "noService") return base
+  if (link.wifi === false) return { ...base, key: "pill.tunnelNoServiceNoWifi" }
+  if (link.wifi === true) return { ...base, key: "pill.tunnelNoServiceWifi" }
+  return base
+}
+
 /**
  * The certificate a LiveContainer needs before it runs anything, which only LiveContainer can take:
  * the install step leaves the URL, and this offers to open it.
@@ -741,7 +750,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
     const state = engine.stateOf(step.id)
     return state === "blocked" || state === "failed"
   }) ?? null
-  const reflection = useObservable<ReflectionState>("unknown")
+  const reflection = useObservable<ReflectionSnapshot>({ state: "unknown", wifi: null })
   const expanded = stepsExpanded.value === true
   const advanced = advancedExpanded.value === true
 
@@ -749,16 +758,27 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
   // flight — the steps own the link then, and a probe would only add traffic to it.
   useEffect(() => {
     let live = true
+    let checking = false
     const check = async () => {
-      if (engine.isRunning) return
-      const next = await reflectionState()
-      if (live) reflection.setValue(next)
+      if (checking || engine.isRunning) return
+      checking = true
+      try {
+        const next = await reflectionSnapshot()
+        if (live) reflection.setValue(next)
+      } finally {
+        checking = false
+      }
     }
     void check()
     const timer = setInterval(() => { void check() }, 5000)
+    // Wi-Fi coming back should show up at once, not on the next poll.
+    const device: any = (globalThis as any).Device
+    const onNetworkChange = () => { void check() }
+    try { device?.addNetworkChangeListener?.(onNetworkChange) } catch { /* monitoring is optional */ }
     return () => {
       live = false
       clearInterval(timer)
+      try { device?.removeNetworkChangeListener?.(onNetworkChange) } catch { /* nothing to remove */ }
     }
   }, [])
 
@@ -829,9 +849,9 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
                 title={t("app.title")}
                 animateIcon={running}
                 accessory={<StatusPill
-                  text={t(TUNNEL_PILL[reflection.value].key)}
-                  systemImage={TUNNEL_PILL[reflection.value].icon}
-                  color={TUNNEL_PILL[reflection.value].color}
+                  text={t(pillFor(reflection.value).key)}
+                  systemImage={pillFor(reflection.value).icon}
+                  color={pillFor(reflection.value).color}
                 />}
               />
             </VStack>
