@@ -432,6 +432,10 @@ export const zhHant: Catalog = {
   "apps.canRefresh":
     "這裡有 {count} 個 App 可以用你的 Apple ID 換新描述檔。App 的資料保留，七天重新開始算。",
   "apps.empty": "這個 App 還沒裝過任何東西。",
+  "apps.removeTitle": "把 {name} 從清單移除？",
+  "apps.removeMessage": "只會刪掉這一頁的紀錄，裝置上的 App 不會被刪。",
+  "apps.removeAction": "從清單移除",
+  "apps.removed": "已從清單移除 {name}。",
   "apps.otherAccount": "這些是用另一個 Apple ID 簽的，在這裡不刷新——要用那個帳號才行。",
   "apps.otherAccountBadge": "其他帳號",
   "apps.switchAccount": "切換",

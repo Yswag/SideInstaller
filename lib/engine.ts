@@ -21,7 +21,7 @@ import {
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
-  installedRecords, loadRefreshScope, recordOfInstall, rememberInstalled, saveRefreshScope, updateInstalledDates,
+  installedRecords, forgetInstalled, loadRefreshScope, recordOfInstall, rememberInstalled, saveRefreshScope, updateInstalledDates,
   type InstalledRecord, type RefreshScope,
 } from "./apps"
 import {
@@ -542,6 +542,20 @@ export class Engine {
   /** What this app has put on the device. */
   get installedApps(): InstalledRecord[] {
     return installedRecords()
+  }
+
+  /**
+   * Drops one entry from that list, for an app that is no longer on the device.
+   *
+   * The record is this app's own note, so this touches nothing on the device.
+   */
+  forgetInstalledApp(identifier: string): void {
+    const record = this.installedApps.find(candidate => candidate.identifier === identifier)
+    if (record === undefined) return
+    forgetInstalled(identifier)
+    this.jobs = this.jobs.filter(job => job.bundleId !== identifier)
+    this.say("apps.removed", { name: record.name }, "ok")
+    this.notify()
   }
 
   /** The refresh scope: "currentAccount" or "allAccounts". */

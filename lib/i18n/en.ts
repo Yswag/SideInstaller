@@ -465,6 +465,10 @@ export const en = {
     "{count} app(s) here can have their profile renewed with your Apple ID. The app keeps its data, " +
     "and its seven days start again.",
   "apps.empty": "Nothing installed from this app yet.",
+  "apps.removeTitle": "Remove {name} from the list?",
+  "apps.removeMessage": "This drops the record on this page only. The app on the device is left alone.",
+  "apps.removeAction": "Remove from List",
+  "apps.removed": "Removed {name} from the list.",
   "apps.otherAccount":
     "These were signed by another Apple ID, so they are not refreshed here — that account has to.",
   "apps.otherAccountBadge": "Other account",

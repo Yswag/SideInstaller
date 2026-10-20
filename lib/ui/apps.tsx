@@ -138,14 +138,47 @@ function CountdownPill({ record, job, canRefresh }: {
   )
 }
 
+/**
+ * Long press on a row: the one thing a record offers, which is being dropped.
+ *
+ * Only this app's note goes; the app on the device is not touched.
+ */
+async function askToRemove(record: InstalledRecord): Promise<void> {
+  const index = await Dialog.actionSheet({
+    title: t("apps.removeTitle", { name: record.name }),
+    message: t("apps.removeMessage"),
+    actions: [{ label: t("apps.removeAction"), destructive: true }],
+  })
+  if (index === 0) engine.forgetInstalledApp(record.identifier)
+}
+
 /** One app: its name, the App ID it was signed as, and the countdown that also refreshes it. */
 function AppRow({ record, job, canRefresh }: {
   record: InstalledRecord
   job: RefreshJob | undefined
   canRefresh: boolean
 }) {
+  // Held down: the row shrinks and dims a little, so the press answers before the sheet appears.
+  const pressing = useObservable(false)
+  const held = pressing.value === true
+
   return (
-    <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+    <VStack
+      alignment="leading"
+      spacing={6}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      contentShape="rect"
+      scaleEffect={held ? 0.985 : 1}
+      opacity={held ? 0.55 : 1}
+      animation={{ animation: Animation.easeOut(0.16), value: held }}
+      onLongPressGesture={{
+        perform: () => {
+          void Haptics.transient(0.7, 0.5)
+          void askToRemove(record)
+        },
+        onPressingChanged: state => pressing.setValue(state),
+      }}
+    >
       <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", alignment: "leading" }}>
           <Text font="headline" foregroundStyle="label">{record.name}</Text>

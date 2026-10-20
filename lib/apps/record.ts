@@ -117,6 +117,13 @@ export function updateInstalledDates(
   return records
 }
 
+/** Drops one record — an app that is no longer on the device. Returns the list as it now stands. */
+export function forgetInstalled(identifier: string, store: KeyValueStore = globalStore()): InstalledRecord[] {
+  const records = installedRecords(store).filter(record => record.identifier !== identifier)
+  saveInstalledRecords(records, store)
+  return records
+}
+
 const REFRESH_SCOPE_KEY = "apps.refreshScope"
 
 export type RefreshScope = "currentAccount" | "allAccounts"
