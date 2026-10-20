@@ -18,7 +18,7 @@ import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, BRAND, BrandHeader, CARD_APPEAR, CalloutCard, CircleChip,
-  DARK_SCHEME, DisclosureChevron, ERROR, Field, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
+  DARK_SCHEME, DisclosureChevron, ERROR, Field, Hairline, MilestoneOverlay, OK, PanelCard, PopupCard, PrimaryButton, ROUNDED,
   SURFACE_SWAP, StatusPill, WARN, cardSurface, cascadeProps, tintGradient, withAlpha,
 } from "./theme"
 
@@ -320,8 +320,17 @@ async function importIpa(): Promise<void> {
 }
 
 /** What is being installed: which build, and which release track. */
-function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () => void }) {
+function TargetCard({
+  disabled,
+  onSettings,
+  onChanged,
+}: {
+  disabled: boolean
+  onSettings?: () => void
+  onChanged: () => void
+}) {
   useLiveTick()
+  const account = engine.savedAccount
   const sourceName = engine.installSource === "import"
     ? t("install.import")
     : buildDisplayName(engine.installSource)
@@ -382,6 +391,35 @@ function TargetCard({ disabled, onChanged }: { disabled: boolean, onChanged: () 
           >
             {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
           </Picker>}
+
+        <Hairline />
+
+        <HStack spacing={8} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          <Image
+            systemName="person.crop.circle"
+            font="subheadline"
+            foregroundStyle={account !== null ? ACCENT2 : "secondaryLabel"}
+          />
+          <Text
+            font="caption"
+            foregroundStyle={account !== null ? "secondaryLabel" : "tertiaryLabel"}
+            lineLimit={1}
+            truncationMode="middle"
+          >
+            {account !== null ? t("install.signedBy", { account }) : t("install.noAccount")}
+          </Text>
+          <Spacer />
+          {onSettings !== undefined ? (
+            <Button action={onSettings} disabled={disabled}>
+              <HStack spacing={3} alignment="center">
+                <Text font="caption" fontWeight="semibold" foregroundStyle={ACCENT2}>
+                  {account !== null ? t("install.switchAccount") : t("install.signIn")}
+                </Text>
+                <Image systemName="chevron.right" font="caption2" foregroundStyle={ACCENT2} />
+              </HStack>
+            </Button>
+          ) : null}
+        </HStack>
       </VStack>
     </PanelCard>
   )
@@ -859,6 +897,7 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
             <VStack {...box(1)}>
               <TargetCard
                 disabled={running}
+                onSettings={onSettings}
                 onChanged={() => {
                   withAnimation(Animation.smooth({ duration: 0.3 }), () => {
                     progressDismissed.setValue(true)
