@@ -303,6 +303,8 @@ export const zhHant: Catalog = {
   "entitlements.empty.title": "沒有 App ID",
   "entitlements.empty.body": "這個 Apple ID 還沒註冊任何 App。先用 SideInstaller 裝一個，再回來這裡。",
   "entitlements.enabled": "已啟用 {count}／{total}",
+  "entitlements.remoteEnabled": "Apple 遠端已啟用 {count} 項",
+  "entitlements.lastRun": "上次請求：接受 {count}／{total} 項",
   "entitlements.group.memory": "記憶體與效能",
   "entitlements.group.other": "其他免費能力",
   "entitlements.beta": "Beta",

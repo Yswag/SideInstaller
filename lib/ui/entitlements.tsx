@@ -12,7 +12,7 @@ import {
 import { t, type TranslationKey } from "../i18n"
 import {
   APP_GROUPS_CAPABILITY, CAPABILITY_GROUPS, allCapabilityIds, appDisplayName, capabilitiesIn, capabilityName,
-  recommendedCapabilityIds,
+  initialCapabilitySelection, remoteEnabledCapabilityIds, recommendedCapabilityIds,
   type AppIdentifier, type Capability, type CapabilityGroup, type CapabilityOutcome, type EntitlementReport,
 } from "../entitlements"
 import type { StepError } from "../engine"
@@ -34,6 +34,7 @@ const GROUP_TITLE: Record<CapabilityGroup, TranslationKey> = {
 /** One App ID: what it is, and what Apple last said about it. */
 function AppRow({ app, outcomes }: { app: AppIdentifier; outcomes: CapabilityOutcome[] | undefined }) {
   const granted = outcomes?.filter(outcome => outcome.ok).length ?? 0
+  const remote = remoteEnabledCapabilityIds(app.features).size
   return (
     <PanelCard>
       <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
@@ -45,6 +46,11 @@ function AppRow({ app, outcomes }: { app: AppIdentifier; outcomes: CapabilityOut
           <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1} truncationMode="middle">
             {app.identifier}
           </Text>
+          {remote > 0
+            ? <Text font="caption2" fontWeight="semibold" foregroundStyle={OK}>
+              {t("entitlements.remoteEnabled", { count: remote })}
+            </Text>
+            : null}
           {outcomes === undefined
             ? null
             : <Text
@@ -52,7 +58,7 @@ function AppRow({ app, outcomes }: { app: AppIdentifier; outcomes: CapabilityOut
               fontWeight="semibold"
               foregroundStyle={granted > 0 ? OK : WARN}
             >
-              {t("entitlements.enabled", { count: granted, total: outcomes.length })}
+              {t("entitlements.lastRun", { count: granted, total: outcomes.length })}
             </Text>}
         </VStack>
         <Spacer />
@@ -258,9 +264,10 @@ export function EntitlementsPage({ onSettings }: { onSettings: () => void }) {
 // MARK: - the picker
 
 /** One capability, ticked or not, with what Apple said about it after the last run. */
-function CapabilityRow({ capability, selected, outcome, disabled, onToggle }: {
+function CapabilityRow({ capability, selected, remoteEnabled, outcome, disabled, onToggle }: {
   capability: Capability
   selected: boolean
+  remoteEnabled: boolean
   outcome: CapabilityOutcome | undefined
   disabled: boolean
   onToggle: () => void
@@ -289,6 +296,9 @@ function CapabilityRow({ capability, selected, outcome, disabled, onToggle }: {
           </Text>
         </VStack>
         <Spacer />
+        {remoteEnabled
+          ? <Image systemName="checkmark.seal" foregroundStyle={OK} />
+          : null}
         {outcome === undefined
           ? null
           : <Image
@@ -301,9 +311,10 @@ function CapabilityRow({ capability, selected, outcome, disabled, onToggle }: {
 }
 
 /** One half of the catalogue: a heading, and a row per capability. */
-function CapabilityGroupCard({ group, selected, outcomes, disabled, onToggle }: {
+function CapabilityGroupCard({ group, selected, remoteEnabled, outcomes, disabled, onToggle }: {
   group: CapabilityGroup
   selected: Set<string>
+  remoteEnabled: Set<string>
   outcomes: CapabilityOutcome[] | undefined
   disabled: boolean
   onToggle: (id: string) => void
@@ -329,6 +340,7 @@ function CapabilityGroupCard({ group, selected, outcomes, disabled, onToggle }: 
             <CapabilityRow
               capability={capability}
               selected={selected.has(capability.id)}
+              remoteEnabled={remoteEnabled.has(capability.id)}
               outcome={outcomes?.find(outcome => outcome.capability === capability.id)}
               disabled={disabled}
               onToggle={() => onToggle(capability.id)}
@@ -365,10 +377,11 @@ function PresetButton({ title, tint, action }: { title: string; tint: Color; act
 function EntitlementPicker({ app, onSettings }: { app: AppIdentifier; onSettings: () => void }) {
   useEntitlements()
   const manager = entitlements
-  const selected = useObservable<Set<string>>(recommendedCapabilityIds())
+  const selected = useObservable<Set<string>>(initialCapabilitySelection(app.features))
   const picked = selected.value ?? new Set<string>()
   const outcomes = manager.outcomes[app.appIdId]
   const applying = manager.applyingId === app.appIdId
+  const remoteEnabled = remoteEnabledCapabilityIds(app.features)
 
   const toggle = (id: string) => {
     const next = new Set(picked)
@@ -452,7 +465,8 @@ function EntitlementPicker({ app, onSettings }: { app: AppIdentifier; onSettings
               key={group}
               group={group}
               selected={picked}
-              outcomes={outcomes}
+              remoteEnabled={remoteEnabledCapabilityIds(app.features)}
+               outcomes={outcomes}
               disabled={manager.busy}
               onToggle={toggle}
             />

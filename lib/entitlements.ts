@@ -4,11 +4,11 @@
 //
 // What Apple accepts lands on the App ID, and only the *next* profile carries it: the app has to be
 // signed and installed again. This tool does neither, and it never reads back what an App ID already
-// holds — the picker is the catalogue below, as upstream's is. There is no way to turn a capability
-// off, and none is offered.
+// holds — the picker starts from those remote flags and offers no way to turn a capability off.
 import type { TranslationKey } from "./i18n"
-import type { AppId, CapabilityResult, PortalClient, Team } from "./apple"
+import { APP_GROUP_FEATURE, type AppId, type CapabilityResult, type PortalClient, type Team } from "./apple"
 import { StepError, type LogLevel } from "./engine"
+import type { PlistDict } from "./util"
 
 // MARK: - the catalogue
 
@@ -61,6 +61,33 @@ export function recommendedCapabilityIds(): Set<string> {
   return new Set(CAPABILITIES.filter(capability => capability.recommended).map(capability => capability.id))
 }
 
+/** Apple uses a legacy plist feature key for App Groups; other catalog ids use their own key. */
+export function featureKeysForCapability(id: string): string[] {
+  return id === APP_GROUPS_CAPABILITY ? [id, APP_GROUP_FEATURE] : [id]
+}
+
+/** Whether the latest App ID listing says Apple has enabled this capability. */
+export function remoteCapabilityEnabled(features: PlistDict, id: string): boolean {
+  return featureKeysForCapability(id).some(key => features[key] === true)
+}
+
+/** The catalog entries Apple currently reports as enabled. */
+export function remoteEnabledCapabilityIds(features: PlistDict): Set<string> {
+  return new Set(CAPABILITIES
+    .filter(capability => remoteCapabilityEnabled(features, capability.id))
+    .map(capability => capability.id))
+}
+
+/** Start from Apple's enabled state, using recommendations only where the portal has no answer. */
+export function initialCapabilitySelection(features: PlistDict): Set<string> {
+  const selected = remoteEnabledCapabilityIds(features)
+  for (const capability of CAPABILITIES) {
+    const hasRemoteValue = featureKeysForCapability(capability.id).some(key => features[key] !== undefined)
+    if (!hasRemoteValue && capability.recommended) selected.add(capability.id)
+  }
+  return selected
+}
+
 /** Every id in the catalogue, which is what "select all" picks. */
 export function allCapabilityIds(): Set<string> {
   return new Set(CAPABILITIES.map(capability => capability.id))
@@ -87,6 +114,8 @@ export interface AppIdentifier {
   /** The reverse-DNS bundle identifier. */
   identifier: string
   name: string
+  /** The feature flags Apple returned for this App ID. */
+  features: PlistDict
 }
 
 /** The line a row is headed with: the name Apple holds, else the identifier. */
@@ -124,7 +153,7 @@ export interface EntitlementsHost {
  * deliberately separate: "the batch did not go out" and "Apple refused this one" are different news.
  */
 export class Entitlements {
-  /** The App IDs the page draws; empty until a list has arrived. */
+  /** The App IDs the page draws, including Apple's current feature flags; empty until a list has arrived. */
   apps: AppIdentifier[] = []
   /** The team the App IDs belong to, once a list has been fetched. */
   team: Team | null = null
@@ -365,7 +394,7 @@ export class Entitlements {
   }
 }
 
-/** The three fields a page needs out of a portal listing; its capabilities are not this tool's. */
+/** The fields a page needs out of a portal listing, including the feature flags shown by the picker. */
 function toAppIdentifier(app: AppId): AppIdentifier {
-  return { appIdId: app.appIdId, identifier: app.identifier, name: app.name }
+  return { appIdId: app.appIdId, identifier: app.identifier, name: app.name, features: app.features }
 }

@@ -324,6 +324,8 @@ export const en = {
   "entitlements.empty.body":
     "This Apple ID hasn't registered any apps yet. Install something with SideInstaller first, then come back.",
   "entitlements.enabled": "{count} of {total} enabled",
+  "entitlements.remoteEnabled": "Apple: {count} enabled",
+  "entitlements.lastRun": "Last request: {count} of {total} accepted",
   "entitlements.group.memory": "Memory and performance",
   "entitlements.group.other": "Other free capabilities",
   "entitlements.beta": "Beta",
