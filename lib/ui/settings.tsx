@@ -2,7 +2,7 @@
 // link, the language, and the activity log. Downloaded IPAs, Anisette Server and Advanced have no
 // counterpart in this port.
 import {
-  Button, HStack, Image, List, Navigation, NavigationStack, Picker, ProgressView, ScrollView, Section,
+  Button, HStack, Image, List, Navigation, NavigationStack, Picker, ProgressView, Script, ScrollView, Section,
   Text, TextField, Toolbar, ToolbarItem, VStack, useObservable,
 } from "scripting"
 import {
@@ -226,6 +226,21 @@ export function SettingsPage() {
           />
           <Button title={t("button.clear")} action={() => engine.clearLog()} />
         </Section>
+
+        <Section
+          footer={
+            <VStack
+              alignment="center"
+              spacing={4}
+              frame={{ maxWidth: "infinity", alignment: "center" }}
+              padding={{ top: 16, bottom: 24 }}
+            >
+              <Text font="footnote" foregroundStyle="tertiaryLabel">
+                {`${Script.metadata.name || "SideInstaller"} v${Script.metadata.version || "0.2.2"}`}
+              </Text>
+            </VStack>
+          }
+        />
       </List>
     </NavigationStack>
   )
