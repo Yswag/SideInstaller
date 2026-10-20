@@ -666,9 +666,9 @@ export class Engine {
         bundleIdentifier: identifier,
         // Which dialect this app speaks; the table is StikDebug's AutoScriptAssignments.
         script: scriptForAppName(record.name),
-        // Long enough for an app that only asks while it is starting up, and for the person to
-        // watch it happen; the app runs while this waits.
-        windowMs: 20_000,
+        // Long enough for an app that only asks once it is running — an emulator may wait for a
+        // game to be opened — and for the person to watch it happen; the app runs meanwhile.
+        windowMs: 60_000,
         onStep: (step, detail) => {
           if (step === "launch") this.say("apps.jitLaunched", { pid: detail ?? "" })
           if (step === "attach") this.say("apps.jitAttached")

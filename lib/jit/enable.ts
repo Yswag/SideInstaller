@@ -155,6 +155,7 @@ async function answerRegionRequests(
   let regions = 0
   let attempts = 0
   let unknown = 0
+  trace(`waiting up to ${Math.round(windowMs / 1000)}s for the app to ask`)
   let stop = await nextStop(proxy, clock, windowMs, trace)
   while (stop !== null) {
     if (++attempts > MAX_STOPS) {
@@ -373,7 +374,7 @@ async function nextStop(
 ): Promise<string | null> {
   // A stop that was not a request keeps its signal: dropping it would change what the app sees.
   const work = resume === undefined
-    ? () => proxy.continueUntilStop()
+    ? () => proxy.continueUntilStop(windowMs)
     : () => proxy.continueWithSignal(resume.signal, resume.thread)
 
   try {

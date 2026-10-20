@@ -203,9 +203,9 @@ export class DebugProxy {
     await this.sendRaw(utf8("+"))
   }
 
-  async send(command: string): Promise<string> {
+  async send(command: string, deadlineMs?: number): Promise<string> {
     await this.sendRaw(encodePacket(command))
-    return this.readPacket()
+    return this.readPacket(deadlineMs)
   }
 
   async sendRaw(bytes: Bytes): Promise<void> {
@@ -213,8 +213,8 @@ export class DebugProxy {
   }
 
   /** The next complete packet's body, with the framing and acknowledgement taken care of. */
-  async readPacket(): Promise<string> {
-    return withDeadline(this.clock, this.timeoutMs, "the debug proxy's reply", async () => {
+  async readPacket(deadlineMs?: number): Promise<string> {
+    return withDeadline(this.clock, deadlineMs ?? this.timeoutMs, "the debug proxy's reply", async () => {
       packet: for (;;) {
         const start = await this.nextByte()
         if (start === ACK) continue
@@ -248,8 +248,14 @@ export class DebugProxy {
   }
 
   /** `c`, stopping when the target hits a breakpoint. */
-  async continueUntilStop(): Promise<string> {
-    return this.send("c")
+  /**
+   * `c`, stopping when the target hits a breakpoint.
+   *
+   * The wait belongs to the caller: an app may take a long while before it asks for anything, and
+   * that is not a proxy that has gone quiet.
+   */
+  async continueUntilStop(deadlineMs?: number): Promise<string> {
+    return this.send("c", deadlineMs)
   }
 
   async continueWithSignal(signal: number, thread: bigint): Promise<string> {
