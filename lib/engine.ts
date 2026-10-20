@@ -20,8 +20,8 @@ import {
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
-  installedRecords, recordOfInstall, rememberInstalled, updateInstalledDates,
-  type InstalledRecord,
+  installedRecords, loadRefreshScope, recordOfInstall, rememberInstalled, saveRefreshScope, updateInstalledDates,
+  type InstalledRecord, type RefreshScope,
 } from "./apps"
 import {
   AfcClient, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
@@ -543,13 +543,34 @@ export class Engine {
     return installedRecords()
   }
 
+  /** The refresh scope: "currentAccount" or "allAccounts". */
+  get refreshScope(): RefreshScope {
+    return loadRefreshScope()
+  }
+
+  setRefreshScope(scope: RefreshScope): void {
+    saveRefreshScope(scope)
+    this.notify()
+  }
+
   /**
-   * The records this account can renew: the ones signed by the team it is signed in as.
-   *
-   * An app signed by another team belongs to that account — Apple would refuse to cut its profile
-   * here, and signing it anyway would leave a second copy of the app installed.
+   * The records this device can renew: based on the configured refresh scope.
+   * If scope is "allAccounts", includes apps signed by any saved account with a known team.
+   * Otherwise, only the currently active account.
    */
   get refreshableApps(): InstalledRecord[] {
+    const scope = this.refreshScope
+    if (scope === "allAccounts") {
+      const saved = this.savedAccounts.map(a => a.toLowerCase())
+      return this.installedApps.filter(record => {
+        const acc = record.account.trim().toLowerCase()
+        const team = record.teamId.trim()
+        if (acc.length > 0 && saved.includes(acc)) {
+          return loadTeam(record.account) !== ""
+        }
+        return this.savedAccounts.some(account => loadTeam(account) === team)
+      })
+    }
     const teamId = loadTeam(this.savedAccount ?? "")
     if (teamId === "") return []
     return this.installedApps.filter(record => record.teamId === teamId)
@@ -579,17 +600,17 @@ export class Engine {
       this.say("log.busy", undefined, "warn")
       return nothing("log.busy")
     }
-    const email = this.savedAccount ?? ""
-    const teamId = loadTeam(email)
-    if (email === "" || teamId === "") {
-      this.say("apps.refreshNoTeam", undefined, "warn")
-      return nothing("apps.refreshNoTeam")
-    }
     const refreshable = this.refreshableApps
     const targets = bundleIds === undefined
       ? refreshable
       : refreshable.filter(record => bundleIds.includes(record.identifier))
     if (targets.length === 0) {
+      const email = this.savedAccount ?? ""
+      const teamId = loadTeam(email)
+      if (email === "" || teamId === "") {
+        this.say("apps.refreshNoTeam", undefined, "warn")
+        return nothing("apps.refreshNoTeam")
+      }
       this.say("apps.nothingToRefresh", undefined, "warn")
       return nothing("apps.nothingToRefresh")
     }
@@ -618,12 +639,6 @@ export class Engine {
       // One session and one device link for the whole run: the portal is rate-limited, and a tunnel
       // allows four connections at a time.
       const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-      const client = await openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
-      if (client === null) throw new StepError("identity.noSession", { email })
-      this.say("apps.session", { email })
-      const listed = await client.listAppIds(teamId)
-      this.say("apps.listing", { count: listed.appIds.length })
-
       const address = options.background === true
         // Nobody is in front of the app to answer for a VPN, so a background run uses whatever is
         // already live and says so when nothing is.
@@ -632,13 +647,37 @@ export class Engine {
       if (address.length === 0) throw new StepError("apps.reflectionNeeded")
       this.say("apps.address", { address })
       const device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
+
+      let currentAccount = ""
+      let currentTeamId = ""
+      let client: PortalClient | null = null
+      let listedAppIds: AppId[] = []
+
       try {
         for (const [index, job] of this.jobs.entries()) {
           if (this.refreshStop) break
           setJob(index, { state: "working" })
           this.say("apps.refreshing", { name: job.name })
           try {
-            const profile = await this.renewProfile(targets[index], listed.appIds, client, teamId, device)
+            const target = targets[index]
+            const targetAccount = target.account.trim() || this.savedAccount || ""
+            const targetTeam = target.teamId.trim() || loadTeam(targetAccount)
+            if (targetAccount === "" || targetTeam === "") {
+              throw new StepError("apps.refreshNoTeam")
+            }
+
+            if (client === null || targetAccount.toLowerCase() !== currentAccount.toLowerCase()) {
+              currentAccount = targetAccount
+              currentTeamId = targetTeam
+              client = await openSavedSession(targetAccount, this.sayFor, bag, provisioningFrom(bag))
+              if (client === null) throw new StepError("identity.noSession", { email: targetAccount })
+              this.say("apps.session", { email: targetAccount })
+              const listed = await client.listAppIds(targetTeam)
+              listedAppIds = listed.appIds
+              this.say("apps.listing", { count: listedAppIds.length })
+            }
+
+            const profile = await this.renewProfile(target, listedAppIds, client, currentTeamId, device)
             updateInstalledDates(job.bundleId, profile)
             setJob(index, { state: "done" })
             done++

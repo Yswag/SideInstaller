@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_DEVICE_HOST, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
 } from "../connection"
+import type { RefreshScope } from "../apps"
 import { ACCENT, ACCENT2, DARK_SCHEME, ERROR, OK, WARN } from "./theme"
 import { engine, useLiveTick } from "./engine"
 
@@ -91,6 +92,12 @@ export function SettingsPage() {
   // Read once, then kept here: the gates read the saved pair for themselves when they run.
   const source = useObservable<TunnelSource>(() => loadConnectionSettings().source)
   const host = useObservable<string>(() => loadConnectionSettings().host)
+  const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
+
+  function setRefreshScope(next: RefreshScope) {
+    refreshScope.setValue(next)
+    engine.setRefreshScope(next)
+  }
 
   /** The pair is saved as it is typed; what is stored is the normalised one. */
   function setSource(next: TunnelSource) {
@@ -158,6 +165,20 @@ export function SettingsPage() {
             {availableLocales.map((id: LocaleId) => (
               <Text key={id} tag={id}>{localeName(id)}</Text>
             ))}
+          </Picker>
+        </Section>
+
+        <Section
+          header={<Text>{t("settings.refresh")}</Text>}
+          footer={<Text>{t("settings.refresh.note")}</Text>}
+        >
+          <Picker
+            title={t("settings.refresh.scope")}
+            value={refreshScope.value}
+            onChanged={(value: unknown) => setRefreshScope(value === "allAccounts" ? "allAccounts" : "currentAccount")}
+          >
+            <Text tag="currentAccount">{t("settings.refresh.currentAccount")}</Text>
+            <Text tag="allAccounts">{t("settings.refresh.allAccounts")}</Text>
           </Picker>
         </Section>
 

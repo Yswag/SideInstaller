@@ -35,6 +35,13 @@ export const zhHant: Catalog = {
   "settings.connection.hostNote":
     "反射之下，裝置的配對服務與 remoted 回應的位址。除非代理工具反射別的位址，否則就是 {default}。",
 
+  "settings.refresh": "App 刷新",
+  "settings.refresh.scope": "全部刷新範圍",
+  "settings.refresh.currentAccount": "目前帳號",
+  "settings.refresh.allAccounts": "所有已存帳號",
+  "settings.refresh.note":
+    "設定為所有已存帳號時，全部刷新會依序排隊刷新每個帳號下的 App。",
+
   "settings.log.count": "活動日誌（{count}）",
 
   "button.close": "關閉",

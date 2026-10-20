@@ -35,6 +35,13 @@ export const zhHans: Catalog = {
   "settings.connection.hostNote":
     "反射之下，设备的配对服务与 remoted 响应的地址。除非代理工具反射到其他地址，否则为 {default}。",
 
+  "settings.refresh": "App 刷新",
+  "settings.refresh.scope": "全部刷新范围",
+  "settings.refresh.currentAccount": "当前账号",
+  "settings.refresh.allAccounts": "所有已存账号",
+  "settings.refresh.note":
+    "设置为所有已存账号时，全部刷新会按顺序排队刷新每个账号下的 App。",
+
   "settings.log.count": "活动日志（{count}）",
 
   "button.close": "关闭",

@@ -499,7 +499,7 @@ function AccountGroupCard({
             />
           ))}
         </VStack>
-        {!group.isCurrent ? (
+        {!group.isCurrent && !group.records.some(r => refreshableIds.has(r.identifier)) ? (
           <Text
             font="caption2"
             foregroundStyle="tertiaryLabel"

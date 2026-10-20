@@ -35,6 +35,13 @@ export const en = {
     "Where the device's pairing service and remoted answer under the reflection. {default} unless your " +
     "proxy tool reflects another address.",
 
+  "settings.refresh": "App Refresh",
+  "settings.refresh.scope": "Refresh scope",
+  "settings.refresh.currentAccount": "Current account",
+  "settings.refresh.allAccounts": "All saved accounts",
+  "settings.refresh.note":
+    "When set to all saved accounts, Refresh All will queue and renew apps for each account in sequence.",
+
   "settings.log.count": "Activity Log ({count})",
 
   "button.close": "Close",

@@ -116,3 +116,16 @@ export function updateInstalledDates(
   saveInstalledRecords(records, store)
   return records
 }
+
+const REFRESH_SCOPE_KEY = "apps.refreshScope"
+
+export type RefreshScope = "currentAccount" | "allAccounts"
+
+export function loadRefreshScope(store: KeyValueStore = globalStore()): RefreshScope {
+  const saved = store.get<string>(REFRESH_SCOPE_KEY)
+  return saved === "allAccounts" ? "allAccounts" : "currentAccount"
+}
+
+export function saveRefreshScope(scope: RefreshScope, store: KeyValueStore = globalStore()): void {
+  store.set(REFRESH_SCOPE_KEY, scope === "allAccounts" ? "allAccounts" : "currentAccount")
+}
