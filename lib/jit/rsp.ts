@@ -352,6 +352,8 @@ export class DebugProxy {
  */
 export function withDeadline<T>(clock: Clock | null, ms: number, label: string, work: () => Promise<T>): Promise<T> {
   const timedOut = new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)
+  // A wait that ran out of time is not the same as a connection that stopped answering.
+  timedOut.name = "DeadlineExceeded"
 
   if (clock !== null) {
     return Promise.race([work(), clock.after(ms).then(() => {

@@ -42,6 +42,8 @@ const PATCH_CHUNK = 0x4000n
 const PATCH_LIMIT = 4n * 1024n * 1024n
 /** How many requests Geode may not know before the session is given up. */
 const GEODE_UNKNOWN_LIMIT = 10
+/** How many times a wait may replace its connection before the session is given up. */
+const RENEW_LIMIT = 8
 
 const COMMAND_DETACH = 0n
 const COMMAND_PREPARE_REGION = 1n
@@ -94,7 +96,7 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
   clock.start()
 
   let stage: EnableStep = "launch"
-  let proxy: DebugProxy | null = null
+  let session: DebugSession | null = null
   try {
     const app = await AppService.connect(link)
     let pid: number
@@ -106,36 +108,50 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
     say("launch", String(pid))
 
     stage = "attach"
-    proxy = new DebugProxy(await link.open(DEBUG_PROXY_SERVICE), { timeoutMs, clock })
     say("attach")
-    // The handshake goes: acknowledge the connection twice, turn acks off, then attach.
-    await proxy.acknowledge()
-    await proxy.acknowledge()
-    await proxy.startNoAckMode()
-    const attached = await proxy.attach(pid)
-    trace(`attach: ${short(attached)}`)
+    const open = () => openDebugProxy(link, pid, { timeoutMs, clock, trace })
+    session = { proxy: await open(), open }
     trace(`script: ${script}`)
 
     stage = "regions"
-    const regions = await answerRegionRequests(proxy, clock, windowMs, say, trace, script)
+    const regions = await answerRegionRequests(session, clock, windowMs, say, trace, script)
     return { pid, regions }
   } catch (error) {
     if (error instanceof EnableJITError) throw error
     throw new EnableJITError(stage, error instanceof Error ? error.message : String(error))
   } finally {
-    if (proxy !== null) {
-      if (proxy.isAttached) {
+    if (session !== null) {
+      if (session.proxy.isAttached) {
         say("detach")
         try {
-          await proxy.detach()
+          await session.proxy.detach()
         } catch {
           // The target may already be gone; the connection is what matters now.
         }
       }
-      await proxy.close()
+      await session.proxy.close()
     }
     clock.stop()
   }
+}
+
+/** One debug proxy connection, from the handshake to the attach. */
+async function openDebugProxy(
+  link: DeviceLink,
+  pid: number,
+  options: { timeoutMs: number, clock: Clock, trace: (line: string) => void },
+): Promise<DebugProxy> {
+  const proxy = new DebugProxy(await link.open(DEBUG_PROXY_SERVICE), {
+    timeoutMs: options.timeoutMs,
+    clock: options.clock,
+  })
+  // The handshake goes: acknowledge the connection twice, turn acks off, then attach.
+  await proxy.acknowledge()
+  await proxy.acknowledge()
+  await proxy.startNoAckMode()
+  const attached = await proxy.attach(pid)
+  options.trace(`attach: ${short(attached)}`)
+  return proxy
 }
 
 /**
@@ -145,7 +161,7 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
  * interrupted and this returns zero regions.
  */
 async function answerRegionRequests(
-  proxy: DebugProxy,
+  session: DebugSession,
   clock: Clock,
   windowMs: number,
   say: (step: EnableStep, detail?: string) => void,
@@ -156,7 +172,7 @@ async function answerRegionRequests(
   let attempts = 0
   let unknown = 0
   trace(`waiting up to ${Math.round(windowMs / 1000)}s for the app to ask`)
-  let stop = await nextStop(proxy, clock, windowMs, trace)
+  let stop = await nextStop(session, clock, windowMs, trace)
   while (stop !== null) {
     if (++attempts > MAX_STOPS) {
       trace(`${MAX_STOPS} stops without a region — giving up`)
@@ -171,7 +187,7 @@ async function answerRegionRequests(
       }
       // Anything else — an empty packet, a console line — is not a reason to give up.
       trace(`not a stop reply: ${short(stop)} — asking again`)
-      stop = await nextStop(proxy, clock, windowMs, trace)
+      stop = await nextStop(session, clock, windowMs, trace)
       continue
     }
 
@@ -179,7 +195,7 @@ async function answerRegionRequests(
     const pc = reply.registers.get(REGISTER.pc)
     if (thread === null || pc === undefined) {
       trace(`a stop without a thread or a pc: ${short(stop)} — asking again`)
-      stop = await nextStop(proxy, clock, windowMs, trace)
+      stop = await nextStop(session, clock, windowMs, trace)
       continue
     }
 
@@ -187,18 +203,18 @@ async function answerRegionRequests(
     const x1 = reply.registers.get(REGISTER.x1) ?? 0n
     const x16 = reply.registers.get(REGISTER.x16) ?? 0n
 
-    const word = await readInstruction(proxy, pc)
+    const word = await readInstruction(session.proxy, pc)
     if (!isBreakpoint(word)) {
       // Something other than a request stopped the target: let it run on, signal intact.
       trace(`stop at pc=0x${pc.toString(16)} (signal ${reply.signal}) is not a brk — running on`)
-      stop = await nextStop(proxy, clock, windowMs, trace, { signal: reply.signal, thread })
+      stop = await nextStop(session, clock, windowMs, trace, { signal: reply.signal, thread })
       continue
     }
 
     const immediate = breakpointImmediate(word)
     trace(`brk 0x${immediate.toString(16)} at 0x${pc.toString(16)} tid=0x${thread.toString(16)}, x0=0x${x0.toString(16)} x1=0x${x1.toString(16)} x16=0x${x16.toString(16)}`)
 
-    const context: StopContext = { proxy, script, thread, pc, registers: reply.registers, trace }
+    const context: StopContext = { proxy: session.proxy, script, thread, pc, registers: reply.registers, trace }
     const outcome = await answerStop(context, immediate)
 
     if (outcome === "prepared") {
@@ -220,12 +236,18 @@ async function answerRegionRequests(
         trace(`${GEODE_UNKNOWN_LIMIT} requests this script does not know — giving up`)
         break
       }
-      stop = await nextStop(proxy, clock, windowMs, trace, { signal: reply.signal, thread })
+      stop = await nextStop(session, clock, windowMs, trace, { signal: reply.signal, thread })
       continue
     }
-    stop = await nextStop(proxy, clock, windowMs, trace)
+    stop = await nextStop(session, clock, windowMs, trace)
   }
   return regions
+}
+
+/** One debug proxy connection and a way to replace it after the transport gives up. */
+interface DebugSession {
+  proxy: DebugProxy
+  open: () => Promise<DebugProxy>
 }
 
 /** What a stop asked for, once it has been answered. */
@@ -364,26 +386,54 @@ async function skipBreakpoint(proxy: DebugProxy, thread: bigint, pc: bigint): Pr
   await proxy.writeRegister(REGISTER.pc, thread, pc + 4n)
 }
 
-/** The next stop, or null once the window closes — at which point the target is stopped again. */
+/**
+ * The next stop, or null once the window closes — at which point the target is stopped again.
+ *
+ * A connection that stopped answering is replaced rather than ending the session: an app may sit
+ * idle for longer than the tunnel allows a read to block, and coming back is cheaper than starting
+ * over (the app keeps the debug flag and nothing was prepared yet).
+ */
 async function nextStop(
-  proxy: DebugProxy,
+  session: DebugSession,
   clock: Clock,
   windowMs: number,
   trace: (line: string) => void,
   resume?: { signal: number, thread: bigint },
 ): Promise<string | null> {
-  // A stop that was not a request keeps its signal: dropping it would change what the app sees.
-  const work = resume === undefined
-    ? () => proxy.continueUntilStop(windowMs)
-    : () => proxy.continueWithSignal(resume.signal, resume.thread)
+  for (let attempt = 0; ; attempt++) {
+    const { proxy } = session
+    // A stop that was not a request keeps its signal: dropping it would change what the app sees.
+    const work = resume === undefined
+      ? () => proxy.continueUntilStop(windowMs)
+      : () => proxy.continueWithSignal(resume.signal, resume.thread)
 
-  try {
-    return await withDeadline(clock, windowMs, "the app asking for JIT", work)
-  } catch (error) {
-    trace(error instanceof Error ? error.message : String(error))
-    await stopTarget(proxy, clock)
-    return null
+    try {
+      return await withDeadline(clock, windowMs, "the app asking for JIT", work)
+    } catch (error) {
+      if (isDeadline(error) || attempt >= RENEW_LIMIT) {
+        trace(error instanceof Error ? error.message : String(error))
+        await stopTarget(proxy, clock)
+        return null
+      }
+
+      trace(`the connection stopped answering (${messageOf(error)}) — re-attaching`)
+      try {
+        await proxy.close()
+      } catch {
+        // Whatever went wrong, the connection is being replaced anyway.
+      }
+      session.proxy = await session.open()
+    }
   }
+}
+
+/** Whether a wait ran out of time, rather than the connection failing under it. */
+function isDeadline(error: unknown): boolean {
+  return error instanceof Error && error.name === "DeadlineExceeded"
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /** A packet as a log line: enough to recognise it, not the whole reply. */

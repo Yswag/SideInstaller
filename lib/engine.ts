@@ -666,9 +666,10 @@ export class Engine {
         bundleIdentifier: identifier,
         // Which dialect this app speaks; the table is StikDebug's AutoScriptAssignments.
         script: scriptForAppName(record.name),
-        // Long enough for an app that only asks once it is running — an emulator may wait for a
-        // game to be opened — and for the person to watch it happen; the app runs meanwhile.
-        windowMs: 60_000,
+        // StikDebug waits forever (its own socket, no read deadline). Our tunnel refuses a read that
+        // has been blocked for 120 s, so a wait is bounded just under that and a dropped connection
+        // is replaced instead of ending the session — see `nextStop`.
+        windowMs: 110_000,
         onStep: (step, detail) => {
           if (step === "launch") this.say("apps.jitLaunched", { pid: detail ?? "" })
           if (step === "attach") this.say("apps.jitAttached")
