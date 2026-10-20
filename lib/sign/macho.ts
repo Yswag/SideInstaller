@@ -12,6 +12,7 @@ export const MH_MAGIC_64 = 0xfeedfacf
 export const MH_CIGAM = 0xcefaedfe
 export const MH_CIGAM_64 = 0xcffaedfe
 export const FAT_MAGIC = 0xcafebabe
+export const FAT_MAGIC_64 = 0xcafebabf
 export const FAT_CIGAM = 0xbebafeca
 
 export const LC_SEGMENT = 0x1
@@ -250,10 +251,13 @@ export class MachO {
 
 // MARK: - fat binaries
 
-interface FatSlice {
+export interface FatSlice {
   cpuType: number
+  cpuSubtype: number
   offset: number
   size: number
+  /** The slice's start is a multiple of `1 << align`. */
+  align: number
 }
 
 /**
@@ -268,16 +272,74 @@ export function fatSlices(file: Bytes): FatSlice[] {
   const slices: FatSlice[] = []
   for (let i = 0; i < count; i++) {
     const at = 8 + i * 20
-    slices.push({
+    if (at + 20 > file.length) throw new MachOError("the fat architecture table runs past the end of the file")
+    const slice = {
       cpuType: readU32be(file, at),
+      cpuSubtype: readU32be(file, at + 4),
       offset: readU32be(file, at + 8),
       size: readU32be(file, at + 12),
-    })
+      align: readU32be(file, at + 16),
+    }
+    if (slice.offset + slice.size > file.length) {
+      throw new MachOError(
+        `slice ${i} runs to ${slice.offset + slice.size}, past the end of a ${file.length}-byte file`,
+      )
+    }
+    slices.push(slice)
   }
   return slices
 }
 
-const CPU_TYPE_ARM64 = 0x0100000c
+/** The slices of a universal binary; null when the file is a thin Mach-O. */
+export function fatBinary(file: Bytes): FatSlice[] | null {
+  const first = readU32be(file, 0)
+  if (first === FAT_CIGAM) {
+    throw new MachOError("fat binaries in little-endian byte order are not supported")
+  }
+  if (first === FAT_MAGIC_64) throw new MachOError("64-bit fat Mach-O headers are not supported")
+  return first === FAT_MAGIC ? fatSlices(file) : null
+}
+
+export interface FatSliceBytes {
+  cpuType: number
+  cpuSubtype: number
+  align: number
+  bytes: Bytes
+}
+
+/**
+ * Lays slices out behind a fresh fat header: each starts on its own alignment and the offsets are
+ * recomputed, which is what makes a slice that grew a signature storable again.
+ */
+export function buildFatBinary(slices: FatSliceBytes[]): Bytes {
+  if (slices.length === 0) throw new MachOError("a universal binary needs at least one slice")
+  const offsets: number[] = []
+  let cursor = 8 + slices.length * 20
+  for (const slice of slices) {
+    if (slice.align > 30) throw new MachOError(`invalid fat arch alignment ${slice.align}`)
+    const alignment = 2 ** slice.align
+    cursor = Math.ceil(cursor / alignment) * alignment
+    offsets.push(cursor)
+    cursor += slice.bytes.length
+  }
+  if (cursor > 0xffffffff) throw new MachOError("a 32-bit fat header cannot describe a file this long")
+
+  const out = new Uint8Array(cursor)
+  writeU32be(out, 0, FAT_MAGIC)
+  writeU32be(out, 4, slices.length)
+  slices.forEach((slice, index) => {
+    const at = 8 + index * 20
+    writeU32be(out, at, slice.cpuType)
+    writeU32be(out, at + 4, slice.cpuSubtype)
+    writeU32be(out, at + 8, offsets[index])
+    writeU32be(out, at + 12, slice.bytes.length)
+    writeU32be(out, at + 16, slice.align)
+    out.set(slice.bytes, offsets[index])
+  })
+  return out
+}
+
+export const CPU_TYPE_ARM64 = 0x0100000c
 
 function pickFatSlice(file: Bytes): FatSlice {
   const slices = fatSlices(file)
@@ -297,6 +359,13 @@ function pickFatSlice(file: Bytes): FatSlice {
 // these two are the whole reason this file exists.
 function readU32be(bytes: Bytes, at: number): number {
   return ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0
+}
+
+function writeU32be(bytes: Uint8Array, at: number, value: number): void {
+  bytes[at] = (value >>> 24) & 0xff
+  bytes[at + 1] = (value >>> 16) & 0xff
+  bytes[at + 2] = (value >>> 8) & 0xff
+  bytes[at + 3] = value & 0xff
 }
 
 function readU32le(bytes: Bytes, at: number): number {

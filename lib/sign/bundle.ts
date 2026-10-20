@@ -12,7 +12,7 @@
 import { Bytes } from "../util"
 import { asDict, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
-import { MachO, MH_FILE_TYPE } from "./macho"
+import { MachO, MH_FILE_TYPE, buildFatBinary, fatBinary, CPU_TYPE_ARM64 } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
 import { buildCmsSignature } from "./cms"
 import { emptyRequirements } from "./requirements"
@@ -444,6 +444,46 @@ function execSegFlagsForFile(entitlements: PlistDict, fileType: number): bigint 
  */
 export function signExecutable(path: string, options: SignExecutableOptions): { cdhash: string } {
   const file = readBytes(path)
+  const slices = fatBinary(file)
+  if (slices === null) {
+    const signed = signThinMachO(file, options)
+    writeBytes(path, signed.file)
+    return { cdhash: signed.cdhash }
+  }
+
+  // A universal binary is signed one slice at a time, because each slice is a Mach-O in its own
+  // right: its load-command offsets count from its own first byte, so nothing of the container
+  // reaches the hashes. The container is then rebuilt around the slices that came back, since a
+  // signature that had to grow moves every slice after it.
+  let cdhash = ""
+  const signed = slices.map(slice => {
+    const result = signThinMachO(file.subarray(slice.offset, slice.offset + slice.size), options)
+    if (slice.cpuType === CPU_TYPE_ARM64 && cdhash === "") cdhash = result.cdhash
+    return {
+      cpuType: slice.cpuType, cpuSubtype: slice.cpuSubtype, align: slice.align, bytes: result.file,
+    }
+  })
+  if (cdhash === "") {
+    throw new BundleError(
+      "a universal binary with no arm64 slice cannot be signed (cpu types " +
+      slices.map(slice => `0x${slice.cpuType.toString(16)}`).join(", ") + ")",
+    )
+  }
+  writeBytes(path, buildFatBinary(signed))
+  return { cdhash }
+}
+
+/**
+ * Signs one thin Mach-O held in memory and hands the signed bytes back.
+ *
+ * The region is reserved before anything is hashed, the order the reference signer uses: reserving
+ * writes into the Mach-O header, the header is inside the first page, and the page hashes cover that
+ * page — so hashing first would leave page 0 describing bytes that no longer exist. The region's
+ * length is planned from the blob sizes plus a reservation for the CMS, which cannot be built until
+ * the CodeDirectories exist; the CMS is therefore built from a provisional pair, and a reservation
+ * that turns out too small is doubled and the whole region re-planned.
+ */
+function signThinMachO(file: Bytes, options: SignExecutableOptions): { file: Bytes, cdhash: string } {
   const macho = MachO.parse(file)
 
   const text = macho.segments.find(segment => segment.name === "__TEXT")
@@ -475,12 +515,8 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
     codeResources: options.codeResources,
   })
 
-  // The region is reserved before anything is hashed, the order the reference signer uses: reserving
-  // writes into the Mach-O header, the header is inside the first page, and the page hashes cover
-  // that page — so hashing first would leave page 0 describing bytes that no longer exist. The
-  // region's length is planned from the blob sizes plus a reservation for the CMS, which cannot be
-  // built until the CodeDirectories exist; the CMS is therefore built from a provisional pair, and a
-  // reservation that turns out too small is doubled and the whole region re-planned.
+  //
+  // The region starts where the current signature does, or at the end of the file when there is none.
   let planCodeLimit = codeSignatureOffset(macho).offset
   let reservation = DEFAULT_CMS_BLOB_RESERVATION
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -523,8 +559,7 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
       throw new BundleError("the CMS changed the CodeDirectory it signs, so the signature would not verify")
     }
 
-    writeBytes(path, writeSignature(region.file, blobs.superblob, region))
-    return { cdhash: blobs.cdhashSHA1 }
+    return { file: writeSignature(region.file, blobs.superblob, region), cdhash: blobs.cdhashSHA1 }
   }
   throw new BundleError("the CMS did not fit the reserved region after repeated growth")
 }
