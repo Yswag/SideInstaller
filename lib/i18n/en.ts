@@ -464,8 +464,6 @@ export const en = {
   "intent.timeout":
     "The refresh did not finish in time. A background run needs the VPN (or your proxy app) already " +
     "connected — open SideInstaller once and try again.",
-  "apps.appIdMissing":
-    "The App ID {identifier} is not on this account any more, so there is no profile to cut for it.",
   "apps.stopping": "Stopping after this app.",
 
   "tab.apps": "Apps",
@@ -521,6 +519,28 @@ export const en = {
   "apps.expiresTomorrow": "Expires tomorrow",
   "apps.expiresInDays": "{days} days left",
   "apps.noProfile": "No profile found",
+  "apps.revoked": "REVOKED",
+  "apps.expiredPill": "EXPIRED",
+  "apps.certificates": "Apple still honours {count} iOS certificate(s).",
+  "apps.certificateRevoked":
+    "“{name}” was signed with a certificate Apple has revoked. A new profile cannot fix that — the " +
+    "app has to be signed again, which means installing it once more.",
+  "apps.certificateExpired":
+    "“{name}” was signed with a certificate that has expired. A new profile cannot fix that — the " +
+    "app has to be signed again, which means installing it once more.",
+  "apps.appIdAdded": "The App ID {identifier} was gone from the account, so it was registered again.",
+  "apps.check": "Check",
+  "apps.checking": "Checking…",
+  "apps.checkBegin": "Checking {count} record(s) against the device…",
+  "apps.checkDone":
+    "Device check: {ours} as recorded, {missing} gone, {foreign} signed elsewhere, {stale} with another profile.",
+  "apps.checkFailed": "The device check failed: {message}",
+  "apps.checkNeedsDevice":
+    "Checking the device means connecting to it. Open SideInstaller with the VPN (or your proxy app) " +
+    "connected and try again.",
+  "apps.device.missing": "Not on Device",
+  "apps.device.foreign": "Signed Elsewhere",
+  "apps.device.stale": "Profile Differs",
 
   "language.system": "System ({name})",
   "language.name.en": "English",

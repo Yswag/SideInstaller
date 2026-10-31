@@ -433,7 +433,6 @@ export const zhHant: Catalog = {
   "intent.none": "沒有符合「{wanted}」的 App。",
   "intent.timeout":
     "刷新沒有在時間內完成。背景執行需要 VPN（或代理工具）已經連上——先開一次 SideInstaller，再試一次。",
-  "apps.appIdMissing": "這個帳號上已經沒有 App ID {identifier}，所以切不出描述檔。",
   "apps.stopping": "跑完目前這個 App 就停。",
 
   "tab.apps": "Apps",
@@ -485,6 +484,23 @@ export const zhHant: Catalog = {
   "apps.expiresTomorrow": "明天到期",
   "apps.expiresInDays": "剩 {days} 天",
   "apps.noProfile": "找不到描述檔",
+  "apps.revoked": "已撤銷",
+  "apps.expiredPill": "已過期",
+  "apps.certificates": "Apple 仍認可 {count} 張 iOS 憑證。",
+  "apps.certificateRevoked":
+    "「{name}」是用 Apple 已撤銷的憑證簽的。換一份描述檔沒用——必須重新簽名，也就是再安裝一次。",
+  "apps.certificateExpired":
+    "「{name}」用的憑證已經過期。換一份描述檔沒用——必須重新簽名，也就是再安裝一次。",
+  "apps.appIdAdded": "帳號上已經沒有 App ID {identifier}，已重新註冊。",
+  "apps.check": "檢查",
+  "apps.checking": "檢查中…",
+  "apps.checkBegin": "拿 {count} 筆紀錄去對裝置…",
+  "apps.checkDone": "裝置檢查：{ours} 筆相符、{missing} 筆不在裝置上、{foreign} 筆由別處簽名、{stale} 筆描述檔不符。",
+  "apps.checkFailed": "裝置檢查失敗：{message}",
+  "apps.checkNeedsDevice": "要檢查裝置就得連上它。先開 SideInstaller、確認 VPN（或代理工具）已連上，再試一次。",
+  "apps.device.missing": "不在裝置上",
+  "apps.device.foreign": "別處簽名",
+  "apps.device.stale": "描述檔不符",
 
   "language.system": "系統（{name}）",
   "language.name.en": "English",

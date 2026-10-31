@@ -51,6 +51,10 @@ function shortDate(date: Date): string {
 }
 
 function expiryText(record: InstalledRecord): string {
+  // A certificate that has ended outranks the countdown: what is left of the seven days is beside
+  // the point when the app cannot launch whatever the profile says.
+  if (record.certificateStatus === "revoked") return t("apps.revoked")
+  if (record.certificateStatus === "expired") return t("apps.expiredPill")
   const expiry = expiryOf(record)
   if (expiry === null) return t("apps.noProfile")
   const days = daysLeft(record)
@@ -61,11 +65,21 @@ function expiryText(record: InstalledRecord): string {
   return t("apps.expiresInDays", { days })
 }
 
+/** What the device last said, when it is not "the app this app installed". */
+function deviceLabel(state: InstalledRecord["deviceState"]): string | null {
+  if (state === "missing") return t("apps.device.missing")
+  if (state === "foreign") return t("apps.device.foreign")
+  if (state === "stale") return t("apps.device.stale")
+  return null
+}
+
 /**
  * The countdown, as a capsule that refreshes the app when tapped — SideStore's arrangement.
  *
- * While that app is being refreshed the capsule keeps its words and shows a spinner in place of the
- * glyph, so the row still says how much time is left.
+ * The words are the row's most important fact, in this order: what the run is doing, what the device
+ * last said (an app re-signed elsewhere or removed is not a countdown), the certificate, the days.
+ * A row the device check found gone, or signed by another team, has no app a profile could apply
+ * to, so its capsule is not a button.
  */
 function CountdownPill({ record, job, canRefresh }: {
   record: InstalledRecord
@@ -76,17 +90,43 @@ function CountdownPill({ record, job, canRefresh }: {
   const isWorking = job?.state === "pending" || job?.state === "working"
   const isDone = job?.state === "done"
   const isFailed = job?.state === "failed"
+  // The certificate outranks the countdown, exactly as it does in SideStore's pill.
+  const certificateEnded = record.certificateStatus === "revoked" || record.certificateStatus === "expired"
+  const device = deviceLabel(record.deviceState)
+  const noAppHere = record.deviceState === "missing" || record.deviceState === "foreign"
 
-  const color = isFailed ? ERROR : isDone ? OK : isWorking ? ACCENT2 : URGENCY_COLOR[urgency]
+  const color = isFailed
+    ? ERROR
+    : isDone
+      ? OK
+      : isWorking
+        ? ACCENT2
+        : record.deviceState === "missing"
+          ? "secondaryLabel"
+          : device !== null
+            ? WARN
+            : certificateEnded
+              ? ERROR
+              : URGENCY_COLOR[urgency]
   const symbol = isFailed
     ? "exclamationmark.triangle.fill"
     : isDone
       ? "checkmark.circle.fill"
-      : URGENCY_SYMBOL[urgency]
+      : record.deviceState === "missing"
+        ? "iphone.slash"
+        : record.deviceState === "foreign"
+          ? "signature"
+          : record.deviceState === "stale"
+            ? "exclamationmark.triangle.fill"
+            : record.certificateStatus === "revoked"
+              ? "xmark.octagon.fill"
+              : certificateEnded
+                ? "exclamationmark.triangle.fill"
+                : URGENCY_SYMBOL[urgency]
 
   const text = isWorking
     ? t("apps.refreshingShort")
-    : expiryText(record)
+    : device ?? expiryText(record)
 
   const body = (
     <HStack
@@ -123,7 +163,7 @@ function CountdownPill({ record, job, canRefresh }: {
     </HStack>
   )
 
-  if (!canRefresh) return body
+  if (!canRefresh || noAppHere) return body
   return (
     <Button
       action={() => {
@@ -594,6 +634,42 @@ function AccountGroupCard({
   )
 }
 
+/**
+ * The one control that reads the device: a person asks, and the rows are told what the device says.
+ * The page itself never opens a link, which is what keeps it painting instantly.
+ */
+function DeviceCheckButton({ checking, disabled, onCheck }: {
+  checking: boolean
+  disabled: boolean
+  onCheck: () => void
+}) {
+  return (
+    <Button action={onCheck} disabled={disabled || checking}>
+      <HStack
+        spacing={5}
+        padding={{ horizontal: 11, vertical: 6 }}
+        background={<Capsule fill={withAlpha(ACCENT2, checking ? 0.22 : 0.1)} />}
+        contentShape="capsule"
+        animation={{ animation: Animation.spring({ duration: 0.3, bounce: 0.2 }), value: checking }}
+      >
+        {checking
+          ? <ProgressView controlSize="mini" tint={ACCENT2} />
+          : (
+            <Image
+              systemName="antenna.radiowaves.left.and.right"
+              font="caption"
+              fontWeight="semibold"
+              foregroundStyle="secondaryLabel"
+            />
+          )}
+        <Text font="caption" fontWeight="semibold" foregroundStyle={checking ? ACCENT2 : "secondaryLabel"}>
+          {checking ? t("apps.checking") : t("apps.check")}
+        </Text>
+      </HStack>
+    </Button>
+  )
+}
+
 export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -617,6 +693,7 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
   const jobOf = new Map(jobs.map(job => [job.bundleId, job]))
   const refreshable = new Set(engine.refreshableApps.map(record => record.identifier))
   const refreshing = engine.isRefreshing
+  const checkingDevice = engine.isCheckingDevice
   const savedAccount = engine.savedAccount
   const savedAccounts = engine.savedAccounts
   const switchingAccount = useObservable<string | null>(null)
@@ -656,9 +733,15 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
         >
           <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20, bottom: 28 }}>
             <VStack {...box(0)}>
-              <Text font="largeTitle" fontWeight="bold" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-                {t("tab.apps")}
-              </Text>
+              <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                <Text font="largeTitle" fontWeight="bold">{t("tab.apps")}</Text>
+                <Spacer />
+                <DeviceCheckButton
+                  checking={checkingDevice}
+                  disabled={refreshing || engine.isRunning}
+                  onCheck={() => { void engine.checkDeviceRecords() }}
+                />
+              </HStack>
             </VStack>
 
             {groups.length === 0 ? (

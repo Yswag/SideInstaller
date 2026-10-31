@@ -21,8 +21,11 @@ import {
 } from "./apple"
 import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
-  installedRecords, forgetInstalled, loadRefreshScope, recordOfInstall, rememberInstalled, saveRefreshScope, updateInstalledDates,
-  type InstalledRecord, type RefreshScope,
+  certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
+  recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
+  statusOfRecord, updateCertificateStatus, updateDeviceStates, updateInstalledDates,
+  type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
+  type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
   AfcClient, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
@@ -221,6 +224,23 @@ export interface RefreshSummary {
   /** How many of them now have a new profile. */
   refreshed: number
   /** Why nothing happened, or the run's failure; null when every app was renewed. */
+  message: string | null
+}
+
+/** What one look at the device said about the records. */
+export interface DeviceCheckSummary {
+  ok: boolean
+  /** How many records were asked about. */
+  total: number
+  /** How many are still the app this app installed. */
+  ours: number
+  /** How many are not on the device at all. */
+  missing: number
+  /** How many carry another team's signature. */
+  foreign: number
+  /** How many are ours but are running under a different profile than the record says. */
+  stale: number
+  /** Why the check did not happen; null when it did. */
   message: string | null
 }
 
@@ -585,6 +605,7 @@ export class Engine {
   private jobs: RefreshJob[] = []
   private refreshing = false
   private refreshStop = false
+  private checkingDevice = false
 
   /** What this app has put on the device. */
   get installedApps(): InstalledRecord[] {
@@ -719,10 +740,13 @@ export class Engine {
    * Otherwise, only the currently active account.
    */
   get refreshableApps(): InstalledRecord[] {
+    // A record the device check found gone, or signed by another team, has no app for a new profile
+    // to apply to: asking Apple for one would spend a request and change nothing.
+    const present = this.installedApps.filter(record => refreshableOnDevice(record.deviceState))
     const scope = this.refreshScope
     if (scope === "allAccounts") {
       const saved = this.savedAccounts.map(a => a.toLowerCase())
-      return this.installedApps.filter(record => {
+      return present.filter(record => {
         const acc = record.account.trim().toLowerCase()
         const team = record.teamId.trim()
         if (acc.length > 0 && saved.includes(acc)) {
@@ -733,11 +757,15 @@ export class Engine {
     }
     const teamId = loadTeam(this.savedAccount ?? "")
     if (teamId === "") return []
-    return this.installedApps.filter(record => record.teamId === teamId)
+    return present.filter(record => record.teamId === teamId)
   }
 
   get isRefreshing(): boolean {
     return this.refreshing
+  }
+
+  get isCheckingDevice(): boolean {
+    return this.checkingDevice
   }
 
   /** The cached App ID quota for the currently active Apple ID. */
@@ -878,6 +906,7 @@ export class Engine {
       let currentTeamId = ""
       let client: PortalClient | null = null
       let listedAppIds: AppId[] = []
+      let listedCertificates: ListedCertificate[] = []
 
       try {
         for (const [index, job] of this.jobs.entries()) {
@@ -906,10 +935,27 @@ export class Engine {
               })
               listedAppIds = listed.appIds
               this.say("apps.listing", { count: listedAppIds.length })
+
+              // SideStore's verifyCertificate, once per account: the certificates Apple still
+              // honours. A profile cut for one it does not installs and leaves a dead app, so the
+              // reading is taken before any request is spent on one.
+              listedCertificates = await client.listCertificates(currentTeamId)
+              this.say("apps.certificates", { count: listedCertificates.length })
             }
 
-            const profile = await this.renewProfile(target, listedAppIds, client, currentTeamId, device)
+            const profile = await this.renewProfile(
+              target, listedAppIds, client, currentTeamId, device, listedCertificates)
             updateInstalledDates(job.bundleId, profile)
+            // The certificate behind that profile is the one just used, so this reading is the good
+            // one — a row that said REVOKED a moment ago says a countdown again. A record written
+            // before the certificate was kept has nothing to re-read, so it stays unknown.
+            if (target.certificateSerial !== null) updateCertificateStatus(job.bundleId, "valid")
+            // The device now holds the profile this run installed, so a row that said the profile
+            // differed does not any more. Whether the app itself is still there was not this run's
+            // question; that answer stays as the last check left it.
+            if (target.deviceState === "stale") {
+              updateDeviceStates([{ identifier: job.bundleId, state: "ours" }])
+            }
             setJob(index, { state: "done" })
             done++
             this.say("apps.refreshed", { name: job.name }, "ok")
@@ -953,6 +999,101 @@ export class Engine {
   }
 
   /**
+   * Asks the device what it really holds, once, because someone asked.
+   *
+   * This is the only thing on the Apps page that reads the device, and it is a person's decision —
+   * the page itself never opens a link. What it answers is kept on the records, so from then on a
+   * row that was re-signed elsewhere, or removed, says so instead of carrying a countdown.
+   */
+  async checkDeviceRecords(): Promise<DeviceCheckSummary> {
+    const nothing = (key: TranslationKey): DeviceCheckSummary => ({
+      ok: false, total: 0, ours: 0, missing: 0, foreign: 0, stale: 0, message: this.t(key),
+    })
+    if (this.checkingDevice || this.refreshing || this.isRunning) {
+      this.say("log.busy", undefined, "warn")
+      return nothing("log.busy")
+    }
+    const records = this.installedApps
+    if (records.length === 0) return nothing("apps.empty")
+
+    this.checkingDevice = true
+    this.notify()
+    this.say("apps.checkBegin", { count: records.length })
+    try {
+      const address = await reflectionForDevice(this.context())
+      if (address.length === 0) throw new StepError("apps.checkNeedsDevice")
+      this.say("apps.address", { address })
+      const device = await openDeviceLink({ address, onStep: message => this.sayRaw(message) })
+      let facts: DeviceFacts
+      try {
+        facts = await this.readDevice(device, records)
+      } finally {
+        await device.close()
+      }
+
+      const states = records.map(record => ({
+        identifier: record.identifier,
+        state: deviceStateOf(record, facts),
+      }))
+      updateDeviceStates(states)
+      const count = (state: DeviceState) => states.filter(entry => entry.state === state).length
+      const ours = count("ours")
+      const missing = count("missing")
+      const foreign = count("foreign")
+      const stale = count("stale")
+      this.say("apps.checkDone", { ours, missing, foreign, stale }, "ok")
+      return { ok: true, total: states.length, ours, missing, foreign, stale, message: null }
+    } catch (error) {
+      const reason = this.describe(error)
+      this.say("apps.checkFailed", { message: reason }, "error")
+      return { ok: false, total: 0, ours: 0, missing: 0, foreign: 0, stale: 0, message: reason }
+    } finally {
+      this.checkingDevice = false
+      this.notify()
+    }
+  }
+
+  /**
+   * The two device facts a record is checked against: what is installed, and which profiles the
+   * device holds. One request each — a second call per record would ask for an answer already in
+   * hand.
+   */
+  private async readDevice(device: DeviceLink, records: InstalledRecord[]): Promise<DeviceFacts> {
+    const apps: DeviceApp[] = []
+    const installer = await InstallationProxy.connect(
+      await device.open(SERVICES.installationProxy), "installer")
+    try {
+      const listing = await installer.lookup()
+      for (const record of records) {
+        const info = listing[record.identifier]
+        if (info === undefined) continue
+        apps.push(deviceAppFrom(record.identifier, info))
+      }
+    } finally {
+      await installer.disconnect()
+    }
+
+    const profiles: DeviceProfile[] = []
+    const misagent = await MisagentClient.connect(await device.open(SERVICES.misagent), "misagent")
+    try {
+      for (const raw of await misagent.copyAll()) {
+        // A profile this parser cannot read is not evidence about any record here.
+        try {
+          const parsed = parseProvisioningProfile(raw)
+          const split = splitApplicationIdentifier(parsed.applicationIdentifier ?? "")
+          if (split === null) continue
+          profiles.push({ applicationIdentifier: split.applicationIdentifier, expirationDate: parsed.expirationDate })
+        } catch {
+          continue
+        }
+      }
+    } finally {
+      await misagent.disconnect()
+    }
+    return { apps, profiles }
+  }
+
+  /**
    * One app's refresh: cut a profile for its App ID again, and install it on the device.
    *
    * The app is not touched — its bundle, its signature and its data stay as they are. What changes is
@@ -965,9 +1106,27 @@ export class Engine {
     client: PortalClient,
     teamId: string,
     device: DeviceLink,
+    certificates: ListedCertificate[],
   ): Promise<ProvisioningProfile> {
-    const appId = appIds.find(candidate => candidate.identifier === record.identifier)
-    if (appId === undefined) throw new StepError("apps.appIdMissing", { identifier: record.identifier })
+    // SideStore's two certificate steps, in one: a revoked or expired certificate leaves nothing a
+    // new profile can fix, so the app is failed with the reason and the row is marked with it.
+    const certificateStatus = statusOfRecord(record, certificates)
+    if (certificateBlocksRefresh(certificateStatus)) {
+      updateCertificateStatus(record.identifier, certificateStatus)
+      throw new StepError(
+        certificateStatus === "revoked" ? "apps.certificateRevoked" : "apps.certificateExpired",
+        { name: record.name },
+      )
+    }
+
+    let appId = appIds.find(candidate => candidate.identifier === record.identifier)
+    if (appId === undefined) {
+      // SideStore registers an App ID again rather than failing the refresh: the app is on the
+      // device, so the ID it was signed as belongs on the account.
+      appId = await client.addAppId(teamId, record.identifier, record.name)
+      appIds.push(appId)
+      this.say("apps.appIdAdded", { identifier: record.identifier })
+    }
 
     // The App Group goes first, exactly as it did at install: a profile grants one only when the App
     // ID may hold it, and an app that keeps its data in a group will not launch without it.
@@ -2609,6 +2768,10 @@ export const installStep: StepDefinition = {
         teamId,
         account: email,
         profile,
+        // What a refresh asks Apple about: the signature carries this certificate, and its expiry
+        // tells "revoked" apart from "expired" once the serial is no longer in the listing.
+        certificateSerial: identity.certificate.serialNumber,
+        certificateExpiresAt: identity.certificate.expirationDate,
       }))
 
       // Both services are done with, and a tunnel allows four connections at a time: the container
