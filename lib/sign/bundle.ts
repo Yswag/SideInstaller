@@ -196,7 +196,7 @@ export interface SignBundleOptions {
    */
   altAppGroups?: string[]
   /** Called after each bundle is signed, for progress. */
-  onBundle?: (path: string, identifier: string) => void
+  onBundle?: (path: string, identifier: string) => void | Promise<void>
 }
 
 export interface SignedBundle {
@@ -355,7 +355,7 @@ async function signOne(
     ...(options.signingTime !== undefined ? { signingTime: options.signingTime } : {}),
   })
 
-  options.onBundle?.(bundlePath, identifier)
+  await options.onBundle?.(bundlePath, identifier)
 
   // What this bundle gives the envelope of the bundle it sits in.
   const contributions: ResourceEntry[] = [

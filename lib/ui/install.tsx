@@ -13,6 +13,7 @@ import {
   type InstallSource, type ReleaseChannel,
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
+import { runFraction, type StepProgress } from "../progress"
 import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./engine"
 import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
@@ -171,6 +172,10 @@ function stepTitle(step: StepDefinition): string {
   return t(step.titleKey)
 }
 
+function progressText(progress: StepProgress | null): string | null {
+  return progress === null ? null : t(progress.key, progress.params)
+}
+
 /** One row of the timeline: a status node, the step, and its detail line. */
 function StepRow({ step, state, detail, isLast }: {
   step: StepDefinition
@@ -217,18 +222,21 @@ function StepRow({ step, state, detail, isLast }: {
 }
 
 /** The timeline closed: the step in flight, its place in the run, and its badge. */
-function CurrentStepRow({ step, state, index, total }: {
+function CurrentStepRow({ step, state, index, total, phase }: {
   step: StepDefinition
   state: StepState
   index: number
   total: number
+  phase: string | null
 }) {
   return (
     <HStack spacing={14} frame={{ maxWidth: "infinity", alignment: "leading" }} padding={{ vertical: 9 }}>
       <StepNode state={state} />
       <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <Text font="subheadline" fontWeight="medium" lineLimit={1}>{stepTitle(step)}</Text>
-        <Text font="caption2" foregroundStyle="secondaryLabel">{t("install.stepOf", { index, total })}</Text>
+        <Text font="caption2" foregroundStyle="secondaryLabel" monospacedDigit lineLimit={1}>
+          {phase ?? t("install.stepOf", { index, total })}
+        </Text>
       </VStack>
       <Spacer />
       <StepBadge state={state} />
@@ -543,11 +551,12 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
   // Subscribed here too: the rows read the engine's step states and details directly.
   useLiveTick()
   const total = steps.length
-  const progress = total === 0 ? 0 : doneCount / total
+  const current = currentStepOf(steps)
+  const live = engine.stateOf(current.id) === "running" ? engine.progressOf(current.id) : null
+  const progress = runFraction(doneCount, total, live?.fraction ?? null)
   const failed = steps.some(step => engine.stateOf(step.id) === "failed")
   const finished = doneCount === total
   const tint = failed ? ERROR : finished ? OK : ACCENT
-  const current = currentStepOf(steps)
 
   return (
     <VStack
@@ -581,7 +590,7 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
                 key={step.id}
                 step={step}
                 state={engine.stateOf(step.id)}
-                detail={engine.detailOf(step.id)}
+                detail={(step.id === current.id ? progressText(live) : null) ?? engine.detailOf(step.id)}
                 isLast={index === total - 1}
               />
             ))
@@ -590,6 +599,7 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
               state={engine.stateOf(current.id)}
               index={indexOf(steps, current)}
               total={total}
+              phase={progressText(live)}
             />}
         </VStack>
       </VStack>

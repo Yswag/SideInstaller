@@ -19,7 +19,8 @@ import {
   type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
+import { signBundle, inspectBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
+import { RateMeter, installFraction, uploadProgress, type StepProgress } from "./progress"
 import {
   certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
   recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
@@ -42,7 +43,7 @@ import { loadConnectionSettings } from "./connection"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
-import { asDict, parsePlist, str, unpackIpa, type Bytes, type PlistDict } from "./util"
+import { asDict, parsePlist, str, unpackIpa, yieldToRuntime, type Bytes, type PlistDict } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
   getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
@@ -105,6 +106,7 @@ export interface EngineContext {
   build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null }
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
+  progress?: (update: StepProgress | null) => void
 }
 
 /** The build the picker settled on. */
@@ -301,6 +303,8 @@ export class Engine {
   /** The catalogue key a step failed with, for the pages that answer to one particular failure. */
   private readonly failureKeys = new Map<StepId, TranslationKey>()
   private readonly lines: LogLine[] = []
+  private readonly progress = new Map<StepId, StepProgress>()
+  private lastProgressNotice = 0
   private readonly listeners = new Set<() => void>()
   /** A sign-in started from Settings, which is not a gate; see `useAccount`. */
   private accountSignIn = false
@@ -343,6 +347,10 @@ export class Engine {
 
   detailOf(id: StepId): string {
     return this.details.get(id) ?? ""
+  }
+
+  progressOf(id: StepId): StepProgress | null {
+    return this.progress.get(id) ?? null
   }
 
   titleOf(step: StepDefinition): string {
@@ -1275,7 +1283,20 @@ export class Engine {
 
   private setState(id: StepId, state: StepState, detail = "") {
     this.state.set(id, state)
+    this.progress.delete(id)
     if (detail.length > 0) this.details.set(id, detail)
+    this.notify()
+  }
+
+  private setProgress(id: StepId, update: StepProgress | null) {
+    if (this.stateOf(id) !== "running") return
+    const before = this.progress.get(id) ?? null
+    if (update === null) this.progress.delete(id)
+    else this.progress.set(id, update)
+    const now = Date.now()
+    const turned = before?.phase !== update?.phase
+    if (!turned && now - this.lastProgressNotice < 250) return
+    this.lastProgressNotice = now
     this.notify()
   }
 
@@ -1311,7 +1332,7 @@ export class Engine {
       return
     }
 
-    const ctx = this.context(forcePairing)
+    const ctx = this.context(forcePairing, id)
 
     if (step.run === undefined) {
       const reasonKey: TranslationKey = step.blockedKey ?? "state.blocked"
@@ -1340,9 +1361,10 @@ export class Engine {
   }
 
   /** What a step runs with; an account switch signs in through the same context. */
-  private context(forcePairing = false): EngineContext {
+  private context(forcePairing = false, step: StepId | null = null): EngineContext {
     return {
       forcePairing,
+      ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
       t: this.t,
@@ -2600,6 +2622,11 @@ async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
   }
 }
 
+function countBundles(bundlePath: string): number {
+  return 1 + inspectBundle(bundlePath).nested
+    .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`), 0)
+}
+
 /**
  * The last gate: put the signed application on the device.
  *
@@ -2629,6 +2656,8 @@ export const installStep: StepDefinition = {
     const teamId = loadTeam(email)
     if (teamId === "") throw new StepError("install.noTeam")
 
+    ctx.progress?.({ phase: "prepare", fraction: installFraction("prepare", null), key: "install.phase.prepare" })
+
     // 1. the archive. An imported IPA takes precedence over the URL override; remote builds
     //    continue using the existing download search.
     const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
@@ -2652,6 +2681,8 @@ export const installStep: StepDefinition = {
     const unpacked = await unpackIpa(ipaPath, `${manager.temporaryDirectory}/sideinstaller-install`)
     const app = appInfoAt(unpacked.appPath)
     ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
+
+    ctx.progress?.({ phase: "portal", fraction: installFraction("portal", null), key: "install.phase.portal" })
 
     // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
     // only place in the flow that spends the account's quota.
@@ -2718,6 +2749,16 @@ export const installStep: StepDefinition = {
     const chain = profile.developerCertificates.filter(certificate =>
       !sameBytes(certificate, identity.certificateDer))
     ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
+    const bundleTotal = countBundles(unpacked.appPath)
+    let bundlesSigned = 0
+    const reportSigning = () => ctx.progress?.({
+      phase: "sign",
+      fraction: installFraction("sign", bundlesSigned / bundleTotal),
+      key: "install.phase.sign",
+      params: { done: bundlesSigned, total: bundleTotal },
+    })
+    reportSigning()
+    await yieldToRuntime()
     const signed = await signBundle(unpacked.appPath, {
       profile,
       certificate: identity.certificateDer,
@@ -2729,10 +2770,15 @@ export const installStep: StepDefinition = {
       privateKey: key,
       identifier,
       altAppGroups,
-      onBundle: (path, bundleIdentifier) => ctx.say("install.signedBundle", {
-        path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
-        identifier: bundleIdentifier,
-      }),
+      onBundle: async (path, bundleIdentifier) => {
+        ctx.say("install.signedBundle", {
+          path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
+          identifier: bundleIdentifier,
+        })
+        bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
+        reportSigning()
+        await yieldToRuntime()
+      },
     })
     ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
 
@@ -2746,15 +2792,27 @@ export const installStep: StepDefinition = {
         await device.open(SERVICES.installationProxy), "installer")
 
       let lastDecile = -1
+      const meter = new RateMeter()
       const deployed = await deployBundle(unpacked.appPath, uploader, installer, {
         bundleName: unpacked.bundleName,
-        onProgress: (phase, done, total) => {
+        onUpload: (file, sent, total) => {
+          meter.sample(sent)
+          ctx.progress?.(uploadProgress(sent, total, meter, ctx.t))
           // One line per tenth: enough to see it moving, not enough to bury the log.
           if (total <= 0) return
-          const decile = Math.floor((done / total) * 10)
+          const decile = Math.floor((sent / total) * 10)
           if (decile === lastDecile) return
           lastDecile = decile
-          ctx.say("install.progress", { percent: decile * 10, phase })
+          ctx.say("install.progress", { percent: decile * 10, phase: file })
+        },
+        onInstall: (status, percent) => {
+          ctx.progress?.({
+            phase: "device",
+            fraction: installFraction("device", percent === null ? null : percent / 100),
+            key: "install.phase.device",
+            params: { percent: percent ?? 0 },
+          })
+          ctx.say("install.progress", { percent: percent ?? 0, phase: status })
         },
       })
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: deployed.files })

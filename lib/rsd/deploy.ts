@@ -63,7 +63,8 @@ export interface DeployOptions {
    * can be a `.appex` or a `.framework` and guessing which would be wrong half the time.
    */
   bundleName: string
-  onProgress?: (file: string, done: number, total: number) => void
+  onUpload?: (file: string, sent: number, total: number) => void
+  onInstall?: (status: string, percent: number | null) => void
 }
 
 export interface DeployResult {
@@ -104,17 +105,17 @@ export async function deployBundle(
   let uploaded = 0
   for (const file of contents.files) {
     const sent = await uploader.uploadFile(`${appPath}/${file.path}`, joinRemote(remote, file.path),
-      bytes => options.onProgress?.(file.path, uploaded + bytes, contents.totalBytes))
+      bytes => options.onUpload?.(file.path, uploaded + bytes, contents.totalBytes))
     if (sent !== file.bytes) {
       throw new Error(`deploy: ${file.path} went up as ${sent} bytes, expected ${file.bytes}`)
     }
     uploaded += sent
-    options.onProgress?.(file.path, uploaded, contents.totalBytes)
+    options.onUpload?.(file.path, uploaded, contents.totalBytes)
   }
 
   await installer.install(remote, {
     onProgress: progress => {
-      options.onProgress?.(progress.status, progress.percent ?? 0, 100)
+      options.onInstall?.(progress.status, progress.percent ?? null)
     },
   })
 
