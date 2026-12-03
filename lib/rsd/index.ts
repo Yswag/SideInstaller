@@ -13,7 +13,7 @@ export { RsdClient, requireService, toPlain, type RsdHandshake, type RsdService 
 export { RemoteXpcSession } from "./remote-xpc"
 
 // AFC — file transfer
-export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo, type UploadFile } from "./afc"
+export { AfcClient, AFC_ERROR, parseFileInfo } from "./afc"
 
 // misagent — the device's provisioning profiles, which a refresh replaces
 export { MisagentClient } from "./misagent"
@@ -41,4 +41,5 @@ export {
 
 // Deploy & install
 export { deployBundle, describeBundle } from "./deploy"
+export { afcUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath } from "./installation"

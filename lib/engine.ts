@@ -28,7 +28,8 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  AfcClient, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
+  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
+  openNativeAfcUploader,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -2740,12 +2741,12 @@ export const installStep: StepDefinition = {
     ctx.say("install.connecting", { address })
     const device = await openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
     try {
-      const afc = await AfcClient.connect(await device.open(SERVICES.afc), "afc")
+      const uploader = await openNativeAfcUploader(device)
       const installer = await InstallationProxy.connect(
         await device.open(SERVICES.installationProxy), "installer")
 
       let lastDecile = -1
-      const deployed = await deployBundle(unpacked.appPath, afc, installer, {
+      const deployed = await deployBundle(unpacked.appPath, uploader, installer, {
         bundleName: unpacked.bundleName,
         onProgress: (phase, done, total) => {
           // One line per tenth: enough to see it moving, not enough to bury the log.
@@ -2776,7 +2777,7 @@ export const installStep: StepDefinition = {
 
       // Both services are done with, and a tunnel allows four connections at a time: the container
       // writes below open one each.
-      await afc.disconnect()
+      await uploader.close()
       await installer.disconnect()
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting

@@ -4,10 +4,9 @@
 // The upload is deliberately file-at-a-time rather than "read the whole tree into memory and send
 // it": a signed app is tens of megabytes, and the runtime's own byte reader returns an ArrayBuffer
 // per call, so holding them all would be the one place this project could exhaust memory.
-import { readFileChunks } from "../util"
-import type { AfcClient, UploadFile, UploadOptions } from "./afc"
-import { uploadTree } from "./afc"
+import { joinRemote } from "./afc"
 import type { InstallationProxy } from "./installation"
+import type { BundleUploader } from "./uploader"
 import { stagingPath } from "./installation"
 
 function fs(): any {
@@ -17,8 +16,8 @@ function fs(): any {
 }
 
 export interface BundleContents {
-  /** Files, relative paths, each read lazily. */
-  files: UploadFile[]
+  /** Files, relative paths, with their sizes. */
+  files: Array<{ path: string, bytes: number }>
   /** Directories, relative paths. */
   directories: string[]
   totalBytes: number
@@ -49,7 +48,7 @@ export function describeBundle(root: string): BundleContents {
       }
       const size = Number(manager.statSync(childAbsolute).size ?? 0)
       totalBytes += size
-      files.push({ path: child, bytes: size, chunks: () => readFileChunks(childAbsolute) })
+      files.push({ path: child, bytes: size })
     }
   }
   walk("")
@@ -82,7 +81,7 @@ export interface DeployResult {
  */
 export async function deployBundle(
   appPath: string,
-  client: AfcClient,
+  uploader: BundleUploader,
   installer: InstallationProxy,
   options: DeployOptions,
 ): Promise<DeployResult> {
@@ -96,19 +95,22 @@ export async function deployBundle(
   //
   // An earlier run's tree is removed first rather than overwritten file by file: a half-uploaded
   // bundle left behind would be installed as a truncated app.
-  if (await client.exists(remote)) await client.removePathAndContents(remote)
-  await client.makeDir(remote)
+  if (await uploader.exists(remote)) await uploader.removeTree(remote)
+  await uploader.makeDirectory(remote)
 
-  const uploadOptions: UploadOptions = {}
-  if (options.onProgress !== undefined) {
-    uploadOptions.onProgress = progress => {
-      options.onProgress?.(progress.path, progress.bytes, progress.totalBytes)
+  const directories = contents.directories.slice().sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))
+  for (const directory of directories) await uploader.makeDirectory(joinRemote(remote, directory))
+
+  let uploaded = 0
+  for (const file of contents.files) {
+    const sent = await uploader.uploadFile(`${appPath}/${file.path}`, joinRemote(remote, file.path),
+      bytes => options.onProgress?.(file.path, uploaded + bytes, contents.totalBytes))
+    if (sent !== file.bytes) {
+      throw new Error(`deploy: ${file.path} went up as ${sent} bytes, expected ${file.bytes}`)
     }
+    uploaded += sent
+    options.onProgress?.(file.path, uploaded, contents.totalBytes)
   }
-
-  const uploaded = await uploadTree(
-    client, remote, contents.files, contents.directories, uploadOptions,
-  )
 
   await installer.install(remote, {
     onProgress: progress => {
@@ -116,5 +118,9 @@ export async function deployBundle(
     },
   })
 
-  return { stagingPath: remote, files: uploaded.files, bytes: uploaded.bytes }
+  return { stagingPath: remote, files: contents.files.length, bytes: uploaded }
+}
+
+function depth(path: string): number {
+  return path.split("/").filter(part => part.length > 0).length
 }

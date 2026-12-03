@@ -58,6 +58,7 @@ export interface DeviceLink {
   handshake: RsdHandshake
   /** A fresh connection to one service, by the name the table uses (`SERVICES.*`). */
   open: (serviceName: string) => Promise<ByteStream>
+  nativeSession: () => Promise<DeviceServices.RSDSession>
   /** Closes the tunnel. The caller's other connections die with it. */
   close: () => Promise<void>
 }
@@ -128,13 +129,25 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
 
   try { socket.destroy() } catch { /* remoted may have closed it already */ }
 
+  let native: Promise<DeviceServices.RSDSession> | null = null
+
   return {
     handshake,
     open: async serviceName => {
       const service = requireService(handshake, serviceName)
       return new TunnelStream(await connectOn(tunnel, service.port, serviceName))
     },
+    nativeSession: () => {
+      if (native === null) {
+        native = DeviceServices.openRSDSession(tunnel as unknown as VPNRSDTunnel)
+        native.catch(() => { native = null })
+      }
+      return native
+    },
     close: async () => {
+      if (native !== null) {
+        try { await (await native).close() } catch { }
+      }
       try { await tunnel.close() } catch { /* the tunnel may be gone already */ }
     },
   }
