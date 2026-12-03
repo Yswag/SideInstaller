@@ -427,6 +427,7 @@ export const en = {
   "install.running": "Installing",
   "install.finished": "Installed",
   "install.stepOf": "Step {index} of {total}",
+  "install.machOTooLarge": "{file} is {size} MB. Executables over 1024 MB can't be signed yet.",
   "install.phase.prepare": "Preparing the IPA…",
   "install.phase.portal": "Registering with Apple…",
   "install.phase.sign": "Signing {done} / {total}",

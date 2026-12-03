@@ -401,6 +401,7 @@ export const zhHant: Catalog = {
   "install.running": "安裝中",
   "install.finished": "已安裝",
   "install.stepOf": "第 {index} 步／共 {total} 步",
+  "install.machOTooLarge": "{file} 有 {size} MB，目前還不能簽超過 1024 MB 的執行檔。",
   "install.phase.prepare": "準備 IPA…",
   "install.phase.portal": "向 Apple 註冊…",
   "install.phase.sign": "簽名 {done} / {total}",

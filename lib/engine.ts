@@ -19,8 +19,8 @@ import {
   type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { signBundle, inspectBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
-import { RateMeter, installFraction, uploadProgress, type StepProgress } from "./progress"
+import { MachOTooLargeError, signBundle, inspectBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
+import { RateMeter, installFraction, megabytes, uploadProgress, type StepProgress } from "./progress"
 import {
   certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
   recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
@@ -2622,6 +2622,14 @@ async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
   }
 }
 
+function machOTooLarge(error: unknown, appPath: string): unknown {
+  if (!(error instanceof MachOTooLargeError)) return error
+  return new StepError("install.machOTooLarge", {
+    file: error.path.startsWith(`${appPath}/`) ? error.path.slice(appPath.length + 1) : error.path,
+    size: megabytes(error.bytes),
+  })
+}
+
 function countBundles(bundlePath: string): number {
   return 1 + inspectBundle(bundlePath).nested
     .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`), 0)
@@ -2779,7 +2787,7 @@ export const installStep: StepDefinition = {
         reportSigning()
         await yieldToRuntime()
       },
-    })
+    }).catch((error: unknown) => { throw machOTooLarge(error, unpacked.appPath) })
     ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
 
     // 5. the tunnel, then the two services an install uses: AFC to stage the bundle and

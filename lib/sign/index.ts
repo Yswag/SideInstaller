@@ -35,7 +35,7 @@ export type { ProvisioningProfile } from "./provisioning"
 
 // --- signing --------------------------------------------------------------------------------
 
-export { BundleError, inspectBundle, signBundle, signExecutable } from "./bundle"
+export { BundleError, MachOTooLargeError, MACHO_READ_LIMIT, inspectBundle, signBundle, signExecutable } from "./bundle"
 export type {
   BundleLayout, SignBundleOptions, SignExecutableOptions, SignedBundle,
 } from "./bundle"

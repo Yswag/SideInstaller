@@ -10,7 +10,7 @@
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
-import { asDict, digestBytes, digestFile, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
+import { asDict, digestBytes, digestFile, equal, fileSize, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
 import { MachO, MH_FILE_TYPE, buildFatBinary, fatBinary, CPU_TYPE_ARM64 } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
@@ -39,6 +39,15 @@ export class BundleError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "BundleError"
+  }
+}
+
+export const MACHO_READ_LIMIT = 1024 * 1024 * 1024
+
+export class MachOTooLargeError extends BundleError {
+  constructor(readonly path: string, readonly bytes: number) {
+    super(`${path} is ${bytes} bytes; a Mach-O over ${MACHO_READ_LIMIT} bytes cannot be read whole`)
+    this.name = "MachOTooLargeError"
   }
 }
 
@@ -454,6 +463,8 @@ function execSegFlagsForFile(entitlements: PlistDict, fileType: number): bigint 
  * from one options object here.
  */
 export function signExecutable(path: string, options: SignExecutableOptions): { cdhash: string } {
+  const size = fileSize(path)
+  if (size > MACHO_READ_LIMIT) throw new MachOTooLargeError(path, size)
   const file = readBytes(path)
   const slices = fatBinary(file)
   if (slices === null) {
