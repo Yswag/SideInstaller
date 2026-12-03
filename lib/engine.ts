@@ -19,6 +19,7 @@ import {
   type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
+import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
 import { MachOTooLargeError, signBundle, inspectBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
   RateMeter, installFraction, megabytes, transferProgress, type ForegroundTask, type StepProgress,
@@ -108,6 +109,7 @@ export interface EngineContext {
   build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null }
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
+  requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
 }
 
@@ -178,6 +180,7 @@ export function redact(text: string): string {
 
 const SOURCE_KEY = "install.source"
 const CHANNEL_KEY = "install.channel"
+const MORE_MEMORY_KEY = "install.moreMemory"
 
 /** How long a fetched release list is reused, as the Swift app does. */
 const CATALOG_TTL_MS = 15 * 60 * 1000
@@ -441,6 +444,16 @@ export class Engine {
   get releaseChannel(): ReleaseChannel {
     this.loadSelection()
     return this.channel
+  }
+
+  get requestMoreMemory(): boolean {
+    return Storage.get<boolean>(MORE_MEMORY_KEY) === true
+  }
+
+  setRequestMoreMemory(on: boolean) {
+    if (this.requestMoreMemory === on) return
+    Storage.set(MORE_MEMORY_KEY, on)
+    this.notify()
   }
 
   setReleaseChannel(channel: ReleaseChannel) {
@@ -1366,6 +1379,7 @@ export class Engine {
   private context(forcePairing = false, step: StepId | null = null): EngineContext {
     return {
       forcePairing,
+      requestMoreMemory: this.requestMoreMemory,
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
@@ -2626,6 +2640,27 @@ async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
 
 const UPLOAD_STREAMS = 3
 
+export async function requestMemoryCapabilities(
+  ctx: EngineContext,
+  client: PortalClient,
+  teamId: string,
+  appId: AppId,
+): Promise<AppId> {
+  const wanted = capabilitiesIn("memory").map(capability => capability.id)
+  const missing = wanted.filter(id => !remoteCapabilityEnabled(appId.features, id))
+  if (missing.length === 0) {
+    ctx.say("install.memoryAlready", { count: wanted.length })
+    return appId
+  }
+  const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing)
+  for (const outcome of outcomes) {
+    if (outcome.ok) ctx.say("install.memoryGranted", { name: capabilityName(outcome.capability) }, "ok")
+    else ctx.say("install.memoryRefused", { name: capabilityName(outcome.capability), message: outcome.error }, "warn")
+  }
+  const fresh = (await client.listAppIds(teamId)).appIds.find(candidate => candidate.appIdId === appId.appIdId)
+  return fresh ?? appId
+}
+
 function machOTooLarge(error: unknown, appPath: string): unknown {
   if (!(error instanceof MachOTooLargeError)) return error
   return new StepError("install.machOTooLarge", {
@@ -2742,6 +2777,7 @@ export const installStep: StepDefinition = {
       const known = listing.appIds.find(appId => appId.identifier === identifier)
       let appId = known ?? await client.addAppId(teamId, identifier, app.name)
       ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
+      if (ctx.requestMoreMemory === true) appId = await requestMemoryCapabilities(ctx, client, teamId, appId)
 
       // The App Group, registered and assigned before the profile is cut: a profile only grants
       // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its

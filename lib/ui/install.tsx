@@ -3,7 +3,7 @@
 // step timeline, and the advanced section. Laid out like the Swift app's `ContentView`.
 import {
   Button, Capsule, Circle, HStack, Image, Menu, Navigation, NavigationStack, Picker, ProgressView, Rectangle,
-  RoundedRectangle, ScrollView, Spacer, Text, VStack, ZStack, gradient, useObservable, useEffect,
+  RoundedRectangle, ScrollView, Spacer, Text, Toggle, VStack, ZStack, gradient, useObservable, useEffect,
   type Color, type ShapeStyle,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type ReflectionState, type StepDefinition, type StepState } from "../engine"
@@ -740,7 +740,23 @@ function VersionPicker({ disabled }: { disabled: boolean }) {
   )
 }
 
-/** The advanced section, folded away until its title is tapped: which release is being installed. */
+function MoreMemoryToggle({ disabled }: { disabled: boolean }) {
+  useLiveTick()
+  return (
+    <Toggle
+      title={t("install.moreMemory")}
+      systemImage="memorychip"
+      value={engine.requestMoreMemory}
+      onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
+      tint={ACCENT}
+      font="subheadline"
+      fontWeight="semibold"
+      disabled={disabled}
+    />
+  )
+}
+
+/** The advanced section, folded away until its title is tapped: the release, and the extra capabilities. */
 function AdvancedSection({ expanded, onToggle, running }: {
   expanded: boolean
   onToggle: () => void
@@ -770,6 +786,7 @@ function AdvancedSection({ expanded, onToggle, running }: {
           transition={CARD_APPEAR}
         >
           {engine.installSource !== "import" ? <VersionPicker disabled={running} /> : null}
+          <MoreMemoryToggle disabled={running} />
         </VStack>
         : null}
     </VStack>
@@ -1043,22 +1060,20 @@ export function InstallPage({ onSettings }: { onSettings: () => void }) {
               </VStack>
               : null}
 
-            {engine.installSource !== "import"
-              ? <VStack {...box(cascade + 2)}>
-                <AdvancedSection
-                  expanded={advanced}
-                  onToggle={() => {
-                    const open = !advanced
-                    withAnimation(Animation.smooth({ duration: 0.3 }), () => {
-                      advancedExpanded.setValue(open)
-                    })
-                    // The list is fetched when the section is opened, rather than on every render.
-                    if (open) loadCatalog()
-                  }}
-                  running={running}
-                />
-              </VStack>
-              : null}
+            <VStack {...box(cascade + 2)}>
+              <AdvancedSection
+                expanded={advanced}
+                onToggle={() => {
+                  const open = !advanced
+                  withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+                    advancedExpanded.setValue(open)
+                  })
+                  // The list is fetched when the section is opened, rather than on every render.
+                  if (open) loadCatalog()
+                }}
+                running={running}
+              />
+            </VStack>
           </VStack>
         </ScrollView>
 
