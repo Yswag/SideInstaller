@@ -7,15 +7,18 @@ export interface StepProgress {
   params?: Record<string, string | number>
 }
 
-export type InstallPhase = "prepare" | "portal" | "sign" | "upload" | "device"
+export type InstallPhase = "prepare" | "transfer" | "device"
 
 export const INSTALL_PHASE_WEIGHTS: ReadonlyArray<readonly [InstallPhase, number]> = [
   ["prepare", 0.05],
-  ["portal", 0.05],
-  ["sign", 0.15],
-  ["upload", 0.7],
+  ["transfer", 0.9],
   ["device", 0.05],
 ]
+
+export interface ForegroundTask {
+  key: TranslationKey
+  params?: Record<string, string | number>
+}
 
 export function clampFraction(value: number): number {
   if (!Number.isFinite(value)) return 0
@@ -76,13 +79,28 @@ export function formatDuration(seconds: number, t: Translate): string {
   return t("duration.minutes", { minutes: Math.floor(whole / 60), seconds: whole % 60 })
 }
 
-export function uploadProgress(sent: number, total: number, meter: RateMeter, t: Translate): StepProgress {
+export function transferProgress(
+  foreground: ForegroundTask | null,
+  sent: number,
+  total: number,
+  meter: RateMeter,
+  t: Translate,
+): StepProgress {
+  const fraction = installFraction("transfer", total > 0 ? sent / total : 0)
+  const base = { done: megabytes(sent), total: megabytes(total) }
+  if (foreground !== null) {
+    return {
+      phase: `transfer:${foreground.key}`,
+      fraction,
+      key: "install.phase.withUpload",
+      params: { ...base, task: t(foreground.key, foreground.params) },
+    }
+  }
   const rate = meter.bytesPerSecond()
   const left = meter.secondsLeft(total)
-  const base = { done: megabytes(sent), total: megabytes(total) }
   return {
-    phase: "upload",
-    fraction: installFraction("upload", total > 0 ? sent / total : 0),
+    phase: "transfer",
+    fraction,
     key: rate === null || left === null ? "install.phase.upload" : "install.phase.uploadRate",
     params: rate === null || left === null
       ? base

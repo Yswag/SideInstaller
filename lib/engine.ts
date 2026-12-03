@@ -19,8 +19,10 @@ import {
   type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { MachOTooLargeError, signBundle, inspectBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
-import { RateMeter, installFraction, megabytes, uploadProgress, type StepProgress } from "./progress"
+import { MachOTooLargeError, signBundle, inspectBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
+import {
+  RateMeter, installFraction, megabytes, transferProgress, type ForegroundTask, type StepProgress,
+} from "./progress"
 import {
   certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
   recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
@@ -29,8 +31,8 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, deployBundle, documentsPrefix,
-  openNativeAfcUploader,
+  BundleStager, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
+  openNativeAfcUploader, type BundleUploader,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -2622,6 +2624,8 @@ async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
   }
 }
 
+const UPLOAD_STREAMS = 3
+
 function machOTooLarge(error: unknown, appPath: string): unknown {
   if (!(error instanceof MachOTooLargeError)) return error
   return new StepError("install.machOTooLarge", {
@@ -2690,140 +2694,151 @@ export const installStep: StepDefinition = {
     const app = appInfoAt(unpacked.appPath)
     ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
 
-    ctx.progress?.({ phase: "portal", fraction: installFraction("portal", null), key: "install.phase.portal" })
-
-    // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
-    // only place in the flow that spends the account's quota.
-    const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-    const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
-    if (client === null) throw new StepError("identity.noSession", { email })
-
-    const identifier = `${app.identifier}.${teamId}`
-    const registration = await client.ensureDeviceRegistered(teamId, deviceName, udid)
-    ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
-
-    const listing = await client.listAppIds(teamId)
-    saveAppIdQuota(email, {
-      used: listing.appIds.length,
-      total: listing.maxQuantity ?? 10,
-      updatedAt: new Date().toISOString(),
-    })
-    const known = listing.appIds.find(appId => appId.identifier === identifier)
-    let appId = known ?? await client.addAppId(teamId, identifier, app.name)
-    ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
-
-    // The App Group, registered and assigned before the profile is cut: a profile only grants
-    // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
-    // data in a group crashes on launch without it.
-    const guest = carriesSideStoreGuest(unpacked.appPath)
-    const groupIdentifier = appGroupIdentifier(identifier, teamId, guest)
-    const group = await client.ensureAppGroup(teamId, app.name, groupIdentifier)
-    ctx.say("install.appGroup", { identifier: group.identifier })
-    appId = await client.ensureAppGroupCapability(teamId, appId)
-    await client.assignAppGroup(teamId, group, appId.appIdId)
-    ctx.say("install.appGroupAssigned", { appId: appId.identifier })
-
-    const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
-    const profile = parseProvisioningProfile(reply.encodedProfile)
-    ctx.say("install.profile", { name: profile.name ?? reply.filename })
-    // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
-    const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
-    if (!granted.includes(group.identifier)) {
-      ctx.say("install.appGroupNotGranted", {
-        identifier: group.identifier, granted: granted.join(", ") || "none",
-      }, "warn")
-    }
-    const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, guest)
-    // What the signature will claim, next to what the profile grants: an install that fails with
-    // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
-    reportEntitlements(ctx, profile, identifier)
-    if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
-      // The profile is the device's own account of who may run this app, so this is worth saying
-      // before the device has to say it.
-      ctx.say("install.profileWithoutDevice", { udid }, "warn")
-    }
-
-    // 4. sign it, with the certificate that belongs to the key this account already has.
-    const { key, jwk } = await loadOrCreateSigningKey(email)
-    const identity = await ensureSigningIdentity(client, teamId, key, {
-      onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
-    })
-    ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
-      name: certificateLabel(identity.certificate),
-    })
-    // What the archives this step hands over are protected with: AltStore-family apps expect the
-    // certificate's machine id, and the file carries whatever this is either way.
-    const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
-    const chain = profile.developerCertificates.filter(certificate =>
-      !sameBytes(certificate, identity.certificateDer))
-    ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
-    const bundleTotal = countBundles(unpacked.appPath)
-    let bundlesSigned = 0
-    const reportSigning = () => ctx.progress?.({
-      phase: "sign",
-      fraction: installFraction("sign", bundlesSigned / bundleTotal),
-      key: "install.phase.sign",
-      params: { done: bundlesSigned, total: bundleTotal },
-    })
-    reportSigning()
-    await yieldToRuntime()
-    const signed = await signBundle(unpacked.appPath, {
-      profile,
-      certificate: identity.certificateDer,
-      // The profile carries the chain the device checks the signature against — this one has the
-      // developer certificate and the WWDR intermediate — and the reference signer puts the whole
-      // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
-      // included. Ours used to carry the leaf alone.
-      chain,
-      privateKey: key,
-      identifier,
-      altAppGroups,
-      onBundle: async (path, bundleIdentifier) => {
-        ctx.say("install.signedBundle", {
-          path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
-          identifier: bundleIdentifier,
-        })
-        bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
-        reportSigning()
-        await yieldToRuntime()
-      },
-    }).catch((error: unknown) => { throw machOTooLarge(error, unpacked.appPath) })
-    ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
-
-    // 5. the tunnel, then the two services an install uses: AFC to stage the bundle and
-    // installation_proxy to ask for it to be installed.
     ctx.say("install.connecting", { address })
     const device = await openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
+    let stager: BundleStager | null = null
     try {
-      const uploader = await openNativeAfcUploader(device)
-      const installer = await InstallationProxy.connect(
-        await device.open(SERVICES.installationProxy), "installer")
-
-      let lastDecile = -1
       const meter = new RateMeter()
-      const deployed = await deployBundle(unpacked.appPath, uploader, installer, {
+      let foreground: ForegroundTask | null = { key: "install.phase.portal" }
+      let sent = 0
+      let planned = 0
+      let lastDecile = -1
+      const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
+      const uploaders: BundleUploader[] = []
+      for (let stream = 0; stream < UPLOAD_STREAMS; stream++) uploaders.push(await openNativeAfcUploader(device))
+      stager = await BundleStager.open(unpacked.appPath, uploaders, {
         bundleName: unpacked.bundleName,
-        onUpload: (file, sent, total) => {
-          meter.sample(sent)
-          ctx.progress?.(uploadProgress(sent, total, meter, ctx.t))
-          // One line per tenth: enough to see it moving, not enough to bury the log.
+        onUpload: (file, done, total) => {
+          sent = done
+          planned = total
+          meter.sample(done)
+          reportTransfer()
           if (total <= 0) return
-          const decile = Math.floor((sent / total) * 10)
+          const decile = Math.floor((done / total) * 10)
           if (decile === lastDecile) return
           lastDecile = decile
           ctx.say("install.progress", { percent: decile * 10, phase: file })
         },
-        onInstall: (status, percent) => {
+      })
+      stager.stage(untouchedBySigning(unpacked.appPath))
+      reportTransfer()
+
+      // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
+      // only place in the flow that spends the account's quota.
+      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+      const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
+      if (client === null) throw new StepError("identity.noSession", { email })
+
+      const identifier = `${app.identifier}.${teamId}`
+      const registration = await client.ensureDeviceRegistered(teamId, deviceName, udid)
+      ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
+
+      const listing = await client.listAppIds(teamId)
+      saveAppIdQuota(email, {
+        used: listing.appIds.length,
+        total: listing.maxQuantity ?? 10,
+        updatedAt: new Date().toISOString(),
+      })
+      const known = listing.appIds.find(appId => appId.identifier === identifier)
+      let appId = known ?? await client.addAppId(teamId, identifier, app.name)
+      ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
+
+      // The App Group, registered and assigned before the profile is cut: a profile only grants
+      // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
+      // data in a group crashes on launch without it.
+      const guest = carriesSideStoreGuest(unpacked.appPath)
+      const groupIdentifier = appGroupIdentifier(identifier, teamId, guest)
+      const group = await client.ensureAppGroup(teamId, app.name, groupIdentifier)
+      ctx.say("install.appGroup", { identifier: group.identifier })
+      appId = await client.ensureAppGroupCapability(teamId, appId)
+      await client.assignAppGroup(teamId, group, appId.appIdId)
+      ctx.say("install.appGroupAssigned", { appId: appId.identifier })
+
+      const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
+      const profile = parseProvisioningProfile(reply.encodedProfile)
+      ctx.say("install.profile", { name: profile.name ?? reply.filename })
+      // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
+      const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
+      if (!granted.includes(group.identifier)) {
+        ctx.say("install.appGroupNotGranted", {
+          identifier: group.identifier, granted: granted.join(", ") || "none",
+        }, "warn")
+      }
+      const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, guest)
+      // What the signature will claim, next to what the profile grants: an install that fails with
+      // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
+      reportEntitlements(ctx, profile, identifier)
+      if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
+        // The profile is the device's own account of who may run this app, so this is worth saying
+        // before the device has to say it.
+        ctx.say("install.profileWithoutDevice", { udid }, "warn")
+      }
+
+      // 4. sign it, with the certificate that belongs to the key this account already has.
+      const { key, jwk } = await loadOrCreateSigningKey(email)
+      const identity = await ensureSigningIdentity(client, teamId, key, {
+        onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
+      })
+      ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
+        name: certificateLabel(identity.certificate),
+      })
+      // What the archives this step hands over are protected with: AltStore-family apps expect the
+      // certificate's machine id, and the file carries whatever this is either way.
+      const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
+      const chain = profile.developerCertificates.filter(certificate =>
+        !sameBytes(certificate, identity.certificateDer))
+      ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
+      const bundleTotal = countBundles(unpacked.appPath)
+      let bundlesSigned = 0
+      const reportSigning = () => {
+        foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
+        reportTransfer()
+      }
+      reportSigning()
+      await yieldToRuntime()
+      const signed = await signBundle(unpacked.appPath, {
+        profile,
+        certificate: identity.certificateDer,
+        // The profile carries the chain the device checks the signature against — this one has the
+        // developer certificate and the WWDR intermediate — and the reference signer puts the whole
+        // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
+        // included. Ours used to carry the leaf alone.
+        chain,
+        privateKey: key,
+        identifier,
+        altAppGroups,
+        onBundle: async (path, bundleIdentifier) => {
+          ctx.say("install.signedBundle", {
+            path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
+            identifier: bundleIdentifier,
+          })
+          bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
+          reportSigning()
+          await yieldToRuntime()
+        },
+      }).catch((error: unknown) => { throw machOTooLarge(error, unpacked.appPath) })
+      ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
+      foreground = null
+      reportTransfer()
+
+      const staged = await stager.finish()
+      await stager.close()
+      stager = null
+      const installer = await InstallationProxy.connect(
+        await device.open(SERVICES.installationProxy), "installer")
+      await installer.install(staged.stagingPath, {
+        onProgress: progress => {
+          const percent = progress.percent ?? null
           ctx.progress?.({
             phase: "device",
             fraction: installFraction("device", percent === null ? null : percent / 100),
             key: "install.phase.device",
             params: { percent: percent ?? 0 },
           })
-          ctx.say("install.progress", { percent: percent ?? 0, phase: status })
+          ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
         },
       })
-      ctx.say("install.installed", { bundle: unpacked.bundleName, files: deployed.files })
+      ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
       // group that App ID holds. Nothing reads the device for that — this is the record.
@@ -2843,7 +2858,6 @@ export const installStep: StepDefinition = {
 
       // Both services are done with, and a tunnel allows four connections at a time: the container
       // writes below open one each.
-      await uploader.close()
       await installer.disconnect()
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
@@ -2861,25 +2875,26 @@ export const installStep: StepDefinition = {
         anisette: client.anisette.identity,
         importsSideconfSilently,
       }, guest)
-    } finally {
-      await device.close()
-    }
 
-    // What the finished run's popup names, which outlives this line.
-    Storage.set("install.name", app.name)
-    Storage.set("install.version", app.version)
-    // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
-    // afterwards instead: the popup that ends the run carries the URL its scheme takes.
-    if (isLiveContainer(app.identifier)) {
-      const p12 = buildPkcs12({
-        certificateDer: identity.certificateDer,
-        jwk,
-        password: certificatePassword,
-      })
-      Storage.set(CERTIFICATE_KEY, certificatePushURL(p12, certificatePassword))
-      ctx.say("install.certificateReady", { app: app.name })
-    } else {
-      Storage.remove(CERTIFICATE_KEY)
+      // What the finished run's popup names, which outlives this line.
+      Storage.set("install.name", app.name)
+      Storage.set("install.version", app.version)
+      // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
+      // afterwards instead: the popup that ends the run carries the URL its scheme takes.
+      if (isLiveContainer(app.identifier)) {
+        const p12 = buildPkcs12({
+          certificateDer: identity.certificateDer,
+          jwk,
+          password: certificatePassword,
+        })
+        Storage.set(CERTIFICATE_KEY, certificatePushURL(p12, certificatePassword))
+        ctx.say("install.certificateReady", { app: app.name })
+      } else {
+        Storage.remove(CERTIFICATE_KEY)
+      }
+    } finally {
+      if (stager !== null) await stager.close()
+      await device.close()
     }
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
     // The original app's own guide ends here, and it is not decoration: iOS opens no

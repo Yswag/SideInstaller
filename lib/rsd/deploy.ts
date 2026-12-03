@@ -1,13 +1,6 @@
-// Getting a signed bundle onto the device: enumerate it, stream it into `/PublicStaging`, then ask
-// `installation_proxy` to install it.
-//
-// The upload is deliberately file-at-a-time rather than "read the whole tree into memory and send
-// it": a signed app is tens of megabytes, and the runtime's own byte reader returns an ArrayBuffer
-// per call, so holding them all would be the one place this project could exhaust memory.
 import { joinRemote } from "./afc"
-import type { InstallationProxy } from "./installation"
-import type { BundleUploader } from "./uploader"
 import { stagingPath } from "./installation"
+import type { BundleUploader } from "./uploader"
 
 function fs(): any {
   const manager: any = (globalThis as any).FileManager
@@ -15,22 +8,25 @@ function fs(): any {
   return manager
 }
 
+export interface BundleFile {
+  path: string
+  bytes: number
+  stamp: string
+}
+
 export interface BundleContents {
-  /** Files, relative paths, with their sizes. */
-  files: Array<{ path: string, bytes: number }>
-  /** Directories, relative paths. */
+  files: BundleFile[]
   directories: string[]
   totalBytes: number
 }
 
-/**
- * Walks a bundle and describes it without reading it.
- *
- * Sizes come from `statSync` so the progress total is known before anything is read.
- */
+function stampOf(stat: any): string {
+  return `${Number(stat.size ?? 0)}:${Number(stat.modificationDate ?? 0)}`
+}
+
 export function describeBundle(root: string): BundleContents {
   const manager = fs()
-  const files: BundleContents["files"] = []
+  const files: BundleFile[] = []
   const directories: string[] = []
   let totalBytes = 0
 
@@ -46,9 +42,10 @@ export function describeBundle(root: string): BundleContents {
         walk(child)
         continue
       }
-      const size = Number(manager.statSync(childAbsolute).size ?? 0)
+      const stat = manager.statSync(childAbsolute)
+      const size = Number(stat.size ?? 0)
       totalBytes += size
-      files.push({ path: child, bytes: size })
+      files.push({ path: child, bytes: size, stamp: stampOf(stat) })
     }
   }
   walk("")
@@ -56,72 +53,174 @@ export function describeBundle(root: string): BundleContents {
   return { files, directories, totalBytes }
 }
 
-export interface DeployOptions {
-  /**
-   * The bundle's FILE NAME under `/PublicStaging`, extension included: `"SideStore.app"` stages to
-   * `/PublicStaging/SideStore.app`. The extension is not added for you, because a nested bundle
-   * can be a `.appex` or a `.framework` and guessing which would be wrong half the time.
-   */
+export interface StagerOptions {
   bundleName: string
   onUpload?: (file: string, sent: number, total: number) => void
-  onInstall?: (status: string, percent: number | null) => void
 }
 
-export interface DeployResult {
+export interface StagedBundle {
   stagingPath: string
   files: number
   bytes: number
 }
 
-/**
- * Uploads a signed bundle and installs it.
- *
- * `install` is only called after every byte has landed, because `installation_proxy` copies from
- * `/PublicStaging` itself: a partial tree would install a truncated app, and the device reports
- * that as an unhelpful "package could not be found".
- */
-export async function deployBundle(
-  appPath: string,
-  uploader: BundleUploader,
-  installer: InstallationProxy,
-  options: DeployOptions,
-): Promise<DeployResult> {
-  const contents = describeBundle(appPath)
-  const remote = stagingPath(options.bundleName)
-
-  // The staging directory itself, before anything goes into it. `describeBundle` lists only what is
-  // *inside* the bundle, and a nested `mkdir` does not create its parents, so without this line every
-  // file is opened in a directory that does not exist. Upstream creates exactly this one, and nothing
-  // else (isideload's `install.rs`, `ensure_public_staging` in idevice).
-  //
-  // An earlier run's tree is removed first rather than overwritten file by file: a half-uploaded
-  // bundle left behind would be installed as a truncated app.
-  if (await uploader.exists(remote)) await uploader.removeTree(remote)
-  await uploader.makeDirectory(remote)
-
-  const directories = contents.directories.slice().sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))
-  for (const directory of directories) await uploader.makeDirectory(joinRemote(remote, directory))
-
-  let uploaded = 0
-  for (const file of contents.files) {
-    const sent = await uploader.uploadFile(`${appPath}/${file.path}`, joinRemote(remote, file.path),
-      bytes => options.onUpload?.(file.path, uploaded + bytes, contents.totalBytes))
-    if (sent !== file.bytes) {
-      throw new Error(`deploy: ${file.path} went up as ${sent} bytes, expected ${file.bytes}`)
-    }
-    uploaded += sent
-    options.onUpload?.(file.path, uploaded, contents.totalBytes)
-  }
-
-  await installer.install(remote, {
-    onProgress: progress => {
-      options.onInstall?.(progress.status, progress.percent ?? null)
-    },
-  })
-
-  return { stagingPath: remote, files: contents.files.length, bytes: uploaded }
+interface Job {
+  file: BundleFile
+  replace: boolean
+  strict: boolean
 }
 
-function depth(path: string): number {
-  return path.split("/").filter(part => part.length > 0).length
+export class BundleStager {
+  private readonly queue: Job[] = []
+  private readonly idle: BundleUploader[]
+  private readonly uploaded = new Map<string, string>()
+  private readonly directories = new Map<string, Promise<void>>()
+  private readonly inFlight = new Map<string, number>()
+  private readonly waiters: Array<{ resolve: () => void, reject: (error: unknown) => void }> = []
+  private failure: unknown = null
+  private sentBytes = 0
+  private plannedBytes: number
+
+  private constructor(
+    private readonly appPath: string,
+    readonly stagingPath: string,
+    private readonly uploaders: BundleUploader[],
+    private readonly options: StagerOptions,
+  ) {
+    this.idle = uploaders.slice()
+    this.plannedBytes = describeBundle(appPath).totalBytes
+  }
+
+  static async open(appPath: string, uploaders: BundleUploader[], options: StagerOptions): Promise<BundleStager> {
+    if (uploaders.length === 0) throw new Error("deploy: no uploader to stage with")
+    const remote = stagingPath(options.bundleName)
+    const first = uploaders[0]
+    if (await first.exists(remote)) await first.removeTree(remote)
+    await first.makeDirectory(remote)
+    const stager = new BundleStager(appPath, remote, uploaders, options)
+    stager.directories.set("", Promise.resolve())
+    return stager
+  }
+
+  stage(include: (relative: string) => boolean): void {
+    for (const file of describeBundle(this.appPath).files) {
+      if (include(file.path)) this.enqueue({ file, replace: false, strict: false })
+    }
+  }
+
+  async finish(): Promise<StagedBundle> {
+    await this.drain()
+    const final = describeBundle(this.appPath)
+    this.plannedBytes = final.totalBytes
+    const present = new Set(final.files.map(file => file.path))
+
+    for (const path of [...this.uploaded.keys()]) {
+      if (present.has(path)) continue
+      await removeIfPresent(this.uploaders[0], joinRemote(this.stagingPath, path))
+      this.uploaded.delete(path)
+    }
+    for (const directory of final.directories) await this.ensureDirectory(this.uploaders[0], directory)
+    for (const file of final.files) {
+      const sent = this.uploaded.get(file.path)
+      if (sent === file.stamp) continue
+      this.enqueue({ file, replace: sent !== undefined, strict: true })
+    }
+    await this.drain()
+
+    return { stagingPath: this.stagingPath, files: final.files.length, bytes: final.totalBytes }
+  }
+
+  async close(): Promise<void> {
+    for (const uploader of this.uploaders) {
+      try { await uploader.close() } catch { }
+    }
+  }
+
+  private enqueue(job: Job): void {
+    const at = this.queue.findIndex(queued => queued.file.bytes < job.file.bytes)
+    if (at === -1) this.queue.push(job)
+    else this.queue.splice(at, 0, job)
+    this.pump()
+  }
+
+  private pump(): void {
+    while (this.failure === null && this.idle.length > 0 && this.queue.length > 0) {
+      const uploader = this.idle.pop()!
+      const job = this.queue.shift()!
+      void this.run(uploader, job)
+    }
+    this.settle()
+  }
+
+  private async run(uploader: BundleUploader, job: Job): Promise<void> {
+    const { file } = job
+    const remote = joinRemote(this.stagingPath, file.path)
+    this.inFlight.set(file.path, 0)
+    try {
+      await this.ensureDirectory(uploader, parentOf(file.path))
+      if (job.replace) await removeIfPresent(uploader, remote)
+      const sent = await uploader.uploadFile(`${this.appPath}/${file.path}`, remote, bytes => {
+        this.inFlight.set(file.path, bytes)
+        this.report(file.path)
+      })
+      if (sent !== file.bytes && job.strict) {
+        throw new Error(`deploy: ${file.path} went up as ${sent} bytes, expected ${file.bytes}`)
+      }
+      this.uploaded.set(file.path, sent === file.bytes ? file.stamp : "")
+      this.sentBytes += sent
+    } catch (error) {
+      if (job.strict) {
+        if (this.failure === null) this.failure = error
+      } else {
+        this.uploaded.set(file.path, "")
+      }
+    } finally {
+      this.inFlight.delete(file.path)
+      this.idle.push(uploader)
+      this.report(file.path)
+      this.pump()
+    }
+  }
+
+  private ensureDirectory(uploader: BundleUploader, relative: string): Promise<void> {
+    const known = this.directories.get(relative)
+    if (known !== undefined) return known
+    const made = this.ensureDirectory(uploader, parentOf(relative))
+      .then(() => uploader.makeDirectory(joinRemote(this.stagingPath, relative)))
+    this.directories.set(relative, made)
+    made.catch(() => this.directories.delete(relative))
+    return made
+  }
+
+  private report(file: string): void {
+    let sent = this.sentBytes
+    for (const bytes of this.inFlight.values()) sent += bytes
+    this.options.onUpload?.(file, Math.min(sent, this.plannedBytes), this.plannedBytes)
+  }
+
+  private drain(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject })
+      this.settle()
+    })
+  }
+
+  private settle(): void {
+    const busy = this.idle.length < this.uploaders.length
+    if (this.failure === null && (busy || this.queue.length > 0)) return
+    const waiters = this.waiters.splice(0)
+    for (const waiter of waiters) {
+      if (this.failure !== null) waiter.reject(this.failure)
+      else waiter.resolve()
+    }
+  }
+}
+
+async function removeIfPresent(uploader: BundleUploader, remote: string): Promise<void> {
+  if (await uploader.exists(remote)) await uploader.removeTree(remote)
+}
+
+function parentOf(path: string): string {
+  const at = path.lastIndexOf("/")
+  return at === -1 ? "" : path.slice(0, at)
 }

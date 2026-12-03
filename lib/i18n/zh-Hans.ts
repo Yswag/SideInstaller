@@ -407,6 +407,7 @@ export const zhHans: Catalog = {
   "install.phase.sign": "签名 {done} / {total}",
   "install.phase.upload": "上传 {done} / {total} MB",
   "install.phase.uploadRate": "上传 {done} / {total} MB · {speed} MB/s · 约 {eta}",
+  "install.phase.withUpload": "{task} · 已上传 {done} / {total} MB",
   "install.phase.device": "设备端安装 · {percent}%",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",

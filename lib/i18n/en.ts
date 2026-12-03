@@ -433,6 +433,7 @@ export const en = {
   "install.phase.sign": "Signing {done} / {total}",
   "install.phase.upload": "Uploading {done} / {total} MB",
   "install.phase.uploadRate": "Uploading {done} / {total} MB · {speed} MB/s · {eta} left",
+  "install.phase.withUpload": "{task} · {done} / {total} MB up",
   "install.phase.device": "Installing on the device · {percent}%",
   "duration.seconds": "{seconds}s",
   "duration.minutes": "{minutes}m {seconds}s",

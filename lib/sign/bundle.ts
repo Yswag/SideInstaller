@@ -175,6 +175,29 @@ export function inspectBundle(bundlePath: string): BundleLayout {
   return { executableName, ...collectResources(bundlePath, executableName) }
 }
 
+export function untouchedBySigning(bundlePath: string): (relative: string) => boolean {
+  const roots = new Map<string, string>()
+  const visit = (relative: string) => {
+    const absolute = relative === "" ? bundlePath : `${bundlePath}/${relative}`
+    const layout = inspectBundle(absolute)
+    roots.set(relative, layout.executableName)
+    for (const nested of layout.nested) visit(relative === "" ? nested : `${relative}/${nested}`)
+  }
+  visit("")
+  const deepest = [...roots.keys()].sort((a, b) => b.length - a.length)
+
+  return relative => {
+    if (relative.endsWith(".dylib")) return false
+    const root = deepest.find(candidate => candidate === "" || relative.startsWith(`${candidate}/`)) ?? ""
+    const inner = root === "" ? relative : relative.slice(root.length + 1)
+    return inner !== "Info.plist"
+      && inner !== "embedded.mobileprovision"
+      && inner !== roots.get(root)
+      && inner !== "CodeResources"
+      && !inner.startsWith("_CodeSignature/")
+  }
+}
+
 async function digestResources(bundlePath: string, paths: string[]): Promise<ResourceEntry[]> {
   const entries: ResourceEntry[] = []
   for (const path of paths) {

@@ -407,6 +407,7 @@ export const zhHant: Catalog = {
   "install.phase.sign": "簽名 {done} / {total}",
   "install.phase.upload": "上傳 {done} / {total} MB",
   "install.phase.uploadRate": "上傳 {done} / {total} MB · {speed} MB/s · 約 {eta}",
+  "install.phase.withUpload": "{task} · 已上傳 {done} / {total} MB",
   "install.phase.device": "手機端安裝 · {percent}%",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",

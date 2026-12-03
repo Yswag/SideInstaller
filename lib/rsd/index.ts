@@ -40,6 +40,6 @@ export {
 } from "./pairing"
 
 // Deploy & install
-export { deployBundle, describeBundle } from "./deploy"
+export { BundleStager, describeBundle, type StagedBundle } from "./deploy"
 export { afcUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath } from "./installation"
