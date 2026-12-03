@@ -4,8 +4,8 @@
 // The upload is deliberately file-at-a-time rather than "read the whole tree into memory and send
 // it": a signed app is tens of megabytes, and the runtime's own byte reader returns an ArrayBuffer
 // per call, so holding them all would be the one place this project could exhaust memory.
-import type { Bytes } from "../util"
-import type { AfcClient, UploadOptions } from "./afc"
+import { readFileChunks } from "../util"
+import type { AfcClient, UploadFile, UploadOptions } from "./afc"
 import { uploadTree } from "./afc"
 import type { InstallationProxy } from "./installation"
 import { stagingPath } from "./installation"
@@ -18,7 +18,7 @@ function fs(): any {
 
 export interface BundleContents {
   /** Files, relative paths, each read lazily. */
-  files: Array<{ path: string, bytes: number, read: () => Promise<Bytes> }>
+  files: UploadFile[]
   /** Directories, relative paths. */
   directories: string[]
   totalBytes: number
@@ -49,14 +49,7 @@ export function describeBundle(root: string): BundleContents {
       }
       const size = Number(manager.statSync(childAbsolute).size ?? 0)
       totalBytes += size
-      files.push({
-        path: child,
-        bytes: size,
-        read: async () => {
-          const raw = manager.readAsBytesSync(childAbsolute)
-          return raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
-        },
-      })
+      files.push({ path: child, bytes: size, chunks: () => readFileChunks(childAbsolute) })
     }
   }
   walk("")

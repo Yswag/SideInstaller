@@ -334,6 +334,12 @@ export interface UploadProgress {
   totalBytes: number
 }
 
+export interface UploadFile {
+  path: string
+  bytes: number
+  chunks: () => Iterable<Bytes>
+}
+
 export interface UploadOptions {
   /** Called after each file finishes. */
   onProgress?: (progress: UploadProgress) => void
@@ -352,7 +358,7 @@ export interface UploadOptions {
 export async function uploadTree(
   client: AfcClient,
   remoteRoot: string,
-  files: Array<{ path: string, bytes: number, read: () => Promise<Bytes> }>,
+  files: UploadFile[],
   directories: string[],
   options: UploadOptions = {},
 ): Promise<{ files: number, bytes: number }> {
@@ -371,14 +377,16 @@ export async function uploadTree(
     const remote = joinRemote(remoteRoot, file.path)
     const handle = await client.open(remote, AFC_MODE.WrOnly)
     try {
-      const bytes = await file.read()
-      try {
-        await client.write(handle, bytes)
-      } catch (error) {
-        // The size is the first thing to suspect when a write fails on a real device: the transport
-        // caps a single write, and a file under that cap did get through where the next one did not.
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(`afc: writing ${remote} (${bytes.length} bytes) failed: ${message}`)
+      let written = 0
+      for (const chunk of file.chunks()) {
+        try {
+          await client.write(handle, chunk)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          throw new Error(
+            `afc: writing ${remote} (${chunk.length} bytes at ${written} of ${file.bytes}) failed: ${message}`)
+        }
+        written += chunk.length
       }
     } finally {
       // The close is what commits, so it happens even if the write threw — a half-written file

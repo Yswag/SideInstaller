@@ -2717,7 +2717,7 @@ export const installStep: StepDefinition = {
     const chain = profile.developerCertificates.filter(certificate =>
       !sameBytes(certificate, identity.certificateDer))
     ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
-    const signed = signBundle(unpacked.appPath, {
+    const signed = await signBundle(unpacked.appPath, {
       profile,
       certificate: identity.certificateDer,
       // The profile carries the chain the device checks the signature against — this one has the

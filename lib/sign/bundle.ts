@@ -10,7 +10,7 @@
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
-import { asDict, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
+import { asDict, digestBytes, digestFile, equal, parsePlist, str, writeXml, type PlistDict } from "../util"
 import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
 import { MachO, MH_FILE_TYPE, buildFatBinary, fatBinary, CPU_TYPE_ARM64 } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
@@ -93,7 +93,7 @@ export interface BundleLayout {
   /** The executable, named by `CFBundleExecutable`. */
   executableName: string
   /** Resource files, relative paths, excluding the executable, `_CodeSignature`, and nested bundles. */
-  resources: ResourceEntry[]
+  resources: string[]
   /** Nested bundle directories, relative paths. Signed first, and NOT listed in the envelope. */
   nested: string[]
   /** `.dylib` files anywhere in the bundle, relative paths: signed on their own, and sealed too. */
@@ -116,12 +116,12 @@ export interface BundleLayout {
  * an ordinary directory, so its files are sealed by the host's envelope.
  */
 export function collectResources(bundlePath: string, executableName: string): {
-  resources: ResourceEntry[]
+  resources: string[]
   nested: string[]
   libraries: string[]
 } {
   const manager = fs()
-  const resources: ResourceEntry[] = []
+  const resources: string[] = []
   const nested: string[] = []
   const libraries: string[] = []
 
@@ -145,12 +145,12 @@ export function collectResources(bundlePath: string, executableName: string): {
       // A `.dylib` is signed in its own right AND sealed as a resource — the reference signer's
       // `should_hash_resource` only exempts files *inside* a nested bundle, not the dylib itself.
       if (name.endsWith(".dylib")) libraries.push(childRelative)
-      resources.push({ path: childRelative, bytes: readBytes(`${bundlePath}/${childRelative}`) })
+      resources.push(childRelative)
     }
   }
   walk("", "")
 
-  resources.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  resources.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   nested.sort()
   libraries.sort()
   return { resources, nested, libraries }
@@ -164,6 +164,14 @@ export function inspectBundle(bundlePath: string): BundleLayout {
     throw new BundleError(`${bundlePath}/Info.plist has no CFBundleExecutable`)
   }
   return { executableName, ...collectResources(bundlePath, executableName) }
+}
+
+async function digestResources(bundlePath: string, paths: string[]): Promise<ResourceEntry[]> {
+  const entries: ResourceEntry[] = []
+  for (const path of paths) {
+    entries.push({ path, digests: await digestFile(`${bundlePath}/${path}`) })
+  }
+  return entries
 }
 
 export interface SignBundleOptions {
@@ -216,8 +224,8 @@ export interface SignedBundle {
  *   * a `.dylib` — signed on its own, under its own file name;
  *   * and every nested bundle's files, executable and envelope are sealed into its host's envelope.
  */
-export function signBundle(bundlePath: string, options: SignBundleOptions): SignedBundle {
-  return signOne(bundlePath, options, null).signed
+export async function signBundle(bundlePath: string, options: SignBundleOptions): Promise<SignedBundle> {
+  return (await signOne(bundlePath, options, null)).signed
 }
 
 /** A signed bundle, plus what it contributes to the envelope of the bundle holding it. */
@@ -237,11 +245,11 @@ interface HostContext {
   profile: Bytes
 }
 
-function signOne(
+async function signOne(
   bundlePath: string,
   options: SignBundleOptions,
   host: HostContext | null,
-): SignedBundleResult {
+): Promise<SignedBundleResult> {
   // The executable name and the nested bundles come from the Info.plist as it is now; the
   // resource list is gathered AFTER the writes below, because the envelope has to seal the bytes
   // that will actually be in the bundle.
@@ -288,10 +296,12 @@ function signOne(
 
   // 1. nested bundles first, so the outer envelope sees their final bytes. Each is told what its
   // host was before this run, which is what it derives its own identifier from.
-  const childResults = nestedBefore.map(relative =>
-    signOne(`${bundlePath}/${relative}`, options, {
+  const childResults: SignedBundleResult[] = []
+  for (const relative of nestedBefore) {
+    childResults.push(await signOne(`${bundlePath}/${relative}`, options, {
       identifierBefore: wasIdentifier, profile,
     }))
+  }
   const nested: SignedBundle[] = childResults.map(result => result.signed)
 
   // 2. the `.dylib` files, which are signed in their own right.
@@ -313,14 +323,15 @@ function signOne(
   // earlier signer left in `_CodeSignature` goes first: a stray `ResourceRules.plist` would survive
   // unsealed, and a device reads that as a sealed resource gone missing.
   const infoBytes = readBytes(`${bundlePath}/Info.plist`)
-  const layout = collectResources(bundlePath, executableName)
+  const resources = await digestResources(
+    bundlePath, collectResources(bundlePath, executableName).resources)
   // A nested bundle's files are sealed one by one, re-rooted under this bundle, and so are its
   // executable and its own envelope. The reference signer's `merge_sub_bundle_resources` does
   // exactly this; leaving them out was this project's own guess, and it was wrong.
-  const sealed: ResourceEntry[] = [...layout.resources]
+  const sealed: ResourceEntry[] = [...resources]
   childResults.forEach((result, index) => {
     for (const entry of result.contributions) {
-      sealed.push({ path: `${nestedBefore[index]}/${entry.path}`, bytes: entry.bytes })
+      sealed.push({ path: `${nestedBefore[index]}/${entry.path}`, digests: entry.digests })
     }
   })
   const envelope = buildCodeResources(sealed)
@@ -348,9 +359,9 @@ function signOne(
 
   // What this bundle gives the envelope of the bundle it sits in.
   const contributions: ResourceEntry[] = [
-    ...layout.resources,
-    { path: executableName, bytes: readBytes(executablePath) },
-    { path: `${CODE_SIGNATURE_DIR}/CodeResources`, bytes: envelopeBytes },
+    ...resources,
+    { path: executableName, digests: await digestFile(executablePath) },
+    { path: `${CODE_SIGNATURE_DIR}/CodeResources`, digests: digestBytes(envelopeBytes) },
   ]
 
   return {

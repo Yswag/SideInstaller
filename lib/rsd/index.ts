@@ -13,7 +13,7 @@ export { RsdClient, requireService, toPlain, type RsdHandshake, type RsdService 
 export { RemoteXpcSession } from "./remote-xpc"
 
 // AFC — file transfer
-export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo } from "./afc"
+export { AfcClient, AFC_ERROR, uploadTree, parseFileInfo, type UploadFile } from "./afc"
 
 // misagent — the device's provisioning profiles, which a refresh replaces
 export { MisagentClient } from "./misagent"

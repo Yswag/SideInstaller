@@ -8,8 +8,7 @@
 //     envelope lists `Info.plist` in `files` but not in `files2`;
 //   - the envelope is sealed into CodeDirectory slot 3, and `Info.plist` into slot 1. The
 //     Apple-signed framework does both; the zsign-signed app in the same IPA does neither.
-import type { Bytes } from "../util"
-import { sha1, sha256 } from "../util"
+import type { Bytes, FileDigests } from "../util"
 import { PlistReal, plistNumber, type PlistDict, type PlistValue } from "../util"
 
 /**
@@ -95,7 +94,7 @@ export function verdictFor(table: "rules" | "rules2", path: string): RuleVerdict
 export interface ResourceEntry {
   /** Path relative to the bundle, e.g. `Frameworks/A.framework/A` or `Assets.car`. */
   path: string
-  bytes: Bytes
+  digests: FileDigests
 }
 
 export interface CodeResourcesResult {
@@ -143,10 +142,10 @@ export function buildCodeResources(entries: ResourceEntry[]): CodeResourcesResul
       // An optional file is one the bundle may legitimately not have at run time (a localization,
       // say), so its digest is advisory: a dictionary with `optional` set, as in the reference
       // signer's `insert_hash`.
-      files[entry.path] = { hash: sha1(entry.bytes), optional: true }
+      files[entry.path] = { hash: entry.digests.sha1, optional: true }
       hashed++
     } else {
-      files[entry.path] = sha1(entry.bytes)
+      files[entry.path] = entry.digests.sha1
       hashed++
     }
 
@@ -155,12 +154,12 @@ export function buildCodeResources(entries: ResourceEntry[]): CodeResourcesResul
     if (inFiles2 === "omit") {
       omittedFromFiles2.push(entry.path)
     } else if (inFiles2 === "optional") {
-      files2[entry.path] = { hash: sha1(entry.bytes), hash2: sha256(entry.bytes), optional: true }
+      files2[entry.path] = { hash: entry.digests.sha1, hash2: entry.digests.sha256, optional: true }
       hashed2++
     } else {
       // Both digests: the reference signer writes `hash` alongside `hash2` in every entry, and a
       // reader on an older system reads the SHA-1 one.
-      files2[entry.path] = { hash: sha1(entry.bytes), hash2: sha256(entry.bytes) }
+      files2[entry.path] = { hash: entry.digests.sha1, hash2: entry.digests.sha256 }
       hashed2++
     }
   }
