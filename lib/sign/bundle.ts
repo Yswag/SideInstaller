@@ -10,7 +10,7 @@
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
-import { asDict, digestBytes, digestFile, equal, fileSize, parsePlist, str, writeXml, type PlistDict } from "../util"
+import { asDict, digestBytes, digestFile, equal, fileSize, parsePlist, str, writeXml, WHOLE_READ_LIMIT, type PlistDict } from "../util"
 import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
 import { MachO, MH_FILE_TYPE, buildFatBinary, fatBinary, CPU_TYPE_ARM64 } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
@@ -42,7 +42,7 @@ export class BundleError extends Error {
   }
 }
 
-export const MACHO_READ_LIMIT = 1024 * 1024 * 1024
+export const MACHO_READ_LIMIT = WHOLE_READ_LIMIT
 
 export class MachOTooLargeError extends BundleError {
   constructor(readonly path: string, readonly bytes: number) {
