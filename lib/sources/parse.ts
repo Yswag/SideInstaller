@@ -24,6 +24,7 @@ export interface SourceApp {
   description?: string
   iconURL?: string
   tint?: string
+  beta: boolean
   screenshots: Screenshot[]
   versions: SourceVersion[]
 }
@@ -63,6 +64,11 @@ function webURL(value: unknown): string | undefined {
   const candidate = text(value)
   if (candidate === undefined) return undefined
   return /^https?:\/\/[^\s/]+/i.test(candidate) ? candidate : undefined
+}
+
+function behindPatreon(url: string): boolean {
+  const host = /^https?:\/\/([^/?#:]+)/i.exec(url)?.[1].toLowerCase() ?? ""
+  return host === "patreon.com" || host.endsWith(".patreon.com")
 }
 
 function byteCount(value: unknown): number | undefined {
@@ -121,7 +127,7 @@ function versionOf(value: unknown): SourceVersion | undefined {
   if (!isObject(value)) return undefined
   const version = text(value.version)
   const downloadURL = webURL(value.downloadURL)
-  if (version === undefined || downloadURL === undefined) return undefined
+  if (version === undefined || downloadURL === undefined || behindPatreon(downloadURL)) return undefined
   const entry: SourceVersion = { version, downloadURL }
   const optional: Partial<SourceVersion> = {
     buildVersion: text(value.buildVersion),
@@ -164,6 +170,7 @@ function appOf(value: unknown): SourceApp | undefined {
     bundleIdentifier,
     name,
     developer: text(value.developerName) ?? "",
+    beta: value.beta === true,
     screenshots: screenshotsOf(value),
     versions,
   }
