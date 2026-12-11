@@ -6,6 +6,9 @@ import { createEngine, type Engine } from "../engine"
 // the engine is told nothing about how it is drawn.
 import { createPairingSurface } from "../../live_activity"
 import { t, subscribeToLocale } from "../i18n"
+import { sweepTemporary } from "../util"
+
+sweepTemporary()
 
 export const engine: Engine = createEngine({ t, surface: createPairingSurface() })
 

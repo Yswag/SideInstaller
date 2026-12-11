@@ -14,6 +14,7 @@ import {
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
 import { runFraction, type StepProgress } from "../progress"
+import { importedArchivePath } from "../util"
 import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./engine"
 import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
@@ -310,7 +311,7 @@ async function importIpa(): Promise<void> {
       await Dialog.alert(t("install.importWrongExtension", { name }))
       return
     }
-    const copy = `${FileManager.temporaryDirectory}/sideinstaller-import-${Date.now()}.ipa`
+    const copy = importedArchivePath(Date.now())
     await FileManager.copyFile(path, copy)
     const stat = FileManager.statSync(copy)
     if (stat.size <= 0) {

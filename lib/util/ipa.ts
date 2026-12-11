@@ -17,8 +17,73 @@ export interface UnpackedIpa {
 
 function fm(): any {
   const manager: any = (globalThis as any).FileManager
-  if (manager === undefined) throw new Error("unpackIpa: this build has no FileManager")
+  if (manager === undefined) throw new Error("ipas: this build has no FileManager")
   return manager
+}
+
+/** Everything this app writes under `tmp` lives here, so one sweep can reclaim all of it. */
+export function temporaryRoot(): string {
+  return `${fm().temporaryDirectory}/sideinstaller`
+}
+
+export function unpackDirectory(): string {
+  return `${temporaryRoot()}/unpack`
+}
+
+export function archiveDirectory(): string {
+  return `${temporaryRoot()}/ipa`
+}
+
+/** Where a downloaded archive lands. Same-named downloads replace each other. */
+export function archivePath(name: string): string {
+  const manager = fm()
+  const directory = archiveDirectory()
+  manager.createDirectorySync(directory, true)
+  return `${directory}/${name.replace(/^\/+/, "")}`
+}
+
+/** A private copy of an archive the person picked, which the install step then owns. */
+export function importedArchivePath(stamp: number): string {
+  return archivePath(`import-${stamp}.ipa`)
+}
+
+/** Drops the unpacked bundle; the archive it came from is left alone for a retry. */
+export function removeUnpackedDirectory(): void {
+  const manager = fm()
+  const directory = unpackDirectory()
+  if (manager.existsSync(directory)) manager.removeSync(directory)
+}
+
+const LEGACY_NAMES = [
+  "sideinstaller-install", "sideinstaller-describe-test", "sideinstaller-short-test",
+  "sideinstaller-stager-test", "sideinstaller-uploader-test.bin",
+]
+
+function legacyTemporaryPaths(manager: any): string[] {
+  const tmp = manager.temporaryDirectory
+  return (manager.readDirectorySync(tmp) as string[])
+    .filter(name => LEGACY_NAMES.includes(name) || /^sideinstaller-import-.+\.ipa$/.test(name))
+    .map(name => `${tmp}/${name}`)
+}
+
+/**
+ * Removes every temporary file this app owns, and reports how many it removed.
+ *
+ * Safe only while nothing is in flight: the archive an install is running on lives here too.
+ */
+export function sweepTemporary(): number {
+  const manager = fm()
+  const root = temporaryRoot()
+  let removed = 0
+  if (manager.existsSync(root)) {
+    removed += (manager.readDirectorySync(root, true) as string[]).length
+    manager.removeSync(root)
+  }
+  for (const path of legacyTemporaryPaths(manager)) {
+    manager.removeSync(path)
+    removed++
+  }
+  return removed
 }
 
 /** The `.app` directories directly under `Payload/`. A real IPA has exactly one. */

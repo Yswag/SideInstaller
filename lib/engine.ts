@@ -46,7 +46,7 @@ import { builtInReflectionAvailable, effectiveConnection } from "./connection"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
-import { asDict, parsePlist, str, unpackIpa, yieldToRuntime, type Bytes, type PlistDict } from "./util"
+import { asDict, archivePath, parsePlist, removeUnpackedDirectory, str, unpackDirectory, unpackIpa, yieldToRuntime, type Bytes, type PlistDict } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
   getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
@@ -2584,7 +2584,7 @@ export async function downloadIpa(url: string, ctx: EngineContext): Promise<Down
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.length === 0) throw new StepError("install.downloadedEmpty")
 
-  const path = `${manager.temporaryDirectory}/${url.split("/").pop() ?? "app.ipa"}`
+  const path = archivePath(url.split("/").pop() ?? "app.ipa")
   manager.writeAsBytesSync(path, bytes)
   return { path, bytes: bytes.length }
 }
@@ -2727,7 +2727,7 @@ export const installStep: StepDefinition = {
 
     // 2. unpack it, and learn what it calls itself.
     ctx.say("install.unpacking", { path: ipaPath })
-    const unpacked = await unpackIpa(ipaPath, `${manager.temporaryDirectory}/sideinstaller-install`)
+    const unpacked = await unpackIpa(ipaPath, unpackDirectory())
     const app = appInfoAt(unpacked.appPath)
     ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
 
@@ -2935,6 +2935,7 @@ export const installStep: StepDefinition = {
     } finally {
       if (stager !== null) await stager.close()
       await device.close()
+      removeUnpackedDirectory()
     }
     ctx.say("install.done", { name: app.name, version: app.version }, "ok")
     // The original app's own guide ends here, and it is not decoration: iOS opens no
