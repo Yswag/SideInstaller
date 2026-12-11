@@ -106,11 +106,18 @@ export interface EngineContext {
   /** Null when nothing draws the code; the step then only logs it. */
   surface: PairingCodeSurface | null
   /** Which build to install, resolved from the picker. Absent means this project's one default. */
-  build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null }
+  build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null } | { source: "source", target: SourceTarget }
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
   requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
+}
+
+export interface SourceTarget {
+  name: string
+  version: string
+  url: string
+  sha256?: string
 }
 
 /** The build the picker settled on. */
@@ -320,6 +327,7 @@ export class Engine {
   private selectionLoaded = false
   private source: InstallSource | "import" = "sideStore"
   private importedIpa: DownloadedIpa | null = null
+  private target: SourceTarget | null = null
   private channel: ReleaseChannel = "stable"
   private loadingCatalog: InstallSource | null = null
   private readonly picked = new Map<string, string>()
@@ -377,6 +385,7 @@ export class Engine {
 
   /** What the install step's title names, before its IPA has been unpacked. */
   private installTargetName(): string {
+    if (this.target !== null) return this.target.name
     if (this.source === "import") return this.importedName ?? this.t("install.import")
     return this.source === "sideStore" ? "SideStore" : "LiveContainer"
   }
@@ -429,8 +438,27 @@ export class Engine {
     return this.source
   }
 
+  get sourceTarget(): SourceTarget | null {
+    return this.target
+  }
+
+  setSourceTarget(target: SourceTarget | null) {
+    if (this.target === target) return
+    this.target = target
+    if (this.stateOf("install") !== "pending") this.reset("install")
+    this.notify()
+  }
+
   setInstallSource(source: InstallSource | "import") {
     this.loadSelection()
+    if (this.target !== null) {
+      this.target = null
+      if (this.source === source) {
+        if (this.stateOf("install") !== "pending") this.reset("install")
+        this.notify()
+        return
+      }
+    }
     if (this.source === source) return
     this.source = source
     Storage.set(SOURCE_KEY, source)
@@ -1398,9 +1426,11 @@ export class Engine {
       t: this.t,
       directory: this.directory,
       surface: this.surface,
-      build: this.installSource === "import"
-        ? { source: "import", ipa: this.importedIpa }
-        : { source: this.installSource, channel: this.releaseChannel, version: this.selectedVersion },
+      build: this.target !== null
+        ? { source: "source", target: this.target }
+        : this.installSource === "import"
+          ? { source: "import", ipa: this.importedIpa }
+          : { source: this.installSource, channel: this.releaseChannel, version: this.selectedVersion },
     }
   }
 
@@ -2585,7 +2615,7 @@ export interface DownloadedIpa {
  * The synchronous write is deliberate: `writeAsBytes` returns a promise, and an unawaited one writes
  * nothing at all (see `dev/test-sign.ts`), which would show up much later as an empty archive.
  */
-export async function downloadIpa(url: string, ctx: EngineContext): Promise<DownloadedIpa> {
+export async function downloadIpa(url: string, ctx: EngineContext, fileName?: string): Promise<DownloadedIpa> {
   const manager: any = (globalThis as any).FileManager
   if (manager === undefined) throw new StepError("install.noFileManager")
 
@@ -2596,9 +2626,39 @@ export async function downloadIpa(url: string, ctx: EngineContext): Promise<Down
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.length === 0) throw new StepError("install.downloadedEmpty")
 
-  const path = archivePath(url.split("/").pop() ?? "app.ipa")
+  const path = archivePath(fileName ?? url.split("/").pop() ?? "app.ipa")
   manager.writeAsBytesSync(path, bytes)
   return { path, bytes: bytes.length }
+}
+
+export function sourceArchiveName(target: SourceTarget): string {
+  return `${target.name}-${target.version}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 96) + ".ipa"
+}
+
+export type ArchiveDownload = (url: string, ctx: EngineContext, fileName?: string) => Promise<DownloadedIpa>
+
+export async function acquireArchive(
+  ctx: EngineContext,
+  download: ArchiveDownload = downloadIpa,
+  chosen: (ctx: EngineContext) => Promise<DownloadedIpa> = fetchChosenBuild,
+): Promise<{ ipa: DownloadedIpa, imported: boolean }> {
+  const build = ctx.build
+  if (build?.source === "import") {
+    if (build.ipa === null) throw new StepError("install.importRequired")
+    return { ipa: build.ipa, imported: true }
+  }
+  if (build?.source === "source") {
+    const { target } = build
+    const ipa = await download(target.url, ctx, sourceArchiveName(target))
+    if (target.sha256 !== undefined && fileSha256(ipa.path) !== target.sha256) {
+      const manager: any = (globalThis as any).FileManager
+      if (manager?.existsSync(ipa.path)) manager.removeSync(ipa.path)
+      throw new StepError("install.sourceHashMismatch", { name: target.name, version: target.version })
+    }
+    return { ipa, imported: false }
+  }
+  const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
+  return { ipa: override.length > 0 ? await download(override, ctx) : await chosen(ctx), imported: false }
 }
 
 /**
@@ -2608,9 +2668,9 @@ export async function downloadIpa(url: string, ctx: EngineContext): Promise<Down
  * reported as there being nothing to install.
  */
 async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
-  const choice: BuildChoice = ctx.build?.source === "import"
-    ? { source: "sideStore", channel: "stable" }
-    : ctx.build ?? { source: "sideStore", channel: "stable" }
+  const choice: BuildChoice = ctx.build !== undefined && "channel" in ctx.build
+    ? ctx.build
+    : { source: "sideStore", channel: "stable" }
   const search = searchFor(choice.source, choice.channel, choice.version, {
     getJson,
     repoGone,
@@ -2719,16 +2779,10 @@ export const installStep: StepDefinition = {
 
     ctx.progress?.({ phase: "prepare", fraction: installFraction("prepare", null), key: "install.phase.prepare" })
 
-    // 1. the archive. An imported IPA takes precedence over the URL override; remote builds
-    //    continue using the existing download search.
-    const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
-    const imported = ctx.build?.source === "import" ? ctx.build.ipa : undefined
-    if (ctx.build?.source === "import" && imported === null) throw new StepError("install.importRequired")
-    const downloaded = imported !== undefined && imported !== null ? imported : override.length > 0
-      ? await downloadIpa(override, ctx)
-      : await fetchChosenBuild(ctx)
+    // 1. the archive: an imported IPA, a source's app, the URL override, or the chosen build.
+    const { ipa: downloaded, imported } = await acquireArchive(ctx)
     const ipaPath = downloaded.path
-    ctx.say(imported !== undefined ? "install.imported" : "install.downloaded", {
+    ctx.say(imported ? "install.imported" : "install.downloaded", {
       megabytes: (downloaded.bytes / (1024 * 1024)).toFixed(1),
       path: ipaPath,
     })

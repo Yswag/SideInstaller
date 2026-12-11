@@ -211,6 +211,7 @@ export const zhHant: Catalog = {
   "install.downloaded": "已下載 {megabytes} MB 到 {path}。",
   "install.downloadFailed": "下載失敗，HTTP {status}。",
   "install.downloadedEmpty": "下載回來的檔案是空的。",
+  "install.sourceHashMismatch": "{name} {version} 跟來源列出的 SHA-256 不符，所以沒有安裝。",
   "install.unpacking": "正在解開 {path}…",
   "install.unpacked": "已解開 {identifier} {version}。",
   "install.deviceAdded": "已把這台 iPhone 註冊到你的團隊（{udid}）。",

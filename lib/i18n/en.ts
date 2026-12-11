@@ -221,6 +221,7 @@ export const en = {
   "install.downloaded": "Downloaded {megabytes} MB to {path}.",
   "install.downloadFailed": "The download failed with HTTP {status}.",
   "install.downloadedEmpty": "The download came back empty.",
+  "install.sourceHashMismatch": "{name} {version} does not match the SHA-256 its source lists, so it was not installed.",
   "install.unpacking": "Unpacking {path}…",
   "install.unpacked": "Unpacked {identifier} {version}.",
   "install.deviceAdded": "Registered this iPhone with your team ({udid}).",

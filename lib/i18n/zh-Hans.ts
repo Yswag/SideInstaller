@@ -211,6 +211,7 @@ export const zhHans: Catalog = {
   "install.downloaded": "已下载 {megabytes} MB 至 {path}。",
   "install.downloadFailed": "下载失败，HTTP {status}。",
   "install.downloadedEmpty": "下载的文件内容为空。",
+  "install.sourceHashMismatch": "{name} {version} 与来源列出的 SHA-256 不符，因此未安装。",
   "install.unpacking": "正在解包 {path}…",
   "install.unpacked": "已解包 {identifier} {version}。",
   "install.deviceAdded": "已将这台 iPhone 注册到你的开发团队（{udid}）。",
