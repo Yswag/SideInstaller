@@ -1,0 +1,374 @@
+import { concat, randomBytes, type Bytes } from "../util"
+import type { TunnelPipe } from "./pipe"
+
+const PROTOCOL_TCP = 6
+const IPV6_HEADER = 40
+const OUR_WSCALE = 8
+const ADVERTISED_WINDOW = 0xfffe
+const SEND_WINDOW = 1 << 20
+const MSS_CAP = 8192
+
+export const TCP_FLAG = { FIN: 0x01, SYN: 0x02, RST: 0x04, PSH: 0x08, ACK: 0x10 } as const
+
+export function parseIpv6(text: string): Bytes {
+  const halves = text.split("::")
+  if (halves.length > 2) throw new Error(`tcp: not an IPv6 address: ${text}`)
+  const groups = (part: string): number[] => (part.length === 0 ? [] : part.split(":").map(group => parseInt(group, 16)))
+  const left = groups(halves[0])
+  const right = halves.length === 2 ? groups(halves[1]) : []
+  const fill = halves.length === 2 ? 8 - left.length - right.length : 0
+  const all = [...left, ...new Array<number>(Math.max(fill, 0)).fill(0), ...right]
+  if (all.length !== 8 || fill < 0 || all.some(group => !(group >= 0 && group <= 0xffff))) {
+    throw new Error(`tcp: not an IPv6 address: ${text}`)
+  }
+  const out = new Uint8Array(16)
+  all.forEach((group, i) => {
+    out[i * 2] = group >> 8
+    out[i * 2 + 1] = group & 0xff
+  })
+  return out
+}
+
+export function tcpChecksum(source: Bytes, destination: Bytes, segment: Bytes): number {
+  let sum = 0
+  const add = (bytes: Bytes): void => {
+    for (let i = 0; i < bytes.length; i += 2) sum += (bytes[i] << 8) | (i + 1 < bytes.length ? bytes[i + 1] : 0)
+  }
+  add(source)
+  add(destination)
+  sum += (segment.length >>> 16) + (segment.length & 0xffff) + PROTOCOL_TCP
+  add(segment)
+  while (sum > 0xffff) sum = (sum & 0xffff) + (sum >>> 16)
+  return ~sum & 0xffff
+}
+
+function seqLt(a: number, b: number): boolean {
+  return ((b - a) | 0) > 0
+}
+
+function seqLte(a: number, b: number): boolean {
+  return ((b - a) | 0) >= 0
+}
+
+export function windowScaleOf(options: Bytes): number | null {
+  let i = 0
+  while (i < options.length) {
+    const kind = options[i]
+    if (kind === 0) return null
+    if (kind === 1) {
+      i++
+      continue
+    }
+    if (i + 1 >= options.length || options[i + 1] < 2) return null
+    if (kind === 3 && options[i + 1] === 3 && i + 2 < options.length) return Math.min(options[i + 2], 14)
+    i += options[i + 1]
+  }
+  return null
+}
+
+export interface TcpSegment {
+  sourcePort: number
+  destinationPort: number
+  seq: number
+  ack: number
+  flags: number
+  window: number
+  options: Bytes
+  payload: Bytes
+}
+
+export function parseSegment(bytes: Bytes): TcpSegment {
+  if (bytes.length < 20) throw new Error(`tcp: a segment of ${bytes.length} bytes`)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const offset = (bytes[12] >> 4) * 4
+  return {
+    sourcePort: view.getUint16(0),
+    destinationPort: view.getUint16(2),
+    seq: view.getUint32(4),
+    ack: view.getUint32(8),
+    flags: bytes[13],
+    window: view.getUint16(14),
+    options: bytes.subarray(20, offset),
+    payload: bytes.subarray(offset),
+  }
+}
+
+interface PendingWrite {
+  bytes: Bytes
+  offset: number
+  resolve: () => void
+  reject: (error: Error) => void
+}
+
+export class TcpConnection {
+  seq: number
+  ack = 0
+  state: "connecting" | "open" | "closed" = "connecting"
+  peerWindow = 0
+  peerWscale = 0
+  inFlight = 0
+  readonly unacked: { seq: number, length: number }[] = []
+  readonly writes: PendingWrite[] = []
+  private readonly chunks: Bytes[] = []
+  private error: Error | null = null
+  private finished = false
+  private waiter: (() => void) | null = null
+  private opening: { resolve: (connection: TcpConnection) => void, reject: (error: Error) => void } | null = null
+
+  constructor(
+    private readonly stack: TunnelTcp, readonly localPort: number, readonly remotePort: number, initialSequence: number,
+  ) {
+    this.seq = initialSequence >>> 0
+  }
+
+  awaitOpen(): Promise<TcpConnection> {
+    return new Promise<TcpConnection>((resolve, reject) => { this.opening = { resolve, reject } })
+  }
+
+  opened(): void {
+    this.state = "open"
+    this.opening?.resolve(this)
+    this.opening = null
+  }
+
+  wake(): void {
+    const waiter = this.waiter
+    this.waiter = null
+    waiter?.()
+  }
+
+  deliver(bytes: Bytes): void {
+    this.chunks.push(bytes.slice())
+    this.wake()
+  }
+
+  finish(): void {
+    this.finished = true
+    this.wake()
+  }
+
+  fail(error: Error): void {
+    if (this.error === null) this.error = error
+    this.state = "closed"
+    for (const pending of this.writes.splice(0)) pending.reject(error)
+    this.opening?.reject(error)
+    this.opening = null
+    this.wake()
+  }
+
+  async read(maximum: number = 16384): Promise<Bytes | null> {
+    for (;;) {
+      const chunk = this.chunks.shift()
+      if (chunk !== undefined) {
+        if (chunk.length <= maximum) return chunk
+        this.chunks.unshift(chunk.subarray(maximum))
+        return chunk.subarray(0, maximum)
+      }
+      if (this.finished) return null
+      if (this.error !== null) throw this.error
+      if (this.state === "closed") return null
+      await new Promise<void>(resolve => { this.waiter = resolve })
+    }
+  }
+
+  write(bytes: Bytes | ArrayBuffer): Promise<void> {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    if (this.error !== null) return Promise.reject(this.error)
+    if (this.state === "closed") return Promise.reject(new Error(`tcp: port ${this.remotePort} is closed`))
+    if (view.length === 0) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      this.writes.push({ bytes: view, offset: 0, resolve, reject })
+      this.stack.pump(this)
+    })
+  }
+
+  async close(): Promise<void> {
+    this.stack.close(this)
+  }
+}
+
+export interface TunnelTcpOptions {
+  mtu: number
+  leftover?: Bytes
+  initialSequence?: () => number
+}
+
+export class TunnelTcp {
+  private readonly source: Bytes
+  private readonly destination: Bytes
+  readonly mss: number
+  private readonly connections = new Map<number, TcpConnection>()
+  private readonly initialSequence: () => number
+  private inbound: Bytes
+  private failure: Error | null = null
+  private blocked = false
+
+  constructor(private readonly pipe: TunnelPipe, clientAddress: string, serverAddress: string, options: TunnelTcpOptions) {
+    this.source = parseIpv6(clientAddress)
+    this.destination = parseIpv6(serverAddress)
+    this.mss = Math.min(options.mtu, MSS_CAP) - 60
+    this.inbound = options.leftover ?? new Uint8Array(0)
+    this.initialSequence = options.initialSequence ?? (() => new DataView(randomBytes(4).buffer).getUint32(0))
+    pipe.onDrain(() => {
+      this.blocked = false
+      for (const connection of this.connections.values()) this.pump(connection)
+    })
+    void this.receiveLoop()
+  }
+
+  get failed(): Error | null {
+    return this.failure
+  }
+
+  private async receiveLoop(): Promise<void> {
+    try {
+      for (;;) {
+        while (this.inbound.length >= IPV6_HEADER) {
+          if (this.inbound[0] >> 4 !== 6) throw new Error(`tcp: not an IPv6 packet (0x${this.inbound[0].toString(16)})`)
+          const total = IPV6_HEADER + ((this.inbound[4] << 8) | this.inbound[5])
+          if (this.inbound.length < total) break
+          const nextHeader = this.inbound[6]
+          const payload = this.inbound.subarray(IPV6_HEADER, total)
+          this.inbound = this.inbound.subarray(total)
+          if (nextHeader === PROTOCOL_TCP) this.onSegment(parseSegment(payload))
+        }
+        this.inbound = concat(this.inbound, await this.pipe.receive())
+      }
+    } catch (error) {
+      this.failure = error instanceof Error ? error : new Error(String(error))
+      for (const connection of this.connections.values()) connection.fail(this.failure)
+      this.connections.clear()
+    }
+  }
+
+  private send(connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes = new Uint8Array(0)): void {
+    const padded = concat(options, new Uint8Array((4 - (options.length % 4)) % 4).fill(1))
+    const segment = new Uint8Array(20 + padded.length + payload.length)
+    const view = new DataView(segment.buffer)
+    view.setUint16(0, connection.localPort)
+    view.setUint16(2, connection.remotePort)
+    view.setUint32(4, seq >>> 0)
+    view.setUint32(8, flags & TCP_FLAG.ACK ? connection.ack >>> 0 : 0)
+    segment[12] = (5 + padded.length / 4) << 4
+    segment[13] = flags
+    view.setUint16(14, ADVERTISED_WINDOW)
+    segment.set(padded, 20)
+    segment.set(payload, 20 + padded.length)
+    view.setUint16(16, tcpChecksum(this.source, this.destination, segment))
+
+    const packet = new Uint8Array(IPV6_HEADER + segment.length)
+    packet[0] = 0x60
+    packet[4] = segment.length >> 8
+    packet[5] = segment.length & 0xff
+    packet[6] = PROTOCOL_TCP
+    packet[7] = 255
+    packet.set(this.source, 8)
+    packet.set(this.destination, 24)
+    packet.set(segment, IPV6_HEADER)
+    if (!this.pipe.send(packet)) this.blocked = true
+  }
+
+  connect(port: number): Promise<TcpConnection> {
+    if (this.failure !== null) return Promise.reject(this.failure)
+    let localPort = 0
+    do localPort = 49152 + Math.floor(Math.random() * 16383)
+    while (this.connections.has(localPort))
+    const connection = new TcpConnection(this, localPort, port, this.initialSequence())
+    this.connections.set(localPort, connection)
+    const opened = connection.awaitOpen()
+    const options = new Uint8Array([2, 4, this.mss >> 8, this.mss & 0xff, 3, 3, OUR_WSCALE])
+    this.send(connection, connection.seq, TCP_FLAG.SYN, new Uint8Array(0), options)
+    return opened
+  }
+
+  pump(connection: TcpConnection): void {
+    if (connection.state !== "open") return
+    while (connection.writes.length > 0 && !this.blocked) {
+      const room = Math.min(SEND_WINDOW, connection.peerWindow) - connection.inFlight
+      if (room <= 0) return
+      const head = connection.writes[0]
+      const length = Math.min(this.mss, room, head.bytes.length - head.offset)
+      this.send(connection, connection.seq, TCP_FLAG.PSH | TCP_FLAG.ACK, head.bytes.subarray(head.offset, head.offset + length))
+      connection.unacked.push({ seq: connection.seq, length })
+      connection.seq = (connection.seq + length) >>> 0
+      connection.inFlight += length
+      head.offset += length
+      if (head.offset === head.bytes.length) {
+        connection.writes.shift()
+        head.resolve()
+      }
+    }
+  }
+
+  close(connection: TcpConnection): void {
+    if (this.connections.get(connection.localPort) !== connection) return
+    this.connections.delete(connection.localPort)
+    if (connection.state === "open" && this.failure === null) {
+      this.send(connection, connection.seq, TCP_FLAG.FIN | TCP_FLAG.ACK, new Uint8Array(0))
+    }
+    connection.fail(new Error(`tcp: port ${connection.remotePort} was closed`))
+  }
+
+  private onSegment(segment: TcpSegment): void {
+    const connection = this.connections.get(segment.destinationPort)
+    if (connection === undefined) return
+
+    if (segment.flags & TCP_FLAG.ACK) {
+      while (connection.unacked.length > 0) {
+        const head = connection.unacked[0]
+        if (!seqLte((head.seq + head.length) >>> 0, segment.ack)) break
+        connection.unacked.shift()
+        connection.inFlight -= head.length
+      }
+    }
+
+    if (segment.flags & TCP_FLAG.RST) {
+      this.connections.delete(connection.localPort)
+      connection.fail(new Error(`tcp: the device reset the connection to port ${connection.remotePort}`))
+      return
+    }
+
+    if (connection.state === "connecting") {
+      if ((segment.flags & (TCP_FLAG.SYN | TCP_FLAG.ACK)) === (TCP_FLAG.SYN | TCP_FLAG.ACK)) {
+        connection.ack = (segment.seq + 1) >>> 0
+        connection.seq = (connection.seq + 1) >>> 0
+        connection.peerWscale = windowScaleOf(segment.options) ?? 0
+        connection.peerWindow = segment.window << connection.peerWscale
+        this.send(connection, connection.seq, TCP_FLAG.ACK, new Uint8Array(0))
+        connection.opened()
+      }
+      return
+    }
+    if (connection.state !== "open") return
+
+    connection.peerWindow = segment.window << connection.peerWscale
+    const end = (segment.seq + segment.payload.length) >>> 0
+    let acknowledge = false
+    if (segment.payload.length === 0 && !(segment.flags & TCP_FLAG.FIN) && ((segment.seq + 1) >>> 0) === connection.ack) {
+      acknowledge = true
+    } else if (segment.payload.length > 0) {
+      if (seqLte(segment.seq, connection.ack) && seqLt(connection.ack, end)) {
+        connection.deliver(segment.payload.subarray((connection.ack - segment.seq) >>> 0))
+        connection.ack = end
+      }
+      acknowledge = true
+    }
+    if (segment.flags & TCP_FLAG.FIN) {
+      if (end === connection.ack) {
+        connection.ack = (connection.ack + 1) >>> 0
+        connection.finish()
+      }
+      acknowledge = true
+    }
+    if (acknowledge) this.send(connection, connection.seq, TCP_FLAG.ACK, new Uint8Array(0))
+    this.pump(connection)
+  }
+
+  destroy(): void {
+    const error = new Error("tcp: the tunnel was closed")
+    for (const connection of this.connections.values()) connection.fail(error)
+    this.connections.clear()
+    if (this.failure === null) this.failure = error
+    this.pipe.destroy()
+  }
+}
