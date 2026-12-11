@@ -1,13 +1,13 @@
 // Reaching the device: the RSD tunnel, and one connection per service.
 //
-// The transport is the app's, not ours — `VPN.localDevVPN.openRSDTunnel` speaks TLS-PSK over the
-// reflection, and what it returns has `connect({ port })`, a byte pipe to a port on the device.
 // Getting there takes three steps: pair-verify against remoted on 49152, `createListener` for a port
-// the device opens for us, then the tunnel.
+// the device opens for us, then the tunnel. The tunnel is Scripting's `openRSDTunnel` when the build
+// still has it, and this app's own (`lib/tunnel`) when it does not.
 //
 // The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
 // table, and every service after that is another `connect({ port })` to a port from that table.
 import { PairStore, PairVerifyClient, SocketPeer, StreamChannel, type PairingFile } from "../rpp"
+import { openTunnel, type TunnelEngine } from "../tunnel"
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
 import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
@@ -20,6 +20,26 @@ export interface RsdTunnel {
   getState(): Promise<{ state?: string, serverAddress?: string, rsdPort?: number }>
   connect(options: { port: number }): Promise<TunnelConnection> | TunnelConnection
   close(): Promise<void>
+}
+
+export interface NativeServiceSession {
+  connection: { openAFC(): Promise<any> }
+  close(): Promise<void>
+}
+
+export interface NativeRsdSession {
+  openService(options: { port: number, serviceName: string, label: string }): Promise<NativeServiceSession>
+  close(): Promise<void>
+}
+
+export type DeviceTransport = "native" | TunnelEngine
+
+export function nativeTunnelAvailable(): boolean {
+  return typeof (globalThis as any).VPN?.localDevVPN?.openRSDTunnel === "function"
+}
+
+function nativeSessionAvailable(): boolean {
+  return typeof (globalThis as any).DeviceServices?.openRSDSession === "function"
 }
 
 /**
@@ -56,11 +76,33 @@ export interface OpenDeviceOptions {
 export interface DeviceLink {
   /** The service table the device answered with. */
   handshake: RsdHandshake
+  transport: DeviceTransport
   /** A fresh connection to one service, by the name the table uses (`SERVICES.*`). */
   open: (serviceName: string) => Promise<ByteStream>
-  nativeSession: () => Promise<DeviceServices.RSDSession>
+  hasNativeSession: boolean
+  nativeSession: () => Promise<NativeRsdSession>
   /** Closes the tunnel. The caller's other connections die with it. */
   close: () => Promise<void>
+}
+
+async function nativeTunnel(address: string, port: number, preSharedKey: Bytes, timeoutMs: number): Promise<RsdTunnel> {
+  const vpn: any = (globalThis as any).VPN
+  return within(timeoutMs * 2, "opening the RSD tunnel",
+    vpn.localDevVPN.openRSDTunnel({ host: address, port, preSharedKey }))
+}
+
+async function ownTunnel(
+  address: string, port: number, preSharedKey: Bytes, timeoutMs: number, say: (message: string) => void,
+): Promise<{ tunnel: RsdTunnel, engine: TunnelEngine }> {
+  const tunnel = await openTunnel({ host: address, listenerPort: port, preSharedKey, timeoutMs, onStep: say })
+  return {
+    engine: tunnel.engine,
+    tunnel: {
+      getState: async () => ({ serverAddress: tunnel.info.serverAddress, rsdPort: tunnel.info.rsdPort }),
+      connect: options => tunnel.connect(options.port),
+      close: async () => tunnel.close(),
+    },
+  }
 }
 
 /**
@@ -78,10 +120,9 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   if (file === null) throw new Error("this device is not paired: there is no pairing file to verify with")
   const signingKey = options.credentials?.signingKey ?? await store.signingKey(await store.identity())
 
-  // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK.
   say("connecting to remoted")
   const net = require("node:net")
-  const socket = net.createConnection({ host: options.address, port: REMOTED_PORT })
+  const socket = net.createConnection({ host: options.address, port: REMOTED_PORT, noDelay: true })
   try {
     await within(timeoutMs, `connecting to remoted at ${options.address}:${REMOTED_PORT}`,
       new Promise<void>((resolve, reject) => {
@@ -89,58 +130,76 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
         socket.once("error", reject)
       }))
   } catch (error) {
-    // The bare socket error ("Connection refused") names no target, and this is the dial whose failure
-    // most often means the reflection underneath it is gone.
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`remoted at ${options.address}:${REMOTED_PORT} could not be reached: ${message}`)
   }
 
-  const peer = new SocketPeer(socket)
-  const verified = await within(timeoutMs, "pair-verify",
-    new PairVerifyClient({ file, signingKey }, peer).run())
-  say("pair-verified")
+  let tunnel: RsdTunnel
+  let transport: DeviceTransport
+  try {
+    const peer = new SocketPeer(socket)
+    const verified = await within(timeoutMs, "pair-verify",
+      new PairVerifyClient({ file, signingKey }, peer).run())
+    say("pair-verified")
 
-  // 2. the port the device opens for the tunnel.
-  const channel = await StreamChannel.connect(verified.preSharedKey, peer)
-  const listenerPort = await within(timeoutMs, "createListener",
-    channel.createListener(verified.preSharedKey))
-  say(`the device opened a tunnel listener on ${listenerPort}`)
+    const channel = await StreamChannel.connect(verified.preSharedKey, peer)
+    const listenerPort = await within(timeoutMs, "createListener",
+      channel.createListener(verified.preSharedKey))
+    say(`the device opened a tunnel listener on ${listenerPort}`)
 
-  // 3. the tunnel itself.
-  const vpn: any = (globalThis as any).VPN
-  if (vpn === undefined) throw new Error("this build has no VPN API")
-  const tunnel: RsdTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
-    vpn.localDevVPN.openRSDTunnel({
-      host: options.address,
-      port: listenerPort,
-      preSharedKey: verified.preSharedKey,
-    }))
-  const state = await tunnel.getState()
-  if (typeof state.rsdPort !== "number") {
-    throw new Error(`the tunnel reported no RSD port: ${JSON.stringify(state)}`)
+    if (nativeTunnelAvailable()) {
+      tunnel = await nativeTunnel(options.address, listenerPort, verified.preSharedKey, timeoutMs)
+      transport = "native"
+    } else {
+      const own = await ownTunnel(options.address, listenerPort, verified.preSharedKey, timeoutMs, say)
+      tunnel = own.tunnel
+      transport = own.engine
+    }
+  } catch (error) {
+    try { socket.destroy() } catch { }
+    throw error
   }
-  say(`tunnel up — RSD on port ${state.rsdPort} at ${state.serverAddress ?? options.address}`)
 
-  // 4. the control connection, whose reply carries the service table. The UUID is ours to pick.
-  const control = new TunnelStream(await connectOn(tunnel, state.rsdPort, "the RSD control connection"))
-  const handshake = await within(timeoutMs, "the RSD handshake",
-    RsdClient.connect(control, randomBytes(16) as Bytes))
-  say(`the device advertised ${handshake.services.size} services`)
+  let handshake: RsdHandshake
+  try {
+    const state = await tunnel.getState()
+    if (typeof state.rsdPort !== "number") {
+      throw new Error(`the tunnel reported no RSD port: ${JSON.stringify(state)}`)
+    }
+    say(`tunnel up (${transport}) — RSD on port ${state.rsdPort} at ${state.serverAddress ?? options.address}`)
 
-  try { socket.destroy() } catch { /* remoted may have closed it already */ }
+    const control = new TunnelStream(await connectOn(tunnel, state.rsdPort, "the RSD control connection"))
+    handshake = await within(timeoutMs, "the RSD handshake", RsdClient.connect(control, randomBytes(16) as Bytes))
+    say(`the device advertised ${handshake.services.size} services`)
+  } catch (error) {
+    try { await tunnel.close() } catch { }
+    try { socket.destroy() } catch { }
+    throw error
+  }
 
-  let native: Promise<DeviceServices.RSDSession> | null = null
+  if (transport === "native") {
+    try { socket.destroy() } catch { }
+  }
+
+  const hasNativeSession = transport === "native" && nativeSessionAvailable()
+  let native: Promise<NativeRsdSession> | null = null
 
   return {
     handshake,
+    transport,
     open: async serviceName => {
       const service = requireService(handshake, serviceName)
       return new TunnelStream(await connectOn(tunnel, service.port, serviceName))
     },
+    hasNativeSession,
     nativeSession: () => {
+      if (!hasNativeSession) {
+        return Promise.reject(new Error("this build of Scripting has no native device session"))
+      }
       if (native === null) {
-        native = DeviceServices.openRSDSession(tunnel as unknown as VPNRSDTunnel)
-        native.catch(() => { native = null })
+        const opening: Promise<NativeRsdSession> = (globalThis as any).DeviceServices.openRSDSession(tunnel)
+        opening.catch(() => { native = null })
+        native = opening
       }
       return native
     },
@@ -149,6 +208,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
         try { await (await native).close() } catch { }
       }
       try { await tunnel.close() } catch { /* the tunnel may be gone already */ }
+      try { socket.destroy() } catch { }
     },
   }
 }

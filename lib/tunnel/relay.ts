@@ -1,4 +1,4 @@
-import { toHex, type Bytes } from "../util"
+import { holdPython, toHex, type Bytes } from "../util"
 import { PlainPipe, SocketReader, connectSocket } from "./pipe"
 
 const ACCEPT_TIMEOUT_S = 30
@@ -91,10 +91,11 @@ export async function startOpenSslRelay(host: string, port: number, psk: Bytes):
   for (let attempt = 0; attempt < LISTEN_ATTEMPTS; attempt++) {
     const localPort = 40000 + Math.floor(Math.random() * 20000)
     let done = false
+    const release = holdPython()
     const exited: Promise<string> = python.run(relayScript(host, port, psk, localPort)).then(
       (result: any) => { done = true; return String(result?.output ?? "").trim() },
       (error: unknown) => { done = true; return error instanceof Error ? error.message : String(error) },
-    )
+    ).finally(release)
 
     let socket: any = null
     const started = Date.now()

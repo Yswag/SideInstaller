@@ -1,6 +1,8 @@
 import type { Bytes } from "./bytes"
 import { fromHex } from "./bytes"
 import { sha1, sha256 } from "./hash"
+import { pythonHeld } from "./python"
+import { yieldToRuntime } from "./yield"
 
 export const FILE_CHUNK_BYTES = 16 * 1024 * 1024
 export const NATIVE_DIGEST_LIMIT = 256 * 1024 * 1024
@@ -43,7 +45,9 @@ export function digestBytes(bytes: Bytes): FileDigests {
 }
 
 export async function digestFile(path: string): Promise<FileDigests> {
-  if (fileSize(path) > NATIVE_DIGEST_LIMIT) return digestFileStreaming(path)
+  if (fileSize(path) > NATIVE_DIGEST_LIMIT) {
+    return pythonHeld() ? digestFileChunked(path) : digestFileStreaming(path)
+  }
   const data: any = runtime("FileManager").readAsDataSync(path)
   const crypto: any = runtime("Crypto")
   return { sha1: dataBytes(crypto.sha1(data)), sha256: dataBytes(crypto.sha256(data)) }
@@ -66,6 +70,18 @@ export function parseStreamingDigest(output: string): FileDigests | null {
   const match = /([0-9a-f]{40}) ([0-9a-f]{64})/.exec(output)
   if (match === null) return null
   return { sha1: fromHex(match[1]), sha256: fromHex(match[2]) }
+}
+
+export async function digestFileChunked(path: string): Promise<FileDigests> {
+  const nodeCrypto: any = require("node:crypto")
+  const a = nodeCrypto.createHash("sha1")
+  const b = nodeCrypto.createHash("sha256")
+  for (const chunk of readFileChunks(path, 1024 * 1024)) {
+    a.update(chunk)
+    b.update(chunk)
+    await yieldToRuntime()
+  }
+  return { sha1: new Uint8Array(a.digest()), sha256: new Uint8Array(b.digest()) }
 }
 
 async function digestFileStreaming(path: string): Promise<FileDigests> {

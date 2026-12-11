@@ -33,6 +33,17 @@ export function loadConnectionSettings(): ConnectionSettings {
   }
 }
 
+export function builtInReflectionAvailable(): boolean {
+  return typeof (globalThis as any).VPN?.localDevVPN?.getState === "function"
+}
+
+export function effectiveConnection(
+  settings: ConnectionSettings = loadConnectionSettings(),
+  builtInAvailable: boolean = builtInReflectionAvailable(),
+): ConnectionSettings {
+  return settings.source === "builtIn" && !builtInAvailable ? { source: "proxyApp", host: settings.host } : settings
+}
+
 export function saveConnectionSettings(settings: ConnectionSettings): void {
   Storage.set(KEY, {
     source: settings.source === "proxyApp" ? "proxyApp" : "builtIn",

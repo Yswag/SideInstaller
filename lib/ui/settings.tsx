@@ -10,7 +10,7 @@ import {
   type LocalePreference, type LocaleId,
 } from "../i18n"
 import {
-  DEFAULT_DEVICE_HOST, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
+  DEFAULT_DEVICE_HOST, builtInReflectionAvailable, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
 } from "../connection"
 import type { RefreshScope } from "../apps"
 import { ACCENT, ACCENT2, DARK_SCHEME, ERROR, OK, WARN } from "./theme"
@@ -101,6 +101,7 @@ export function SettingsPage() {
   // Read once, then kept here: the gates read the saved pair for themselves when they run.
   const source = useObservable<TunnelSource>(() => loadConnectionSettings().source)
   const host = useObservable<string>(() => loadConnectionSettings().host)
+  const builtIn = builtInReflectionAvailable()
   const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
 
   function setRefreshScope(next: RefreshScope) {
@@ -191,21 +192,23 @@ export function SettingsPage() {
           </Picker>
         </Section>
 
-        <Section
-          header={<Text>{t("settings.connection")}</Text>}
-          footer={<Text>{t("settings.connection.note")}</Text>}
-        >
-          <Picker
-            title={t("settings.connection.source")}
-            value={source.value}
-            onChanged={(value: unknown) => setSource(value === "proxyApp" ? "proxyApp" : "builtIn")}
+        {builtIn
+          ? <Section
+            header={<Text>{t("settings.connection")}</Text>}
+            footer={<Text>{t("settings.connection.note")}</Text>}
           >
-            <Text tag="builtIn">{t("settings.connection.builtIn")}</Text>
-            <Text tag="proxyApp">{t("settings.connection.proxyApp")}</Text>
-          </Picker>
-        </Section>
+            <Picker
+              title={t("settings.connection.source")}
+              value={source.value}
+              onChanged={(value: unknown) => setSource(value === "proxyApp" ? "proxyApp" : "builtIn")}
+            >
+              <Text tag="builtIn">{t("settings.connection.builtIn")}</Text>
+              <Text tag="proxyApp">{t("settings.connection.proxyApp")}</Text>
+            </Picker>
+          </Section>
+          : null}
 
-        {source.value === "proxyApp"
+        {!builtIn || source.value === "proxyApp"
           ? <Section
             header={<Text>{t("settings.connection.host")}</Text>}
             footer={<Text>{t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}

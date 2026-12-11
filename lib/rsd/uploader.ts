@@ -1,6 +1,6 @@
 import { readFileChunks } from "../util"
-import { AFC_MODE, type AfcClient } from "./afc"
-import type { DeviceLink } from "./device"
+import { AFC_MODE, AfcClient } from "./afc"
+import type { DeviceLink, NativeServiceSession } from "./device"
 import { requireService } from "./rsd"
 import { SERVICES } from "./stream"
 
@@ -9,6 +9,17 @@ export interface BundleUploader {
   removeTree(remotePath: string): Promise<void>
   makeDirectory(remotePath: string): Promise<void>
   uploadFile(localPath: string, remotePath: string, onBytes: (sent: number) => void): Promise<number>
+  close(): Promise<void>
+}
+
+interface NativeAfc {
+  stat(remotePath: string): Promise<{ st_ifmt?: string }>
+  readDirectory(remotePath: string): Promise<string[]>
+  remove(remotePath: string): Promise<void>
+  makeDirectory(remotePath: string): Promise<void>
+  upload(options: {
+    localPath: string, remotePath: string, onProgress: (progress: { bytesTransferred: number }) => void,
+  }): { result: Promise<{ bytesTransferred: number }> }
   close(): Promise<void>
 }
 
@@ -40,6 +51,11 @@ export function afcUploader(client: AfcClient): BundleUploader {
   }
 }
 
+export async function openBundleUploader(device: DeviceLink, label: string): Promise<BundleUploader> {
+  if (device.hasNativeSession) return openNativeAfcUploader(device)
+  return afcUploader(await AfcClient.connect(await device.open(SERVICES.afc), label))
+}
+
 export async function openNativeAfcUploader(device: DeviceLink): Promise<BundleUploader> {
   const { port } = requireService(device.handshake, SERVICES.afc)
   const session = await device.nativeSession()
@@ -52,7 +68,7 @@ export async function openNativeAfcUploader(device: DeviceLink): Promise<BundleU
   }
 }
 
-function nativeAfcUploader(service: DeviceServices.RSDServiceSession, afc: DeviceServices.AFCClient): BundleUploader {
+function nativeAfcUploader(service: NativeServiceSession, afc: NativeAfc): BundleUploader {
   const isDirectory = async (remotePath: string): Promise<boolean> =>
     (await afc.stat(remotePath)).st_ifmt === "S_IFDIR"
 

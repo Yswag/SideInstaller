@@ -5,7 +5,9 @@
 export { PlistStream, rsdCheckin, SERVICES, type ByteStream } from "./stream"
 
 // Reaching the device: the tunnel and the service table on it
-export { openDeviceLink, REMOTED_PORT, type DeviceLink, type RsdTunnel } from "./device"
+export {
+  nativeTunnelAvailable, openDeviceLink, REMOTED_PORT, type DeviceLink, type DeviceTransport, type RsdTunnel,
+} from "./device"
 export { probeTcp, type TcpProbe } from "./probe"
 export { RsdClient, requireService, toPlain, type RsdHandshake, type RsdService } from "./rsd"
 
@@ -41,5 +43,5 @@ export {
 
 // Deploy & install
 export { BundleStager, describeBundle, type StagedBundle } from "./deploy"
-export { afcUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
+export { afcUploader, openBundleUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath } from "./installation"

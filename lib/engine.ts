@@ -33,7 +33,7 @@ import {
 } from "./apps"
 import {
   BundleStager, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
-  openNativeAfcUploader, type BundleUploader,
+  openBundleUploader, type BundleUploader,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -42,7 +42,7 @@ import {
   pairingFileToXml, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
-import { loadConnectionSettings } from "./connection"
+import { builtInReflectionAvailable, effectiveConnection } from "./connection"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
@@ -1858,7 +1858,7 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
  * starting a tunnel behind a shortcut.
  */
 export async function liveReflectionAddress(): Promise<string> {
-  const connection = loadConnectionSettings()
+  const connection = effectiveConnection()
   if (connection.source === "proxyApp") return connection.host
   const local = await readLocalDevState()
   return local === null ? "" : reflectedAddressOf(local)
@@ -1874,13 +1874,11 @@ export async function liveReflectionAddress(): Promise<string> {
  * names — its reflection is not this app's to read.
  */
 export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500): Promise<string> {
-  const vpn: any = (globalThis as any).VPN
-  if (vpn === undefined) throw new StepError("reflection.noApi")
-
   // With a proxy tool there is nothing for us to bring up: the tool owns the one VPN slot iOS
   // allows, and the address is the one it reflects, which is why it is written down.
-  const connection = loadConnectionSettings()
+  const connection = effectiveConnection()
   if (connection.source === "proxyApp") return connection.host
+  const vpn: any = (globalThis as any).VPN
 
   const local = await readLocalDevState()
   const live = reflectedAddressOf(local)
@@ -1935,7 +1933,7 @@ export function reflectionStateOf(probe: TcpProbe): ReflectionState {
  * tunnel reports otherwise. `port` is a seam for tests; it is `REMOTED_PORT` everywhere else.
  */
 export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionState> {
-  const connection = loadConnectionSettings()
+  const connection = effectiveConnection()
   let address = connection.host
 
   if (connection.source === "builtIn") {
@@ -1996,19 +1994,23 @@ export const reflectionStep: StepDefinition = {
   summaryKey: "step.reflection.summary",
   run: async ctx => {
     const VPN_ANY: any = (globalThis as any).VPN
-    if (VPN_ANY === undefined) throw new StepError("reflection.noApi")
+    const builtIn = builtInReflectionAvailable()
 
-    const granted = await Script.requestAccess(["vpn", "localDevVPN"] as any)
-    const missing = ["vpn", "localDevVPN"].filter(id => !granted.includes(id as any))
-    if (missing.length > 0) throw new StepError("reflection.permission", { list: missing.join(", ") })
+    if (builtIn) {
+      const granted = await Script.requestAccess(["vpn", "localDevVPN"] as any)
+      const missing = ["vpn", "localDevVPN"].filter(id => !granted.includes(id as any))
+      if (missing.length > 0) throw new StepError("reflection.permission", { list: missing.join(", ") })
+    }
 
-    const connection = loadConnectionSettings()
+    const connection = effectiveConnection()
     if (connection.source === "proxyApp") {
       // Nothing here may touch a VPN: the proxy tool holds the one iOS allows. The state below is
       // read for a warning and for the switch, and neither is worth failing the gate over.
-      const state = await tryReadLocalDevState()
-      if (state?.vpnStatus === "connected") ctx.say("reflection.ownVpnUp", undefined, "warn")
-      if (state && !state.enabled) await trySwitchOnIntent(VPN_ANY, ctx, state.expectedState)
+      if (builtIn) {
+        const state = await tryReadLocalDevState()
+        if (state?.vpnStatus === "connected") ctx.say("reflection.ownVpnUp", undefined, "warn")
+        if (state && !state.enabled) await trySwitchOnIntent(VPN_ANY, ctx, state.expectedState)
+      }
       ctx.say("reflection.proxyAt", { host: connection.host })
       return
     }
@@ -2740,7 +2742,9 @@ export const installStep: StepDefinition = {
       let lastDecile = -1
       const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
       const uploaders: BundleUploader[] = []
-      for (let stream = 0; stream < UPLOAD_STREAMS; stream++) uploaders.push(await openNativeAfcUploader(device))
+      for (let stream = 0; stream < UPLOAD_STREAMS; stream++) {
+        uploaders.push(await openBundleUploader(device, `sideinstaller-upload-${stream}`))
+      }
       stager = await BundleStager.open(unpacked.appPath, uploaders, {
         bundleName: unpacked.bundleName,
         onUpload: (file, done, total) => {
