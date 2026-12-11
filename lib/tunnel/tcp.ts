@@ -6,7 +6,7 @@ const IPV6_HEADER = 40
 const OUR_WSCALE = 8
 const ADVERTISED_WINDOW = 0xfffe
 const SEND_WINDOW = 1 << 20
-const MSS_CAP = 8192
+const MSS_CAP = 16000
 
 export const TCP_FLAG = { FIN: 0x01, SYN: 0x02, RST: 0x04, PSH: 0x08, ACK: 0x10 } as const
 
@@ -29,17 +29,32 @@ export function parseIpv6(text: string): Bytes {
   return out
 }
 
-export function tcpChecksum(source: Bytes, destination: Bytes, segment: Bytes): number {
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+function fold(sum: number): number {
+  while (sum > 0xffff) sum = (sum % 0x10000) + Math.floor(sum / 0x10000)
+  return sum
+}
+
+function wordSum(bytes: Bytes): number {
   let sum = 0
-  const add = (bytes: Bytes): void => {
-    for (let i = 0; i < bytes.length; i += 2) sum += (bytes[i] << 8) | (i + 1 < bytes.length ? bytes[i + 1] : 0)
+  let i = 0
+  if (bytes.byteOffset % 4 === 0) {
+    const count = bytes.length >>> 2
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, count)
+    for (let w = 0; w < count; w++) sum += words[w]
+    sum = fold(sum)
+    if (LITTLE_ENDIAN) sum = ((sum & 0xff) << 8) | (sum >>> 8)
+    i = count << 2
   }
-  add(source)
-  add(destination)
-  sum += (segment.length >>> 16) + (segment.length & 0xffff) + PROTOCOL_TCP
-  add(segment)
-  while (sum > 0xffff) sum = (sum & 0xffff) + (sum >>> 16)
-  return ~sum & 0xffff
+  for (; i + 1 < bytes.length; i += 2) sum += (bytes[i] << 8) | bytes[i + 1]
+  if (i < bytes.length) sum += bytes[i] << 8
+  return sum
+}
+
+export function tcpChecksum(source: Bytes, destination: Bytes, segment: Bytes): number {
+  const sum = wordSum(source) + wordSum(destination) + (segment.length >>> 16) + (segment.length & 0xffff) + PROTOCOL_TCP + wordSum(segment)
+  return ~fold(sum) & 0xffff
 }
 
 function seqLt(a: number, b: number): boolean {
@@ -242,29 +257,30 @@ export class TunnelTcp {
   }
 
   private send(connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes = new Uint8Array(0)): void {
-    const padded = concat(options, new Uint8Array((4 - (options.length % 4)) % 4).fill(1))
-    const segment = new Uint8Array(20 + padded.length + payload.length)
-    const view = new DataView(segment.buffer)
-    view.setUint16(0, connection.localPort)
-    view.setUint16(2, connection.remotePort)
-    view.setUint32(4, seq >>> 0)
-    view.setUint32(8, flags & TCP_FLAG.ACK ? connection.ack >>> 0 : 0)
-    segment[12] = (5 + padded.length / 4) << 4
-    segment[13] = flags
-    view.setUint16(14, ADVERTISED_WINDOW)
-    segment.set(padded, 20)
-    segment.set(payload, 20 + padded.length)
-    view.setUint16(16, tcpChecksum(this.source, this.destination, segment))
-
-    const packet = new Uint8Array(IPV6_HEADER + segment.length)
+    const optionBytes = (options.length + 3) & ~3
+    const segmentLength = 20 + optionBytes + payload.length
+    const packet = new Uint8Array(IPV6_HEADER + segmentLength)
     packet[0] = 0x60
-    packet[4] = segment.length >> 8
-    packet[5] = segment.length & 0xff
+    packet[4] = segmentLength >> 8
+    packet[5] = segmentLength & 0xff
     packet[6] = PROTOCOL_TCP
     packet[7] = 255
     packet.set(this.source, 8)
     packet.set(this.destination, 24)
-    packet.set(segment, IPV6_HEADER)
+
+    const segment = packet.subarray(IPV6_HEADER)
+    const view = new DataView(packet.buffer, IPV6_HEADER)
+    view.setUint16(0, connection.localPort)
+    view.setUint16(2, connection.remotePort)
+    view.setUint32(4, seq >>> 0)
+    view.setUint32(8, flags & TCP_FLAG.ACK ? connection.ack >>> 0 : 0)
+    segment[12] = (5 + optionBytes / 4) << 4
+    segment[13] = flags
+    view.setUint16(14, ADVERTISED_WINDOW)
+    segment.set(options, 20)
+    segment.fill(1, 20 + options.length, 20 + optionBytes)
+    segment.set(payload, 20 + optionBytes)
+    view.setUint16(16, tcpChecksum(this.source, this.destination, segment))
     if (!this.pipe.send(packet)) this.blocked = true
   }
 
