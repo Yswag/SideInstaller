@@ -130,6 +130,20 @@ export interface ReadoutCell {
   label: string
   value: string
   warn?: boolean
+  action?: () => void
+}
+
+function ReadoutValue({ cell, leading }: { cell: ReadoutCell, leading: number }) {
+  const body = (
+    <VStack alignment="leading" spacing={5} padding={{ leading }} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect">
+      <Caption>{cell.label}</Caption>
+      <Text font="subheadline" fontWeight="semibold" monospacedDigit lineLimit={1} minScaleFactor={0.85} truncationMode="middle" foregroundStyle={cell.warn === true ? "systemOrange" : "label"}>
+        {cell.value}
+      </Text>
+    </VStack>
+  )
+  if (cell.action === undefined) return body
+  return <Button action={cell.action} buttonStyle="plain">{body}</Button>
 }
 
 export function Readout({ cells }: { cells: ReadoutCell[] }) {
@@ -140,12 +154,7 @@ export function Readout({ cells }: { cells: ReadoutCell[] }) {
         {cells.map((cell, index) => (
           <HStack key={cell.label} spacing={0} frame={{ maxWidth: "infinity" }}>
             {index > 0 ? <Rectangle fill="separator" frame={{ width: 0.5, height: 34 }} /> : null}
-            <VStack alignment="leading" spacing={5} padding={{ leading: index > 0 ? 14 : 0 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-              <Caption>{cell.label}</Caption>
-              <Text font="subheadline" fontWeight="semibold" monospacedDigit lineLimit={1} minScaleFactor={0.75} foregroundStyle={cell.warn === true ? "systemOrange" : "label"}>
-                {cell.value}
-              </Text>
-            </VStack>
+            <ReadoutValue cell={cell} leading={index > 0 ? 14 : 0} />
           </HStack>
         ))}
       </HStack>

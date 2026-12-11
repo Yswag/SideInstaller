@@ -8,6 +8,7 @@ import { t } from "../i18n"
 import { CertsPage } from "./certs"
 import { EntitlementsPage } from "./entitlements"
 import { useLiveTick } from "./engine"
+import { RunBar } from "./home"
 import { PairingPage } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import { AppBackground, BRAND, DARK_SCHEME, PanelCard, ROUNDED, cascadeProps } from "./theme"
@@ -58,7 +59,7 @@ function ToolLink({ systemImage, title, destination }: {
   )
 }
 
-export function ToolsPage({ onSettings }: { onSettings: () => void }) {
+export function ToolsPage({ onSettings, onShowInstall }: { onSettings: () => void, onShowInstall: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
 
@@ -83,6 +84,7 @@ export function ToolsPage({ onSettings }: { onSettings: () => void }) {
           toolbar={pageToolbar(dismiss, onSettings)}
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
           scrollBounceBehavior="basedOnSize"
+          safeAreaInset={{ bottom: { content: <RunBar onOpen={onShowInstall} /> } }}
           onAppear={reveal}
         >
           <VStack spacing={18} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 20, top: 20, bottom: 28 }}>

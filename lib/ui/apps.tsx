@@ -16,6 +16,7 @@ import {
 import { t } from "../i18n"
 import type { RefreshJob } from "../engine"
 import { engine, useLiveTick } from "./engine"
+import { RunBar } from "./home"
 import { pageToolbar } from "./toolbar"
 import {
   ACCENT, ACCENT2, AppBackground, DARK_SCHEME, ERROR, Hairline, OK, PanelCard,
@@ -670,7 +671,7 @@ function DeviceCheckButton({ checking, disabled, onCheck }: {
   )
 }
 
-export function AppsPage({ onSettings }: { onSettings: () => void }) {
+export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void, onShowInstall: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
 
@@ -712,6 +713,8 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
           safeAreaInset={{
             bottom: {
               content: (
+                <VStack spacing={0}>
+                <RunBar onOpen={onShowInstall} />
                 <FloatingRefreshPill
                   refreshing={refreshing}
                   count={refreshable.size}
@@ -726,6 +729,7 @@ export function AppsPage({ onSettings }: { onSettings: () => void }) {
                     })
                   }}
                 />
+                </VStack>
               ),
             },
           }}

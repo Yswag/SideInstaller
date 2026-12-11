@@ -9,6 +9,7 @@ import {
   AppIcon, Caption, EmptyState, Hairline, MARGIN, Readout, WideButton, megabytes, paletteOf, shortDate,
 } from "./design"
 import { engine, useLiveTick } from "./engine"
+import { RunBar } from "./home"
 import { sourceErrorText, sourceLibrary, targetOf, useSources } from "./source-manager"
 
 type Install = () => void
@@ -145,6 +146,7 @@ export function SourcesPage({ onSettings, onInstall }: { onSettings: () => void,
         navigationBarTitleDisplayMode="large"
         searchable={entries.length > 0 ? { value: query, onChanged: setQuery, prompt: t("sources.search") } : undefined}
         refreshable={async () => { await library.refresh() }}
+        safeAreaInset={{ bottom: { content: <RunBar onOpen={onInstall} /> } }}
         toolbar={
           <Toolbar>
             <ToolbarItem placement="topBarLeading">

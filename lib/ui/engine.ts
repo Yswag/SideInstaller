@@ -19,11 +19,7 @@ export function useLiveTick(): number {
   // something else re-rendered it.
   const tick = useObservable(0)
   useEffect(() => {
-    const bump = () => {
-      withAnimation(Animation.spring({ duration: 0.35, bounce: 0.15 }), () => {
-        tick.setValue((tick.value ?? 0) + 1)
-      })
-    }
+    const bump = () => tick.setValue((tick.value ?? 0) + 1)
     const stopEngine = engine.subscribe(bump)
     const stopLocale = subscribeToLocale(bump)
     return () => {

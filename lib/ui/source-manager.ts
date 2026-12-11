@@ -43,5 +43,7 @@ export function sourceErrorText(error: unknown): string {
 export function targetOf(app: SourceApp, version: SourceVersion): SourceTarget {
   const target: SourceTarget = { name: app.name, version: version.version, url: version.downloadURL }
   if (version.sha256 !== undefined) target.sha256 = version.sha256
+  if (app.iconURL !== undefined) target.iconURL = app.iconURL
+  if (app.tint !== undefined) target.tint = app.tint
   return target
 }

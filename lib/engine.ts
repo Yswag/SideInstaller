@@ -118,6 +118,8 @@ export interface SourceTarget {
   version: string
   url: string
   sha256?: string
+  iconURL?: string
+  tint?: string
 }
 
 /** The build the picker settled on. */
@@ -509,6 +511,11 @@ export class Engine {
   get pickedTag(): string | undefined {
     this.loadSelection()
     return this.source === "import" ? undefined : this.picked.get(`${this.source}|${this.channel}`)
+  }
+
+  pickedTagFor(source: InstallSource): string | undefined {
+    this.loadSelection()
+    return this.picked.get(`${source}|${this.channel}`)
   }
 
   setPickedTag(tag: string | undefined) {
