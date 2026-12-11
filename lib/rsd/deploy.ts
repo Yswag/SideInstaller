@@ -24,33 +24,65 @@ function stampOf(stat: any): string {
   return `${Number(stat.size ?? 0)}:${Number(stat.modificationDate ?? 0)}`
 }
 
+function isDirectoryEntry(manager: any, absolute: string, stat: any): boolean {
+  if (stat.type === "NSFileTypeDirectory" || stat.type === "directory") return true
+  if (stat.type === "NSFileTypeSymbolicLink" || stat.type === "link") return manager.isDirectorySync(absolute)
+  return false
+}
+
+function compareSegments(a: string[], b: string[]): number {
+  const shared = Math.min(a.length, b.length)
+  for (let i = 0; i < shared; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  }
+  return a.length - b.length
+}
+
+function walkInto(manager: any, root: string, relative: string, files: BundleFile[], directories: string[]): void {
+  const absolute = relative === "" ? root : `${root}/${relative}`
+  const names = (manager.readDirectorySync(absolute) as string[]).slice().sort()
+  for (const name of names) {
+    if (name === "." || name === "..") continue
+    const child = relative === "" ? name : `${relative}/${name}`
+    const stat = manager.statSync(`${root}/${child}`)
+    if (isDirectoryEntry(manager, `${root}/${child}`, stat)) {
+      directories.push(child)
+      walkInto(manager, root, child, files, directories)
+      continue
+    }
+    files.push({ path: child, bytes: Number(stat.size ?? 0), stamp: stampOf(stat) })
+  }
+}
+
 export function describeBundle(root: string): BundleContents {
   const manager = fs()
+  const entries = (manager.readDirectorySync(root, true) as string[])
+    .map(entry => entry.split("/"))
+    .filter(parts => parts.every(part => part !== "" && part !== "." && part !== ".."))
+    .sort(compareSegments)
+    .map(parts => parts.join("/"))
+  const parents = new Set<string>()
+  for (const entry of entries) {
+    for (let at = entry.indexOf("/"); at !== -1; at = entry.indexOf("/", at + 1)) parents.add(entry.slice(0, at))
+  }
+
   const files: BundleFile[] = []
   const directories: string[] = []
-  let totalBytes = 0
-
-  const walk = (relative: string) => {
-    const absolute = relative === "" ? root : `${root}/${relative}`
-    const names = (manager.readDirectorySync(absolute) as string[]).slice().sort()
-    for (const name of names) {
-      if (name === "." || name === "..") continue
-      const child = relative === "" ? name : `${relative}/${name}`
-      const childAbsolute = `${root}/${child}`
-      if (manager.isDirectorySync(childAbsolute)) {
-        directories.push(child)
-        walk(child)
-        continue
-      }
-      const stat = manager.statSync(childAbsolute)
-      const size = Number(stat.size ?? 0)
-      totalBytes += size
-      files.push({ path: child, bytes: size, stamp: stampOf(stat) })
+  for (const entry of entries) {
+    if (parents.has(entry)) {
+      directories.push(entry)
+      continue
     }
+    const stat = manager.statSync(`${root}/${entry}`)
+    if (isDirectoryEntry(manager, `${root}/${entry}`, stat)) {
+      directories.push(entry)
+      walkInto(manager, root, entry, files, directories)
+      continue
+    }
+    files.push({ path: entry, bytes: Number(stat.size ?? 0), stamp: stampOf(stat) })
   }
-  walk("")
 
-  return { files, directories, totalBytes }
+  return { files, directories, totalBytes: files.reduce((sum, file) => sum + file.bytes, 0) }
 }
 
 export interface StagerOptions {
@@ -80,6 +112,7 @@ export class BundleStager {
   private failure: unknown = null
   private sentBytes = 0
   private plannedBytes: number
+  private readonly initial: BundleContents
 
   private constructor(
     private readonly appPath: string,
@@ -88,7 +121,8 @@ export class BundleStager {
     private readonly options: StagerOptions,
   ) {
     this.idle = uploaders.slice()
-    this.plannedBytes = describeBundle(appPath).totalBytes
+    this.initial = describeBundle(appPath)
+    this.plannedBytes = this.initial.totalBytes
   }
 
   static async open(appPath: string, uploaders: BundleUploader[], options: StagerOptions): Promise<BundleStager> {
@@ -103,7 +137,7 @@ export class BundleStager {
   }
 
   stage(include: (relative: string) => boolean): void {
-    for (const file of describeBundle(this.appPath).files) {
+    for (const file of this.initial.files) {
       if (include(file.path)) this.enqueue({ file, replace: false, strict: false })
     }
   }
