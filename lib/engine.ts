@@ -311,6 +311,7 @@ export class Engine {
   private readonly progress = new Map<StepId, StepProgress>()
   private lastProgressNotice = 0
   private readonly listeners = new Set<() => void>()
+  private readonly progressListeners = new Set<() => void>()
   /** A sign-in started from Settings, which is not a gate; see `useAccount`. */
   private accountSignIn = false
 
@@ -344,6 +345,17 @@ export class Engine {
 
   private notify() {
     for (const listener of this.listeners) listener()
+  }
+
+  subscribeProgress(listener: () => void): () => void {
+    this.progressListeners.add(listener)
+    return () => {
+      this.progressListeners.delete(listener)
+    }
+  }
+
+  private notifyProgress() {
+    for (const listener of this.progressListeners) listener()
   }
 
   stateOf(id: StepId): StepState {
@@ -1312,7 +1324,7 @@ export class Engine {
     const turned = before?.phase !== update?.phase
     if (!turned && now - this.lastProgressNotice < 250) return
     this.lastProgressNotice = now
-    this.notify()
+    this.notifyProgress()
   }
 
   reset(id: StepId) {

@@ -15,7 +15,7 @@ import {
 import { t, type TranslationKey } from "../i18n"
 import { runFraction, type StepProgress } from "../progress"
 import { importedArchivePath } from "../util"
-import { dismissMilestone, engine, milestoneDismissed, useLiveTick } from "./engine"
+import { dismissMilestone, engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
 import { PairingPopup } from "./pairing"
 import { pageToolbar } from "./toolbar"
 import {
@@ -551,6 +551,7 @@ function ProgressCard({ steps, doneCount, expanded, onToggle }: {
 }) {
   // Subscribed here too: the rows read the engine's step states and details directly.
   useLiveTick()
+  useProgressTick()
   const total = steps.length
   const current = currentStepOf(steps)
   const live = engine.stateOf(current.id) === "running" ? engine.progressOf(current.id) : null
