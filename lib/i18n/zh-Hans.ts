@@ -575,6 +575,7 @@ export const zhHans: Catalog = {
   "tool.status.ddiDownloading": "下载中 · {percent}%",
   "ddi.cell.files": "文件",
   "ddi.cell.size": "大小",
+  "settings.log": "活动日志",
   "language.name.en": "English",
   "language.name.zh-Hant": "繁體中文",
   "language.name.zh-Hans": "简体中文",

@@ -616,6 +616,7 @@ export const en = {
   "tool.status.ddiDownloading": "Downloading · {percent}%",
   "ddi.cell.files": "Files",
   "ddi.cell.size": "Size",
+  "settings.log": "Activity Log",
 
   "language.system": "System ({name})",
   "language.name.en": "English",

@@ -1,9 +1,6 @@
-// Settings: the sheet the Swift app's `SettingsView` opens — the Apple ID it signs with, the device
-// link, the language, and the activity log. Downloaded IPAs, Anisette Server and Advanced have no
-// counterpart in this port.
 import {
-  Button, HStack, Image, List, Navigation, NavigationStack, Picker, ProgressView, Script, ScrollView, Section,
-  Text, TextField, Toolbar, ToolbarItem, VStack, useObservable,
+  Button, HStack, Image, List, Navigation, NavigationLink, NavigationStack, Picker, ProgressView, Rectangle, Script,
+  Section, Spacer, Text, TextField, Toolbar, ToolbarItem, VStack, ZStack, useObservable,
 } from "scripting"
 import {
   t, getPreference, getLocale, setPreference, availableLocales, localeName,
@@ -13,42 +10,21 @@ import {
   DEFAULT_DEVICE_HOST, builtInReflectionAvailable, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
 } from "../connection"
 import type { RefreshScope } from "../apps"
-import { ACCENT, ACCENT2, DARK_SCHEME, ERROR, OK, WARN } from "./theme"
+import { Caption } from "./design"
 import { engine, useLiveTick } from "./engine"
+import { LogPage } from "./log"
 
-const LEVEL_TINT = {
-  info: "secondaryLabel",
-  ok: OK,
-  warn: WARN,
-  error: ERROR,
-} as const
-
-/** The log, newest first, in a monospaced console that scrolls on its own. */
-function LogConsole({ tick }: { tick: number }) {
-  const lines = engine.log
-  void tick
-  if (lines.length === 0) {
-    return <Text font="caption" foregroundStyle="secondaryLabel">{t("log.empty")}</Text>
-  }
+function Initial({ email }: { email: string }) {
   return (
-    <ScrollView frame={{ height: 240, maxWidth: "infinity" }}>
-      <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        {lines.map((line, index) => (
-          <Text
-            key={String(index)}
-            font={{ name: "Menlo", size: 11 }}
-            foregroundStyle={LEVEL_TINT[line.level]}
-            multilineTextAlignment="leading"
-          >
-            {`${line.at.toLocaleTimeString()}  ${line.text}`}
-          </Text>
-        ))}
-      </VStack>
-    </ScrollView>
+    <ZStack frame={{ width: 34, height: 34 }}>
+      <Rectangle fill="tertiarySystemFill" clipShape="capsule" />
+      <Text font="subheadline" fontWeight="semibold" fontDesign="rounded" foregroundStyle="secondaryLabel">
+        {email.slice(0, 1).toUpperCase()}
+      </Text>
+    </ZStack>
   )
 }
 
-/** One saved Apple ID: the one in use says so, and the others switch to it on a tap. */
 function AccountRow({ email, active, disabled, onUse }: {
   email: string
   active: boolean
@@ -56,66 +32,63 @@ function AccountRow({ email, active, disabled, onUse }: {
   onUse: () => void
 }) {
   const row = (
-    <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-      <Image
-        systemName="person.crop.circle.fill"
-        font="title3"
-        foregroundStyle={ACCENT}
-        frame={{ width: 26 }}
-      />
+    <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect">
+      <Initial email={email} />
       <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1} truncationMode="middle">
-          {email}
-        </Text>
-        <Text font="caption" foregroundStyle="secondaryLabel">
-          {active ? t("settings.account.inUse") : t("settings.account.tapToUse")}
-        </Text>
+        <Text font="body" foregroundStyle="label" lineLimit={1} truncationMode="middle">{email}</Text>
+        {active ? <Caption color="systemGreen">{t("settings.account.inUse")}</Caption> : null}
       </VStack>
-      {active ? <Image systemName="checkmark" font="subheadline" fontWeight="bold" foregroundStyle={ACCENT2} /> : null}
+      {active ? <Image systemName="checkmark" font="subheadline" fontWeight="semibold" foregroundStyle="label" /> : null}
     </HStack>
   )
-  // One Button per row: the account in use is a plain row, since tapping it would sign in again.
   return active ? row : <Button action={onUse} disabled={disabled}>{row}</Button>
 }
 
-/** A read-only row: a label, and a value that may be long. */
+function LogRow() {
+  useLiveTick()
+  return (
+    <NavigationLink destination={<LogPage />}>
+      <HStack>
+        <Text foregroundStyle="label">{t("settings.log")}</Text>
+        <Spacer />
+        <Text font="subheadline" foregroundStyle="secondaryLabel" monospacedDigit>{`${engine.log.length}`}</Text>
+      </HStack>
+    </NavigationLink>
+  )
+}
+
 export function SettingsPage() {
   const dismiss = Navigation.useDismiss()
-  const tick = useLiveTick()
+  useLiveTick()
 
   const account = engine.savedAccount
   const accounts = engine.savedAccounts
-  // A sign-in started from this page, or a gate that is running: both hold the account.
   const locked = engine.isRunning || engine.accountBusy
-  const lineCount = engine.log.length
 
-  // Read once, then kept here: the gates read the saved pair for themselves when they run.
   const source = useObservable<TunnelSource>(() => loadConnectionSettings().source)
   const host = useObservable<string>(() => loadConnectionSettings().host)
   const builtIn = builtInReflectionAvailable()
   const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
 
-  function setRefreshScope(next: RefreshScope) {
+  const setRefreshScope = (next: RefreshScope) => {
     refreshScope.setValue(next)
     engine.setRefreshScope(next)
   }
-
-  /** The pair is saved as it is typed; what is stored is the normalised one. */
-  function setSource(next: TunnelSource) {
+  const setSource = (next: TunnelSource) => {
     source.setValue(next)
     saveConnectionSettings({ source: next, host: host.value })
   }
-
-  function setHost(next: string) {
+  const setHost = (next: string) => {
     host.setValue(next)
     saveConnectionSettings({ source: source.value, host: next })
   }
 
   return (
-    <NavigationStack {...DARK_SCHEME}>
+    <NavigationStack>
       <List
         navigationTitle={t("button.settings")}
         navigationBarTitleDisplayMode="inline"
+        listStyle="insetGroup"
         toolbar={
           <Toolbar>
             <ToolbarItem placement="confirmationAction">
@@ -126,9 +99,7 @@ export function SettingsPage() {
       >
         <Section header={<Text>{t("settings.account")}</Text>}>
           {accounts.length === 0
-            ? <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
-              {t("settings.account.empty")}
-            </Text>
+            ? <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">{t("settings.account.empty")}</Text>
             : accounts.map(email => (
               <AccountRow
                 key={email}
@@ -139,40 +110,19 @@ export function SettingsPage() {
               />
             ))}
           {engine.accountBusy
-            ? <HStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-              <ProgressView />
-              <Text font="subheadline" foregroundStyle="secondaryLabel">{t("settings.account.signingIn")}</Text>
-            </HStack>
+            ? (
+              <HStack spacing={10}>
+                <ProgressView />
+                <Text font="subheadline" foregroundStyle="secondaryLabel">{t("settings.account.signingIn")}</Text>
+              </HStack>
+            )
             : <Button title={t("settings.account.add")} action={() => { void engine.addAccount() }} disabled={locked} />}
+          {account === null
+            ? null
+            : <Button title={t("settings.account.forget")} role="destructive" action={() => engine.forgetAccount()} disabled={locked} />}
         </Section>
 
-        {account === null
-          ? null
-          : <Section footer={<Text>{t("settings.account.forgetNote")}</Text>}>
-            <Button
-              title={t("settings.account.forget")}
-              action={() => engine.forgetAccount()}
-              disabled={locked}
-            />
-          </Section>}
-
-        <Section header={<Text>{t("section.language")}</Text>}>
-          <Picker
-            title={t("section.language")}
-            value={getPreference()}
-            onChanged={(value: unknown) => setPreference(value as LocalePreference)}
-          >
-            <Text tag="system">{t("language.system", { name: localeName(getLocale()) })}</Text>
-            {availableLocales.map((id: LocaleId) => (
-              <Text key={id} tag={id}>{localeName(id)}</Text>
-            ))}
-          </Picker>
-        </Section>
-
-        <Section
-          header={<Text>{t("settings.refresh")}</Text>}
-          footer={<Text>{t("settings.refresh.note")}</Text>}
-        >
+        <Section header={<Text>{t("settings.refresh")}</Text>} footer={<Text>{t("settings.refresh.note")}</Text>}>
           <Picker
             title={t("settings.refresh.scope")}
             value={refreshScope.value}
@@ -183,67 +133,57 @@ export function SettingsPage() {
           </Picker>
         </Section>
 
-        {builtIn
-          ? <Section
-            header={<Text>{t("settings.connection")}</Text>}
-            footer={<Text>{t("settings.connection.note")}</Text>}
-          >
-            <Picker
-              title={t("settings.connection.source")}
-              value={source.value}
-              onChanged={(value: unknown) => setSource(value === "proxyApp" ? "proxyApp" : "builtIn")}
-            >
-              <Text tag="builtIn">{t("settings.connection.builtIn")}</Text>
-              <Text tag="proxyApp">{t("settings.connection.proxyApp")}</Text>
-            </Picker>
-          </Section>
-          : null}
+        <Section header={<Text>{t("settings.connection")}</Text>} footer={<Text>{builtIn ? t("settings.connection.note") : t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}>
+          {builtIn
+            ? (
+              <Picker
+                title={t("settings.connection.source")}
+                value={source.value}
+                onChanged={(value: unknown) => setSource(value === "proxyApp" ? "proxyApp" : "builtIn")}
+              >
+                <Text tag="builtIn">{t("settings.connection.builtIn")}</Text>
+                <Text tag="proxyApp">{t("settings.connection.proxyApp")}</Text>
+              </Picker>
+            )
+            : null}
+          {!builtIn || source.value === "proxyApp"
+            ? (
+              <HStack>
+                <Text foregroundStyle="label">{t("settings.connection.host")}</Text>
+                <TextField
+                  title=""
+                  value={host.value}
+                  prompt={DEFAULT_DEVICE_HOST}
+                  keyboardType="numbersAndPunctuation"
+                  multilineTextAlignment="trailing"
+                  fontDesign="monospaced"
+                  onChanged={value => setHost(value)}
+                />
+              </HStack>
+            )
+            : null}
+        </Section>
 
-        {!builtIn || source.value === "proxyApp"
-          ? <Section
-            header={<Text>{t("settings.connection.host")}</Text>}
-            footer={<Text>{t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}
+        <Section header={<Text>{t("section.language")}</Text>}>
+          <Picker
+            title={t("section.language")}
+            value={getPreference()}
+            onChanged={(value: unknown) => setPreference(value as LocalePreference)}
           >
-            <TextField
-              title=""
-              value={host.value}
-              prompt={DEFAULT_DEVICE_HOST}
-              keyboardType="numbersAndPunctuation"
-              onChanged={value => setHost(value)}
-            />
-          </Section>
-          : null}
-
-        <Section header={<Text>{t("settings.log.count", { count: lineCount })}</Text>}>
-          <LogConsole tick={tick} />
-          <Button
-            title={t("button.copy")}
-            action={() => {
-              const text = engine.log
-                .slice()
-                .reverse()
-                .map(l => `${l.at.toISOString()} [${l.level}] ${l.text}`)
-                .join("\n")
-              void Pasteboard.setString(text)
-            }}
-          />
-          <Button title={t("button.clear")} action={() => engine.clearLog()} />
+            <Text tag="system">{t("language.system", { name: localeName(getLocale()) })}</Text>
+            {availableLocales.map((id: LocaleId) => <Text key={id} tag={id}>{localeName(id)}</Text>)}
+          </Picker>
         </Section>
 
         <Section
           footer={
-            <VStack
-              alignment="center"
-              spacing={4}
-              frame={{ maxWidth: "infinity", alignment: "center" }}
-              padding={{ top: 16, bottom: 24 }}
-            >
-              <Text font="footnote" foregroundStyle="tertiaryLabel">
-                {`${Script.metadata.name || "SideInstaller"} v${Script.metadata.version || "0.2.2"}`}
-              </Text>
+            <VStack frame={{ maxWidth: "infinity" }} padding={{ top: 20, bottom: 24 }}>
+              <Caption>{`${Script.metadata.name || "SideInstaller"} ${Script.metadata.version || ""}`}</Caption>
             </VStack>
           }
-        />
+        >
+          <LogRow />
+        </Section>
       </List>
     </NavigationStack>
   )
