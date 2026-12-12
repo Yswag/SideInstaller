@@ -136,6 +136,7 @@ export class TcpConnection {
     this.seq = initialSequence >>> 0
   }
 
+
   awaitOpen(): Promise<TcpConnection> {
     return new Promise<TcpConnection>((resolve, reject) => { this.opening = { resolve, reject } })
   }
@@ -202,6 +203,23 @@ export class TcpConnection {
   }
 }
 
+/**
+ * What this stack has spent its time on.
+ *
+ * `blockedMs` is time with a full transmit pipe — the relay or socket not taking bytes fast
+ * enough; `windowMs` is time with data queued and no room in the peer's window, which is the
+ * device acknowledging too slowly. The first is our side, the second is the far side.
+ */
+export interface TcpStats {
+  /** TCP payload bytes written, acknowledgements excluded. */
+  bytes: number
+  packets: number
+  /** Time spent inside `send`: building the header and checksum, then handing the packet on. */
+  sendMs: number
+  blockedMs: number
+  windowMs: number
+}
+
 export interface TunnelTcpOptions {
   mtu: number
   leftover?: Bytes
@@ -211,12 +229,20 @@ export interface TunnelTcpOptions {
 export class TunnelTcp {
   private readonly source: Bytes
   private readonly destination: Bytes
+  /** The largest payload one segment carries. A write of exactly this becomes one packet. */
   readonly mss: number
   private readonly connections = new Map<number, TcpConnection>()
   private readonly initialSequence: () => number
   private inbound: Bytes
   private failure: Error | null = null
   private blocked = false
+  private sentBytes = 0
+  private sentPackets = 0
+  private sendMs = 0
+  private blockedMs = 0
+  private blockedAt = 0
+  private windowMs = 0
+  private windowAt = 0
 
   constructor(private readonly pipe: TunnelPipe, clientAddress: string, serverAddress: string, options: TunnelTcpOptions) {
     this.source = parseIpv6(clientAddress)
@@ -225,7 +251,7 @@ export class TunnelTcp {
     this.inbound = options.leftover ?? new Uint8Array(0)
     this.initialSequence = options.initialSequence ?? (() => new DataView(randomBytes(4).buffer).getUint32(0))
     pipe.onDrain(() => {
-      this.blocked = false
+      this.drain()
       for (const connection of this.connections.values()) this.pump(connection)
     })
     void this.receiveLoop()
@@ -256,7 +282,28 @@ export class TunnelTcp {
     }
   }
 
+  stats(): TcpStats {
+    return {
+      bytes: this.sentBytes, packets: this.sentPackets, sendMs: this.sendMs,
+      blockedMs: this.blockedMs, windowMs: this.windowMs,
+    }
+  }
+
+  /** Time the transmit pipe has been full, counted from the moment it refused a packet. */
+  private block(): void {
+    if (this.blocked) return
+    this.blocked = true
+    this.blockedAt = Date.now()
+  }
+
+  private drain(): void {
+    if (!this.blocked) return
+    this.blockedMs += Date.now() - this.blockedAt
+    this.blocked = false
+  }
+
   private send(connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes = new Uint8Array(0)): void {
+    const sentAt = Date.now()
     const optionBytes = (options.length + 3) & ~3
     const segmentLength = 20 + optionBytes + payload.length
     const packet = new Uint8Array(IPV6_HEADER + segmentLength)
@@ -281,7 +328,10 @@ export class TunnelTcp {
     segment.fill(1, 20 + options.length, 20 + optionBytes)
     segment.set(payload, 20 + optionBytes)
     view.setUint16(16, tcpChecksum(this.source, this.destination, segment))
-    if (!this.pipe.send(packet)) this.blocked = true
+    if (!this.pipe.send(packet)) this.block()
+    this.sendMs += Date.now() - sentAt
+    this.sentPackets++
+    this.sentBytes += payload.length
   }
 
   connect(port: number): Promise<TcpConnection> {
@@ -301,7 +351,14 @@ export class TunnelTcp {
     if (connection.state !== "open") return
     while (connection.writes.length > 0 && !this.blocked) {
       const room = Math.min(SEND_WINDOW, connection.peerWindow) - connection.inFlight
-      if (room <= 0) return
+      if (room <= 0) {
+        if (this.windowAt === 0) this.windowAt = Date.now()
+        return
+      }
+      if (this.windowAt !== 0) {
+        this.windowMs += Date.now() - this.windowAt
+        this.windowAt = 0
+      }
       const head = connection.writes[0]
       const length = Math.min(this.mss, room, head.bytes.length - head.offset)
       this.send(connection, connection.seq, TCP_FLAG.PSH | TCP_FLAG.ACK, head.bytes.subarray(head.offset, head.offset + length))

@@ -1,5 +1,6 @@
 import type { Bytes } from "./bytes"
 import { fromHex } from "./bytes"
+import { crc32 } from "./crc32"
 import { sha1, sha256 } from "./hash"
 import { pythonHeld, pythonHosted, runPython } from "./python"
 
@@ -71,6 +72,46 @@ export function parseStreamingDigest(output: string): FileDigests | null {
   const match = /([0-9a-f]{40}) ([0-9a-f]{64})/.exec(output)
   if (match === null) return null
   return { sha1: fromHex(match[1]), sha256: fromHex(match[2]) }
+}
+
+export function crc32Script(paths: string[]): string {
+  return [
+    "import zlib, json",
+    "out = []",
+    `for path in json.loads(${JSON.stringify(JSON.stringify(paths))}):`,
+    "    crc = 0",
+    "    with open(path, 'rb') as f:",
+    `        for chunk in iter(lambda: f.read(${FILE_CHUNK_BYTES}), b''):`,
+    "            crc = zlib.crc32(chunk, crc)",
+    "    out.append(crc)",
+    "print('CRC32 ' + json.dumps(out))",
+  ].join("\n")
+}
+
+export function parseCrc32Output(output: string, count: number): number[] | null {
+  const match = /CRC32 (\[[0-9, ]*\])/.exec(output)
+  if (match === null) return null
+  const values = JSON.parse(match[1]) as number[]
+  return values.length === count ? values.map(value => value >>> 0) : null
+}
+
+export async function crc32Files(paths: string[]): Promise<Map<string, number>> {
+  const result = new Map<string, number>()
+  if (paths.length === 0) return result
+  const python = pythonHosted() || (!pythonHeld() && typeof (globalThis as any).Python?.run === "function")
+  if (python) {
+    const run = await runPython(crc32Script(paths))
+    const values = run.exitCode === 0 ? parseCrc32Output(run.output, paths.length) : null
+    if (values === null) throw new Error(`file: crc32 failed (exit ${run.exitCode}): ${run.output.trim().slice(-400)}`)
+    paths.forEach((path, i) => result.set(path, values[i]))
+    return result
+  }
+  for (const path of paths) {
+    let crc = 0
+    for (const chunk of readFileChunks(path)) crc = crc32(chunk, crc)
+    result.set(path, crc)
+  }
+  return result
 }
 
 async function digestFileStreaming(path: string): Promise<FileDigests> {

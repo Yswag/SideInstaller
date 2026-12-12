@@ -1,6 +1,7 @@
-import { TabView, Tab, ZStack, useObservable } from "scripting"
+import { TabView, Tab, ZStack, useObservable, useEffect } from "scripting"
 import { t } from "../i18n"
 import { dismissMilestone, useLiveTick } from "./engine"
+import { watchInstallCard } from "./install-card"
 import { AppsPage } from "./apps"
 import { HomePage, MilestoneSheet, milestoneNow } from "./home"
 import { SourcesPage } from "./sources"
@@ -9,6 +10,7 @@ import { SettingsPage } from "./settings"
 
 export function RootView() {
   useLiveTick()
+  useEffect(watchInstallCard, [])
   const page = useObservable("install")
   const settings = useObservable(false)
   const milestoneTick = useObservable(0)

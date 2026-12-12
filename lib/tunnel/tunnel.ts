@@ -2,7 +2,7 @@ import type { Bytes } from "../util"
 import { cdTunnelHandshake, type TunnelInfo } from "./cdtunnel"
 import { connectSocket, type TunnelPipe } from "./pipe"
 import { RelayUnavailableError, relayAvailable, startOpenSslRelay } from "./relay"
-import { TunnelTcp, type TcpConnection } from "./tcp"
+import { TunnelTcp, type TcpConnection, type TcpStats } from "./tcp"
 import { TlsPskPipe } from "./tls"
 
 export type TunnelEngine = "openssl" | "javascript"
@@ -20,6 +20,7 @@ export interface Tunnel {
   readonly engine: TunnelEngine
   readonly info: TunnelInfo
   connect(port: number): Promise<TcpConnection>
+  stats(): TcpStats
   close(): void
 }
 
@@ -69,6 +70,7 @@ export async function openTunnel(options: OpenTunnelOptions): Promise<Tunnel> {
       engine,
       info,
       connect: port => within(timeoutMs, `opening port ${port}`, stack.connect(port)),
+      stats: () => stack.stats(),
       close: () => stack.destroy(),
     }
   } catch (error) {

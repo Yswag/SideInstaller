@@ -15,6 +15,7 @@ import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squ
 import { extractIpaIcon } from "../icons"
 import { BUILD_LOOK } from "./app-icons"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
+import { STAGE_LABEL, currentStepOf, installIdentity as identity, stoppedStepOf } from "./stage"
 
 type Plate = InstallSource | "import"
 
@@ -26,51 +27,9 @@ const STAGE_IN = Transition.opacity().combined(Transition.scale(0.96, { x: 0.5, 
 
 const SETTLE = Transition.opacity().combined(Transition.move("bottom"))
 
-const STAGE_LABEL: Record<string, TranslationKey> = {
-  reflection: "stage.reflection",
-  signin: "stage.signin",
-  identity: "stage.identity",
-  pair: "stage.pair",
-  install: "stage.install",
-}
-
-interface Identity {
-  name: string
-  iconURL?: string
-  iconFile?: string | null
-  tint?: string
-}
-
-function identity(): Identity {
-  const target = engine.sourceTarget
-  if (target !== null) return { name: target.name, iconURL: target.iconURL, tint: target.tint }
-  const source = engine.installSource
-  if (source === "import") return { name: engine.importedFileName ?? t("install.import"), iconFile: engine.importedIcon }
-  return { name: buildName(source), iconURL: BUILD_LOOK[source].icon, tint: BUILD_LOOK[source].tint }
-}
-
 function usePalette(tint: string | undefined): Palette {
   const scheme = useColorScheme()
   return paletteOf(tint, scheme === "dark" ? "dark" : "light")
-}
-
-function currentStepOf(steps: StepDefinition[]): StepDefinition {
-  const live = steps.find(step => {
-    const state = engine.stateOf(step.id)
-    return state === "running" || state === "blocked" || state === "failed"
-  })
-  if (live !== undefined) return live
-  for (let index = steps.length - 1; index >= 0; index--) {
-    if (engine.stateOf(steps[index].id) === "done") return steps[index]
-  }
-  return steps[0]
-}
-
-function stoppedStepOf(steps: StepDefinition[]): StepDefinition | null {
-  return steps.find(step => {
-    const state = engine.stateOf(step.id)
-    return state === "failed" || state === "blocked"
-  }) ?? null
 }
 
 let importing = false
@@ -603,6 +562,15 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               title={t("install.moreMemory")}
               value={engine.requestMoreMemory}
               onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
+              disabled={running}
+              font="subheadline"
+              padding={{ vertical: 12 }}
+            />
+            <Hairline />
+            <Toggle
+              title={t("install.streaming")}
+              value={engine.streamingInstall}
+              onChanged={(on: boolean) => engine.setStreamingInstall(on)}
               disabled={running}
               font="subheadline"
               padding={{ vertical: 12 }}

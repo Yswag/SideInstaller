@@ -52,9 +52,8 @@ export class RemoteXpcSession {
     return session
   }
 
-  /** One method call. Replies arrive on the reply channel. */
-  async send(value: XpcValue): Promise<void> {
-    const flags = XPC_FLAG.DataFlag | XPC_FLAG.AlwaysSet | XPC_FLAG.WantingReply
+  /** One method call. Replies arrive on the reply channel unless the service answers elsewhere. */
+  async send(value: XpcValue, flags: number = XPC_FLAG.DataFlag | XPC_FLAG.AlwaysSet | XPC_FLAG.WantingReply): Promise<void> {
     const message = encodeXpcMessage(flags, encodeXpcBody(value), 1n)
     await this.writeStream(ROOT_CHANNEL, message)
   }
@@ -76,6 +75,25 @@ export class RemoteXpcSession {
           if (Object.keys(plain as Record<string, unknown>).length === 0) continue
         }
         return plain
+      }
+      await this.readMore()
+    }
+  }
+
+  /**
+   * The next message on either the reply channel or the root one, as plain JavaScript.
+   *
+   * Most RemoteXPC services answer on the reply channel, but the install coordinator's remote
+   * installer sends its own progress messages back on whichever channel it likes — the reference
+   * readers watch both. A bodyless frame comes back as null rather than being skipped, because there
+   * a bodyless frame is the service saying something happened.
+   */
+  async receiveEither(): Promise<unknown> {
+    for (;;) {
+      for (const channel of [REPLY_CHANNEL, ROOT_CHANNEL]) {
+        const body = this.take(channel)
+        if (body === undefined) continue
+        return body === null ? null : toPlain(body)
       }
       await this.readMore()
     }

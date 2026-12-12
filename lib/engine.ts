@@ -32,8 +32,8 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  BundleStager, InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
-  openBundleUploader, type BundleUploader,
+  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
+  openDelivery, type BundleDelivery,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type DeviceLink, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -112,6 +112,7 @@ export interface EngineContext {
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
   requestMoreMemory?: boolean
+  streamingInstall?: boolean
   progress?: (update: StepProgress | null) => void
 }
 
@@ -192,6 +193,7 @@ export function redact(text: string): string {
 const SOURCE_KEY = "install.source"
 const CHANNEL_KEY = "install.channel"
 const MORE_MEMORY_KEY = "install.moreMemory"
+const STREAMING_KEY = "install.streaming"
 
 /** How long a fetched release list is reused, as the Swift app does. */
 const CATALOG_TTL_MS = 15 * 60 * 1000
@@ -503,6 +505,16 @@ export class Engine {
   setRequestMoreMemory(on: boolean) {
     if (this.requestMoreMemory === on) return
     Storage.set(MORE_MEMORY_KEY, on)
+    this.notify()
+  }
+
+  get streamingInstall(): boolean {
+    return Storage.get<boolean>(STREAMING_KEY) === true
+  }
+
+  setStreamingInstall(on: boolean) {
+    if (this.streamingInstall === on) return
+    Storage.set(STREAMING_KEY, on)
     this.notify()
   }
 
@@ -1435,6 +1447,7 @@ export class Engine {
     return {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
+      streamingInstall: this.streamingInstall,
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
@@ -2778,8 +2791,6 @@ async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
   }
 }
 
-const UPLOAD_STREAMS = 3
-
 export async function requestMemoryCapabilities(
   ctx: EngineContext,
   client: PortalClient,
@@ -2822,11 +2833,7 @@ function countBundles(bundlePath: string): number {
  * is `<the IPA's bundle id>.<team id>`, which is the identifier a sideloaded app is known by and
  * what makes the plugins' identifiers follow it.
  */
-export const installStep: StepDefinition = {
-  id: "install",
-  titleKey: "step.install.title",
-  summaryKey: "step.install.summary",
-  async run(ctx) {
+async function runInstall(ctx: EngineContext): Promise<void> {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
     // true on its own, and `Connection refused` at the device link is what that looks like.
@@ -2866,7 +2873,7 @@ export const installStep: StepDefinition = {
 
     ctx.say("install.connecting", { address })
     const device = await openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
-    let stager: BundleStager | null = null
+    let delivery: BundleDelivery | null = null
     try {
       const meter = new RateMeter()
       let foreground: ForegroundTask | null = { key: "install.phase.portal" }
@@ -2874,12 +2881,9 @@ export const installStep: StepDefinition = {
       let planned = 0
       let lastDecile = -1
       const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
-      const uploaders: BundleUploader[] = []
-      for (let stream = 0; stream < UPLOAD_STREAMS; stream++) {
-        uploaders.push(await openBundleUploader(device, `sideinstaller-upload-${stream}`))
-      }
-      stager = await BundleStager.open(unpacked.appPath, uploaders, {
+      delivery = await openDelivery(device, ctx.streamingInstall === true ? "stream" : "afc", unpacked.appPath, {
         bundleName: unpacked.bundleName,
+        ipaPath,
         onUpload: (file, done, total) => {
           sent = done
           planned = total
@@ -2892,7 +2896,8 @@ export const installStep: StepDefinition = {
           ctx.say("install.progress", { percent: decile * 10, phase: file })
         },
       })
-      stager.stage(untouchedBySigning(unpacked.appPath))
+      ctx.say(delivery.method === "stream" ? "install.deliveryStream" : "install.deliveryAfc")
+      delivery.stage(untouchedBySigning(unpacked.appPath))
       reportTransfer()
 
       // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
@@ -2994,23 +2999,18 @@ export const installStep: StepDefinition = {
       foreground = null
       reportTransfer()
 
-      const staged = await stager.finish()
-      await stager.close()
-      stager = null
-      const installer = await InstallationProxy.connect(
-        await device.open(SERVICES.installationProxy), "installer")
-      await installer.install(staged.stagingPath, {
-        onProgress: progress => {
-          const percent = progress.percent ?? null
-          ctx.progress?.({
-            phase: "device",
-            fraction: installFraction("device", percent === null ? null : percent / 100),
-            key: "install.phase.device",
-            params: { percent: percent ?? 0 },
-          })
-          ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
-        },
+      const staged = await delivery.finish(progress => {
+        const percent = progress.percent ?? null
+        ctx.progress?.({
+          phase: "device",
+          fraction: installFraction("device", percent === null ? null : percent / 100),
+          key: "install.phase.device",
+          params: { percent: percent ?? 0 },
+        })
+        ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
       })
+      delivery = null
+      if (staged.restarted) ctx.say("install.streamRestarted", {}, "warn")
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
@@ -3028,10 +3028,6 @@ export const installStep: StepDefinition = {
         certificateSerial: identity.certificate.serialNumber,
         certificateExpiresAt: identity.certificate.expirationDate,
       }))
-
-      // Both services are done with, and a tunnel allows four connections at a time: the container
-      // writes below open one each.
-      await installer.disconnect()
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
       // kind would ask for a file password on every launch instead, so it gets nothing.
@@ -3066,7 +3062,7 @@ export const installStep: StepDefinition = {
         Storage.remove(CERTIFICATE_KEY)
       }
     } finally {
-      if (stager !== null) await stager.close()
+      if (delivery !== null) await delivery.close()
       await device.close()
       removeUnpackedDirectory()
     }
@@ -3074,6 +3070,27 @@ export const installStep: StepDefinition = {
     // The original app's own guide ends here, and it is not decoration: iOS opens no
     // development-signed app until its certificate is trusted.
     ctx.say("install.trust", { name: app.name }, "warn")
+}
+
+/**
+ * The last gate, held open while the person is somewhere else.
+ *
+ * An install is a minute of sockets and files after a few seconds of network, and a script that is
+ * not kept alive has its timers and socket callbacks stopped the moment another app is in front —
+ * which reads as an install that stalled until the person came back. The card that shows it from
+ * out there is drawn by the shell (`lib/ui/install-card.ts`).
+ */
+export const installStep: StepDefinition = {
+  id: "install",
+  titleKey: "step.install.title",
+  summaryKey: "step.install.summary",
+  async run(ctx) {
+    const release = await holdBackground()
+    try {
+      await runInstall(ctx)
+    } finally {
+      await release()
+    }
   },
 }
 

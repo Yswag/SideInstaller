@@ -61,6 +61,102 @@ const builder: LiveActivityUIBuilder<PairingCodeState> = state => (
 /** Registering is what lets the app start it and the extension draw it. */
 export const PairingActivity = LiveActivity.register("SideInstallerPairing", builder)
 
+// MARK: - the install card
+
+/**
+ * What the install card says, for a run whose screen is behind the app a person just opened.
+ *
+ * The string is the one the app's own stage already shows, translated before it gets here: the
+ * extension draws it and cannot translate anything.
+ */
+export interface InstallCardState {
+  /** The app being installed. */
+  name: string
+  /** The gate it is in: sign-in, signing, uploading. */
+  stage: string
+  /** The line under the percentage, e.g. "上傳中 45 / 313 MB · 31 MB/s". */
+  line: string
+  /** 0..100, of the whole run rather than the gate. */
+  percent: number
+  tone: "running" | "done" | "failed"
+}
+
+const INSTALL_TINT = { running: "#0A84FF", done: "#30D158", failed: "#FF453A" } as const
+
+function InstallCardBody({ state, size }: { state: InstallCardState, size: number }) {
+  return (
+    <VStack spacing={2} frame={{ maxWidth: "infinity" }}>
+      <Text font="caption2" foregroundStyle="secondaryLabel">{state.name}</Text>
+      <Text font={{ name: "Menlo", size }} foregroundStyle={INSTALL_TINT[state.tone]}>{`${state.percent}%`}</Text>
+      <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={2}>{state.line}</Text>
+    </VStack>
+  )
+}
+
+/**
+ * The island's two ends carry the number and the gate; the expanded centre repeats them at a size
+ * that reads from a step away. Nothing else, because the card is glanced at, not read.
+ */
+const installBuilder: LiveActivityUIBuilder<InstallCardState> = state => (
+  <LiveActivityUI
+    keylineTint={INSTALL_TINT[state.tone]}
+    content={<InstallCardBody state={state} size={26} />}
+    compactLeading={<Text font={{ name: "Menlo", size: 15 }}>{`${state.percent}%`}</Text>}
+    compactTrailing={<Text font="caption2">{state.stage}</Text>}
+    minimal={<Text font={{ name: "Menlo", size: 13 }}>{`${state.percent}`}</Text>}>
+    <LiveActivityUIExpandedCenter>
+      <InstallCardBody state={state} size={22} />
+    </LiveActivityUIExpandedCenter>
+  </LiveActivityUI>
+)
+
+export const InstallActivity = LiveActivity.register("SideInstallerInstall", installBuilder)
+
+/**
+ * The surface the run's progress is drawn on.
+ *
+ * Every call is best-effort like the pairing card's: a device with Live Activities turned off still
+ * has to be able to install, and the progress is on the screen it came from either way.
+ */
+export function createInstallCard() {
+  let activity: ReturnType<typeof InstallActivity> | null = null
+
+  const draw = async (state: InstallCardState) => {
+    if (activity === null) return
+    try {
+      await activity.update(state)
+    } catch {
+    }
+  }
+
+  return {
+    async start(state: InstallCardState): Promise<void> {
+      try {
+        if (!await LiveActivity.areActivitiesEnabled()) return
+        const instance = InstallActivity()
+        if (await instance.start(state)) activity = instance
+      } catch {
+        activity = null
+      }
+    },
+
+    update(state: InstallCardState): Promise<void> {
+      return draw(state)
+    },
+
+    async finish(state: InstallCardState): Promise<void> {
+      if (activity === null) return
+      const instance = activity
+      activity = null
+      try {
+        await instance.end(state, { dismissTimeInterval: state.tone === "done" ? 8 : 0 })
+      } catch {
+        try { await instance.end(state) } catch { }
+      }
+    },
+  }
+}
+
 // MARK: - the app side
 
 /**
