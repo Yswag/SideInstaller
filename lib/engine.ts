@@ -2008,6 +2008,14 @@ export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionSt
   const connection = effectiveConnection()
   let address = connection.host
 
+  if (connection.reflector === true) {
+    try {
+      await startReflector()
+    } catch {
+      return "unknown"
+    }
+  }
+
   if (connection.source === "builtIn") {
     const vpn: any = (globalThis as any).VPN
     if (vpn === undefined) return "unknown"
