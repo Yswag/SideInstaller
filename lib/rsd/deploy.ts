@@ -143,9 +143,10 @@ export class BundleStager {
   }
 
   async finish(): Promise<StagedBundle> {
-    await this.drain()
     const final = describeBundle(this.appPath)
     this.plannedBytes = final.totalBytes
+    for (const file of final.files) this.schedule(file)
+    await this.drain()
     const present = new Set(final.files.map(file => file.path))
 
     for (const path of [...this.uploaded.keys()]) {
@@ -168,6 +169,19 @@ export class BundleStager {
     for (const uploader of this.uploaders) {
       try { await uploader.close() } catch { }
     }
+  }
+
+  private schedule(file: BundleFile): void {
+    if (this.uploaded.get(file.path) === file.stamp || this.inFlight.has(file.path)) return
+    const at = this.queue.findIndex(job => job.file.path === file.path)
+    if (at !== -1) {
+      if (this.queue[at].file.stamp === file.stamp) {
+        this.queue[at].strict = true
+        return
+      }
+      this.queue.splice(at, 1)
+    }
+    this.enqueue({ file, replace: this.uploaded.has(file.path), strict: true })
   }
 
   private enqueue(job: Job): void {
