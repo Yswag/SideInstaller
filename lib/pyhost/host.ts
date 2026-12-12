@@ -6,6 +6,7 @@ stop = threading.Event()
 send_lock = threading.Lock()
 threads = []
 reflector_state = {"peer": None}
+REFLECTORS = sys.__dict__.setdefault("sideinstaller_reflectors", {})
 
 def reply(conn, payload):
     line = (json.dumps(payload) + "\n").encode()
@@ -15,7 +16,7 @@ def reply(conn, payload):
         except OSError:
             stop.set()
 
-crypto = ctypes.CDLL(None)
+crypto = ctypes.PyDLL(None)
 crypto.EVP_chacha20_poly1305.restype = ctypes.c_void_p
 crypto.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
 crypto.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
@@ -334,6 +335,21 @@ class Peer:
 
 def serve_reflector(conn, message, announce, halt, ports):
     field = message["fields"]
+    private = bytes.fromhex(field["privateKey"])
+    peer_public = bytes.fromhex(field["peerPublicKey"])
+    earlier = REFLECTORS.get(field["port"]) if field["port"] else None
+    reusable = earlier is not None and "thread" in earlier and earlier["thread"].is_alive()
+    if reusable and earlier["peer"].static_private == private and earlier["peer"].peer_public == peer_public:
+        reflector_state["peer"] = earlier["peer"]
+        announce(field["port"], earlier["peer"].static_public.hex())
+        return
+    if earlier is not None:
+        REFLECTORS.pop(field["port"], None)
+        earlier["retired"].set()
+        try:
+            earlier["socket"].close()
+        except OSError:
+            pass
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -344,9 +360,12 @@ def serve_reflector(conn, message, announce, halt, ports):
         server.close()
         reply(conn, {"id": message["id"], "ok": False, "error": "bind failed: %s" % error})
         return
-    peer = Peer(bytes.fromhex(field["privateKey"]), bytes.fromhex(field["peerPublicKey"]))
+    peer = Peer(private, peer_public)
     reflector_state["peer"] = peer
     ports.append(server.getsockname()[1])
+    retired = threading.Event()
+    outlives_host = field["port"] != 0
+    REFLECTORS[server.getsockname()[1]] = {"retired": retired, "socket": server, "peer": peer, "thread": threading.current_thread()}
     announce(server.getsockname()[1], peer.static_public.hex())
     incoming = ctypes.create_string_buffer(65536)
     in_view = memoryview(incoming).cast("B")
@@ -354,7 +373,7 @@ def serve_reflector(conn, message, announce, halt, ports):
     outgoing = ctypes.create_string_buffer(65600)
     out_view = memoryview(outgoing).cast("B")
     out_base = ctypes.addressof(outgoing)
-    while not halt.is_set():
+    while not retired.is_set() and (outlives_host or not halt.is_set()):
         try:
             length, endpoint = server.recvfrom_into(incoming)
         except OSError:
@@ -382,6 +401,9 @@ def serve_reflector(conn, message, announce, halt, ports):
                 server.sendto(answer, endpoint)
             except OSError:
                 break
+    for key, entry in list(REFLECTORS.items()):
+        if entry["socket"] is server:
+            del REFLECTORS[key]
     server.close()
 
 def run_script(conn, message):
@@ -481,6 +503,15 @@ def main():
                 "handshakes": peer.handshakes, "received": peer.received, "sent": peer.sent,
                 "problem": peer.problem, "last": peer.last_timestamp.hex(),
             }})
+        elif command == "stopReflector":
+            entry = REFLECTORS.pop(message.get("port"), None)
+            if entry is not None:
+                entry["retired"].set()
+                try:
+                    entry["socket"].close()
+                except OSError:
+                    pass
+            reply(connection, {"id": message.get("id"), "ok": True, "stopped": entry is not None})
         elif command == "keypair":
             private = os.urandom(32)
             reply(connection, {"id": message.get("id"), "ok": True, "privateKey": private.hex(), "publicKey": x25519_public(private).hex()})

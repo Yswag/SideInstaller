@@ -5,6 +5,7 @@ export interface PythonHost {
   exec(script: string): Promise<{ exitCode: number, output: string }>
   relay(fields: { host: string, port: number, psk: string }): Promise<number>
   reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number>
+  stopReflector(port: number): Promise<boolean>
   keypair(): Promise<{ privateKey: string, publicKey: string }>
   stats(): Promise<{ handshakes: number, received: number, sent: number, problem: string | null } | null>
   ping(): Promise<void>
@@ -120,6 +121,12 @@ class HostConnection implements PythonHost {
     const reply = await this.call({ cmd: "reflector", fields }, 8000)
     if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused the reflector"))
     return Number(reply.port)
+  }
+
+  async stopReflector(port: number): Promise<boolean> {
+    const reply = await this.call({ cmd: "stopReflector", port }, 5000)
+    if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused to stop the reflector"))
+    return reply.stopped === true
   }
 
   async keypair(): Promise<{ privateKey: string, publicKey: string }> {

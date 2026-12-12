@@ -113,6 +113,8 @@ export const en = {
   "reflection.intentFailed": "Could not switch the LocalDevVPN intent on: {message}",
   "reflection.proxyAt": "The reflection comes from the proxy tool, with the device at {host}",
   "reflection.reflectorAt": "The WireGuard reflector is up: the device is at {host} and the client is {client}",
+  "reflection.reflectorWaiting": "Waiting for the WireGuard client to reach the reflector…",
+  "reflection.reflectorNoClient": "The WireGuard client has not reached the reflector within {seconds} s. Check that its tunnel is on.",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "Sign in and obtain a developer session",

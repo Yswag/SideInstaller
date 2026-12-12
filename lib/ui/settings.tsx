@@ -10,7 +10,7 @@ import {
   DEFAULT_DEVICE_HOST, REFLECTOR_SERVER_ADDRESS, builtInReflectionAvailable, loadConnectionSettings,
   saveConnectionSettings, type TunnelSource,
 } from "../connection"
-import { startReflector } from "../reflector"
+import { startReflector, stopReflector } from "../reflector"
 import { startPythonHost } from "../pyhost"
 import type { RefreshScope } from "../apps"
 import { Caption } from "./design"
@@ -96,6 +96,7 @@ export function SettingsPage() {
     reflector.setValue(on)
     saveConnectionSettings({ source: source.value, host: host.value, reflector: on })
     if (on) void startReflector().catch(() => {})
+    else void stopReflector().catch(() => {})
   }
   const exportReflectorConfig = async () => {
     try {

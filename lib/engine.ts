@@ -43,7 +43,7 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { builtInReflectionAvailable, effectiveConnection } from "./connection"
-import { startReflector } from "./reflector"
+import { awaitReflectorClient, startReflector } from "./reflector"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
@@ -1930,12 +1930,23 @@ export async function liveReflectionAddress(): Promise<string> {
  * the cheapest thing to check first. With a proxy tool the address is simply the one the setting
  * names — its reflection is not this app's to read.
  */
+const REFLECTOR_CLIENT_WAIT_MS = 30_000
+
+async function reflectorClientReady(ctx: EngineContext): Promise<void> {
+  if (await awaitReflectorClient(0)) return
+  ctx.say("reflection.reflectorWaiting")
+  if (!(await awaitReflectorClient(REFLECTOR_CLIENT_WAIT_MS))) {
+    ctx.say("reflection.reflectorNoClient", { seconds: REFLECTOR_CLIENT_WAIT_MS / 1000 }, "warn")
+  }
+}
+
 export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500): Promise<string> {
   // With a proxy tool there is nothing for us to bring up: the tool owns the one VPN slot iOS
   // allows, and the address is the one it reflects, which is why it is written down.
   const connection = effectiveConnection()
   if (connection.reflector === true) {
     await startReflector()
+    await reflectorClientReady(ctx)
     return connection.host
   }
   if (connection.source === "proxyApp") return connection.host
@@ -2067,6 +2078,7 @@ export const reflectionStep: StepDefinition = {
     if (connection.reflector === true) {
       const started = await startReflector()
       ctx.say("reflection.reflectorAt", { host: started.serverAddress, client: started.clientAddress })
+      await reflectorClientReady(ctx)
       return
     }
     if (connection.source === "proxyApp") {

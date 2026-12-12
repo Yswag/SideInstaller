@@ -121,14 +121,9 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   const signingKey = options.credentials?.signingKey ?? await store.signingKey(await store.identity())
 
   say("connecting to remoted")
-  const net = require("node:net")
-  const socket = net.createConnection({ host: options.address, port: REMOTED_PORT, noDelay: true })
+  let socket: any
   try {
-    await within(timeoutMs, `connecting to remoted at ${options.address}:${REMOTED_PORT}`,
-      new Promise<void>((resolve, reject) => {
-        socket.once("connect", () => resolve())
-        socket.once("error", reject)
-      }))
+    socket = await redial(timeoutMs, REDIAL_ATTEMPT_MS, attemptMs => dialRemoted(options.address, attemptMs))
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`remoted at ${options.address}:${REMOTED_PORT} could not be reached: ${message}`)
@@ -210,6 +205,37 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       try { await tunnel.close() } catch { /* the tunnel may be gone already */ }
       try { socket.destroy() } catch { }
     },
+  }
+}
+
+const REDIAL_ATTEMPT_MS = 6_000
+
+export class DialTimeout extends Error {}
+
+function dialRemoted(address: string, ms: number): Promise<any> {
+  const net = require("node:net")
+  const socket = net.createConnection({ host: address, port: REMOTED_PORT, noDelay: true })
+  let handle: number | null = null
+  return new Promise<any>((resolve, reject) => {
+    handle = setTimeout(() => {
+      socket.destroy()
+      reject(new DialTimeout(`timed out after ${ms / 1000}s`))
+    }, ms)
+    socket.once("connect", () => resolve(socket))
+    socket.once("error", reject)
+  }).finally(() => {
+    if (handle !== null) clearTimeout(handle)
+  })
+}
+
+export async function redial<T>(totalMs: number, attemptMs: number, attempt: (ms: number) => Promise<T>): Promise<T> {
+  const deadline = Date.now() + totalMs
+  for (;;) {
+    try {
+      return await attempt(Math.max(1, Math.min(attemptMs, deadline - Date.now())))
+    } catch (error) {
+      if (!(error instanceof DialTimeout) || Date.now() >= deadline) throw error
+    }
   }
 }
 

@@ -62,6 +62,23 @@ export function wireguardConfig(options: {
   ].join("\n")
 }
 
+export async function stopReflector(): Promise<void> {
+  current = null
+  const host = await startPythonHost()
+  await host.stopReflector(REFLECTOR_PORT)
+}
+
+export async function awaitReflectorClient(timeoutMs: number, intervalMs: number = 500): Promise<boolean> {
+  const host = await startPythonHost()
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const stats = await host.stats()
+    if ((stats?.handshakes ?? 0) > 0) return true
+    if (Date.now() >= deadline) return false
+    await new Promise<void>(resolve => { setTimeout(() => resolve(), intervalMs) })
+  }
+}
+
 export async function startReflector(options: { port?: number, peer?: ReflectorKeys } = {}): Promise<Reflector> {
   if (current !== null && options.port === undefined) return current
   const host = await startPythonHost()

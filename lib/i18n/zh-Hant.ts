@@ -111,6 +111,8 @@ export const zhHant: Catalog = {
   "reflection.intentFailed": "打不開 LocalDevVPN 開關：{message}",
   "reflection.proxyAt": "反射由代理工具提供，對端 {host}",
   "reflection.reflectorAt": "WireGuard 反射已啟動：裝置在 {host}，用戶端是 {client}",
+  "reflection.reflectorWaiting": "正在等待 WireGuard 用戶端連上反射…",
+  "reflection.reflectorNoClient": "WireGuard 用戶端 {seconds} 秒內沒有連上反射，請確認它的隧道有開。",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "登入並取得開發者工作階段",
