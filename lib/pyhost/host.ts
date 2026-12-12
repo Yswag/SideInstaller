@@ -508,16 +508,144 @@ def run_script(conn, message):
         code = 1
     reply(conn, {"id": message["id"], "ok": True, "exitCode": code, "output": buffer.getvalue()})
 
+RELAY_CHUNK = 262144
+TLS1_2_VERSION = 0x0303
+SSL_CTRL_SET_MIN_PROTO_VERSION = 123
+SSL_CTRL_SET_MAX_PROTO_VERSION = 124
+SSL_ERROR_WANT_READ = 2
+SSL_ERROR_WANT_WRITE = 3
+PskCallback = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
+
+def load_libssl():
+    try:
+        lib = ctypes.CDLL(None)
+        lib.OpenSSL_version_num.restype = ctypes.c_ulong
+        if lib.OpenSSL_version_num() < 0x10101000:
+            return None
+        lib.TLS_client_method.restype = ctypes.c_void_p
+        lib.SSL_CTX_new.restype = ctypes.c_void_p
+        lib.SSL_CTX_new.argtypes = [ctypes.c_void_p]
+        lib.SSL_CTX_ctrl.restype = ctypes.c_long
+        lib.SSL_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        lib.SSL_CTX_set_cipher_list.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.SSL_CTX_set_psk_client_callback.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.SSL_CTX_free.argtypes = [ctypes.c_void_p]
+        lib.SSL_new.restype = ctypes.c_void_p
+        lib.SSL_new.argtypes = [ctypes.c_void_p]
+        lib.SSL_set_fd.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.SSL_connect.argtypes = [ctypes.c_void_p]
+        lib.SSL_get_error.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.SSL_write.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        lib.SSL_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        lib.SSL_pending.argtypes = [ctypes.c_void_p]
+        lib.SSL_free.argtypes = [ctypes.c_void_p]
+        return lib
+    except (AttributeError, OSError):
+        return None
+
+LIBSSL = load_libssl()
+
+class PythonTls:
+    name = "python"
+
+    def __init__(self, psk):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        context.set_ciphers("PSK")
+        context.set_psk_client_callback(lambda hint: (None, psk))
+        self.context = context
+        self.raw = None
+        self.tls = None
+
+    def connect(self, raw):
+        self.raw = raw
+        self.tls = self.context.wrap_socket(raw)
+        self.tls.settimeout(None)
+        return self.tls
+
+    def pending(self):
+        return self.tls.pending() > 0
+
+    def receive(self, buffer, view):
+        return self.tls.recv_into(view)
+
+    def send(self, buffer, view, length):
+        self.tls.sendall(view[:length])
+
+    def close(self):
+        if self.tls is not None:
+            self.tls.close()
+        elif self.raw is not None:
+            self.raw.close()
+
+class NativeTls:
+    name = "libssl"
+
+    def __init__(self, lib, psk):
+        def give(session, hint, identity, identity_limit, out, psk_limit):
+            if identity_limit < 1 or psk_limit < len(psk):
+                return 0
+            ctypes.memset(identity, 0, 1)
+            ctypes.memmove(out, psk, len(psk))
+            return len(psk)
+        self.lib = lib
+        self.callback = PskCallback(give)
+        self.context = lib.SSL_CTX_new(lib.TLS_client_method())
+        if not self.context:
+            raise OSError("SSL_CTX_new failed")
+        self.session = None
+        self.raw = None
+        lib.SSL_CTX_ctrl(self.context, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, None)
+        lib.SSL_CTX_ctrl(self.context, SSL_CTRL_SET_MAX_PROTO_VERSION, TLS1_2_VERSION, None)
+        lib.SSL_CTX_set_cipher_list(self.context, b"PSK")
+        lib.SSL_CTX_set_psk_client_callback(self.context, ctypes.cast(self.callback, ctypes.c_void_p))
+
+    def connect(self, raw):
+        self.raw = raw
+        self.session = self.lib.SSL_new(self.context)
+        if not self.session or self.lib.SSL_set_fd(self.session, raw.fileno()) != 1:
+            raise OSError("SSL_new failed")
+        result = self.lib.SSL_connect(self.session)
+        if result != 1:
+            raise OSError("SSL_connect failed (error %d)" % self.lib.SSL_get_error(self.session, result))
+        return raw
+
+    def pending(self):
+        return self.lib.SSL_pending(self.session) > 0
+
+    def receive(self, buffer, view):
+        result = self.lib.SSL_read(self.session, buffer, len(view))
+        if result > 0:
+            return result
+        if self.lib.SSL_get_error(self.session, result) in (SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE):
+            return None
+        return 0
+
+    def send(self, buffer, view, length):
+        if self.lib.SSL_write(self.session, buffer, length) != length:
+            raise EOFError
+
+    def close(self):
+        if self.session is not None:
+            self.lib.SSL_free(self.session)
+            self.session = None
+        if self.context:
+            self.lib.SSL_CTX_free(self.context)
+            self.context = None
+        if self.raw is not None:
+            self.raw.close()
+
+def relay_tls(field):
+    psk = bytes.fromhex(field["psk"])
+    if LIBSSL is not None and field.get("tls", "auto") != "python":
+        return NativeTls(LIBSSL, psk)
+    return PythonTls(psk)
+
 def serve_relay(conn, message, announce):
     field = message["fields"]
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.maximum_version = ssl.TLSVersion.TLSv1_2
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    context.set_ciphers("PSK")
-    psk = bytes.fromhex(field["psk"])
-    context.set_psk_client_callback(lambda hint: (None, psk))
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -536,25 +664,41 @@ def serve_relay(conn, message, announce):
         reply(conn, {"id": message["id"], "ok": False, "error": "nobody connected: %s" % error})
         return
     server.close()
+    tls = None
     try:
+        tls = relay_tls(field)
         local.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         raw = socket.create_connection((field["host"], field["port"]), timeout=15)
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        tls = context.wrap_socket(raw)
-        tls.settimeout(None)
+        raw.settimeout(None)
+        remote = tls.connect(raw)
     except Exception as error:
         local.close()
+        if tls is not None:
+            tls.close()
         reply(conn, {"id": message["id"], "ok": False, "error": "TLS-PSK handshake failed: %s %s" % (type(error).__name__, error)})
         return
     local.sendall(bytes([1]))
+    up = ctypes.create_string_buffer(RELAY_CHUNK)
+    up_view = memoryview(up).cast("B")
+    down = ctypes.create_string_buffer(RELAY_CHUNK)
+    down_view = memoryview(down).cast("B")
     try:
         while not stop.is_set():
-            ready = [tls] if tls.pending() else select.select([local, tls], [], [], 0.5)[0]
+            ready = [remote] if tls.pending() else select.select([local, remote], [], [], 0.5)[0]
             for end in ready:
-                data = end.recv(262144)
-                if not data:
-                    raise EOFError
-                (local if end is tls else tls).sendall(data)
+                if end is local:
+                    length = local.recv_into(up_view)
+                    if length == 0:
+                        raise EOFError
+                    tls.send(up, up_view, length)
+                else:
+                    length = tls.receive(down, down_view)
+                    if length is None:
+                        continue
+                    if length == 0:
+                        raise EOFError
+                    local.sendall(down_view[:length])
     except Exception:
         pass
     finally:

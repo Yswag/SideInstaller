@@ -1,9 +1,16 @@
 import { holdPython, setPythonRunner } from "../util"
 import { hostSource } from "./host"
 
+export interface RelayFields {
+  host: string
+  port: number
+  psk: string
+  tls?: "auto" | "python"
+}
+
 export interface PythonHost {
   exec(script: string): Promise<{ exitCode: number, output: string }>
-  relay(fields: { host: string, port: number, psk: string }): Promise<number>
+  relay(fields: RelayFields): Promise<number>
   reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number>
   stopReflector(port: number): Promise<boolean>
   keypair(): Promise<{ privateKey: string, publicKey: string }>
@@ -111,7 +118,7 @@ class HostConnection implements PythonHost {
     return { exitCode: Number(reply.exitCode ?? 1), output: String(reply.output ?? "") }
   }
 
-  async relay(fields: { host: string, port: number, psk: string }): Promise<number> {
+  async relay(fields: RelayFields): Promise<number> {
     const reply = await this.call({ cmd: "relay", fields }, 8000)
     if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused the relay"))
     return Number(reply.port)
