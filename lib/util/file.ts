@@ -1,7 +1,7 @@
 import type { Bytes } from "./bytes"
 import { fromHex } from "./bytes"
 import { sha1, sha256 } from "./hash"
-import { pythonHeld } from "./python"
+import { pythonHeld, pythonHosted, runPython } from "./python"
 
 export const FILE_CHUNK_BYTES = 16 * 1024 * 1024
 export const WHOLE_READ_LIMIT = 1024 * 1024 * 1024 - 1
@@ -46,7 +46,7 @@ export function digestBytes(bytes: Bytes): FileDigests {
 export async function digestFile(path: string): Promise<FileDigests> {
   const size = fileSize(path)
   if (size > WHOLE_READ_LIMIT) {
-    if (pythonHeld()) throw new Error(`file: ${path} is ${size} bytes, over ${WHOLE_READ_LIMIT}, and Python is held by the device link`)
+    if (pythonHeld() && !pythonHosted()) throw new Error(`file: ${path} is ${size} bytes, over ${WHOLE_READ_LIMIT}, and Python is held by the device link`)
     return digestFileStreaming(path)
   }
   const data: any = runtime("FileManager").readAsDataSync(path)
@@ -74,10 +74,10 @@ export function parseStreamingDigest(output: string): FileDigests | null {
 }
 
 async function digestFileStreaming(path: string): Promise<FileDigests> {
-  const result: ShellExecutionResult = await runtime("Python").run(streamingDigestScript(path))
+  const result = await runPython(streamingDigestScript(path))
   const digests = result.exitCode === 0 ? parseStreamingDigest(result.output) : null
   if (digests === null) {
-    const reason = result.cancelled ? "cancelled" : result.timedOut ? "timed out" : `exit ${result.exitCode}`
+    const reason = result.cancelled === true ? "cancelled" : result.timedOut === true ? "timed out" : `exit ${result.exitCode}`
     throw new Error(`file: hashing ${path} failed (${reason}): ${result.output.trim().slice(-400)}`)
   }
   return digests

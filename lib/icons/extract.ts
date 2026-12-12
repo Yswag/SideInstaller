@@ -1,4 +1,4 @@
-import { pythonHeld } from "../util"
+import { pythonHeld, pythonHosted, runPython } from "../util"
 import { iconDirectory, iconPathFor } from "./store"
 
 export interface ExtractedIcon {
@@ -82,12 +82,13 @@ export function parseIconOutput(output: string): ExtractedIcon | null {
 }
 
 function defaultRunner(): RunPython | null {
+  if (pythonHosted()) return script => runPython(script)
   const python: any = (globalThis as any).Python
-  return typeof python?.run === "function" ? (script: string) => python.run(script) : null
+  return typeof python?.run === "function" ? script => runPython(script) : null
 }
 
 export async function extractIpaIcon(ipaPath: string, run: RunPython | null = defaultRunner(), directory = iconDirectory()): Promise<ExtractedIcon | null> {
-  if (run === null || pythonHeld()) return null
+  if (run === null || (pythonHeld() && !pythonHosted())) return null
   try {
     const result = await run(iconScript(ipaPath, directory))
     if (result.exitCode !== 0) return null
