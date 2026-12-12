@@ -112,10 +112,10 @@ export interface BundleLayout {
 /**
  * Gathers a bundle's resource files and nested bundle directories.
  *
- * Separate from `inspectBundle` because the caller has to be able to gather *after* writing the
- * new `Info.plist` and the profile: an envelope built from a snapshot taken earlier would seal the
- * old bytes and omit the profile, and a device reports that as "a sealed resource is missing or
- * invalid".
+ * Separate from `inspectBundle` because the signer needs the list without the executable's name
+ * lookup. An envelope must seal the bytes as they are after the new `Info.plist` and the profile are
+ * written, and must list the profile: a device reports either mistake as "a sealed resource is
+ * missing or invalid".
  *
  * Nested bundle directories are returned separately and are NOT walked here: the caller signs them
  * first and seals each of their files, re-rooted under this bundle, into this bundle's envelope, so
@@ -124,19 +124,40 @@ export interface BundleLayout {
  * Only the children of `PlugIns/` and `Frameworks/` count as nested — anything else is walked like
  * an ordinary directory, so its files are sealed by the host's envelope.
  */
-export function collectResources(bundlePath: string, executableName: string): {
+export interface BundleResources {
   resources: string[]
   nested: string[]
   libraries: string[]
-} {
+  /** Sizes of the resources the listing could stat directly, by relative path. */
+  sizes: Map<string, number>
+}
+
+function comparePaths(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function parentNameOf(entry: string, slash: number): string {
+  return slash === -1 ? "" : entry.slice(entry.lastIndexOf("/", slash - 1) + 1, slash)
+}
+
+export function collectResources(bundlePath: string, executableName: string): BundleResources {
   const manager = fs()
   const resources: string[] = []
   const nested: string[] = []
   const libraries: string[] = []
+  const sizes = new Map<string, number>()
+
+  const addFile = (relative: string, name: string, size: number | null) => {
+    if (relative === executableName) return // sealed by the CodeDirectory, not here
+    // A `.dylib` is signed in its own right AND sealed as a resource — the reference signer's
+    // `should_hash_resource` only exempts files *inside* a nested bundle, not the dylib itself.
+    if (name.endsWith(".dylib")) libraries.push(relative)
+    resources.push(relative)
+    if (size !== null) sizes.set(relative, size)
+  }
 
   const walk = (relative: string, parent: string) => {
     const absolute = relative === "" ? bundlePath : `${bundlePath}/${relative}`
-    // Sorted so the walk does not depend on the order the file system happens to report.
     const names = (manager.readDirectorySync(absolute) as string[]).slice().sort()
     for (const name of names) {
       if (name === "." || name === "..") continue
@@ -150,19 +171,60 @@ export function collectResources(bundlePath: string, executableName: string): {
         }
         continue
       }
-      if (childRelative === executableName) continue // sealed by the CodeDirectory, not here
-      // A `.dylib` is signed in its own right AND sealed as a resource — the reference signer's
-      // `should_hash_resource` only exempts files *inside* a nested bundle, not the dylib itself.
-      if (name.endsWith(".dylib")) libraries.push(childRelative)
-      resources.push(childRelative)
+      addFile(childRelative, name, null)
     }
   }
-  walk("", "")
 
-  resources.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const entries = (manager.readDirectorySync(bundlePath, true) as string[])
+    .filter(entry => entry.split("/").every(part => part !== "" && part !== "." && part !== ".."))
+    .sort(comparePaths)
+  const parents = new Set<string>()
+  for (const entry of entries) {
+    for (let at = entry.indexOf("/"); at !== -1; at = entry.indexOf("/", at + 1)) parents.add(entry.slice(0, at))
+  }
+  const excluded = new Set<string>()
+  const insideExcluded = (entry: string) => {
+    for (let at = entry.indexOf("/"); at !== -1; at = entry.indexOf("/", at + 1)) {
+      if (excluded.has(entry.slice(0, at))) return true
+    }
+    return false
+  }
+
+  for (const entry of entries) {
+    if (insideExcluded(entry)) continue
+    const slash = entry.lastIndexOf("/")
+    const name = entry.slice(slash + 1)
+    const parent = parentNameOf(entry, slash)
+    const absolute = `${bundlePath}/${entry}`
+    if (name === "_CodeSignature" || name === "CodeResources") {
+      excluded.add(entry)
+      continue
+    }
+    if (parents.has(entry)) {
+      if (isCodeBundle(parent, absolute)) {
+        nested.push(entry)
+        excluded.add(entry)
+      }
+      continue
+    }
+    const stat = manager.statSync(absolute)
+    if (stat.type === "NSFileTypeDirectory" || stat.type === "directory") {
+      if (isCodeBundle(parent, absolute)) nested.push(entry)
+      continue
+    }
+    if (stat.type === "NSFileTypeSymbolicLink" || stat.type === "link") {
+      if (!manager.isDirectorySync(absolute)) addFile(entry, name, null)
+      else if (isCodeBundle(parent, absolute)) nested.push(entry)
+      else walk(entry, name)
+      continue
+    }
+    addFile(entry, name, Number(stat.size ?? 0))
+  }
+
+  resources.sort(comparePaths)
   nested.sort()
   libraries.sort()
-  return { resources, nested, libraries }
+  return { resources, nested, libraries, sizes }
 }
 
 /** What a bundle contains right now: the executable name plus everything `collectResources` finds. */
@@ -198,10 +260,14 @@ export function untouchedBySigning(bundlePath: string): (relative: string) => bo
   }
 }
 
-async function digestResources(bundlePath: string, paths: string[]): Promise<ResourceEntry[]> {
+async function digestResources(
+  bundlePath: string,
+  paths: string[],
+  sizeOf: (path: string) => number | undefined,
+): Promise<ResourceEntry[]> {
   const entries: ResourceEntry[] = []
   for (const path of paths) {
-    entries.push({ path, digests: await digestFile(`${bundlePath}/${path}`) })
+    entries.push({ path, digests: await digestFile(`${bundlePath}/${path}`, sizeOf(path)) })
   }
   return entries
 }
@@ -283,8 +349,8 @@ async function signOne(
   host: HostContext | null,
 ): Promise<SignedBundleResult> {
   // The executable name and the nested bundles come from the Info.plist as it is now; the
-  // resource list is gathered AFTER the writes below, because the envelope has to seal the bytes
-  // that will actually be in the bundle.
+  // resources are hashed AFTER the writes below, because the envelope has to seal the bytes that
+  // will actually be in the bundle. The writes add at most the profile to the list.
   const infoBefore = readPlistFile(`${bundlePath}/Info.plist`)
   const executableName = str(infoBefore, "CFBundleExecutable")
   if (executableName === undefined) {
@@ -355,8 +421,12 @@ async function signOne(
   // earlier signer left in `_CodeSignature` goes first: a stray `ResourceRules.plist` would survive
   // unsealed, and a device reads that as a sealed resource gone missing.
   const infoBytes = readBytes(`${bundlePath}/Info.plist`)
-  const resources = await digestResources(
-    bundlePath, collectResources(bundlePath, executableName).resources)
+  const resourcePaths = carriesProfile && !layoutBefore.resources.includes("embedded.mobileprovision")
+    ? [...layoutBefore.resources, "embedded.mobileprovision"].sort(comparePaths)
+    : layoutBefore.resources
+  const rewritten = new Set(["Info.plist", "embedded.mobileprovision", ...layoutBefore.libraries])
+  const resources = await digestResources(bundlePath, resourcePaths,
+    path => rewritten.has(path) ? undefined : layoutBefore.sizes.get(path))
   // A nested bundle's files are sealed one by one, re-rooted under this bundle, and so are its
   // executable and its own envelope. The reference signer's `merge_sub_bundle_resources` does
   // exactly this; leaving them out was this project's own guess, and it was wrong.

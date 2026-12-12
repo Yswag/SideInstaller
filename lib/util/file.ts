@@ -43,8 +43,8 @@ export function digestBytes(bytes: Bytes): FileDigests {
   return { sha1: sha1(bytes), sha256: sha256(bytes) }
 }
 
-export async function digestFile(path: string): Promise<FileDigests> {
-  const size = fileSize(path)
+export async function digestFile(path: string, knownSize?: number): Promise<FileDigests> {
+  const size = knownSize ?? fileSize(path)
   if (size > WHOLE_READ_LIMIT) {
     if (pythonHeld() && !pythonHosted()) throw new Error(`file: ${path} is ${size} bytes, over ${WHOLE_READ_LIMIT}, and Python is held by the device link`)
     return digestFileStreaming(path)
