@@ -46,6 +46,7 @@ import { builtInReflectionAvailable, effectiveConnection } from "./connection"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
+import { extractIpaIcon } from "./icons"
 import { asDict, archivePath, parsePlist, removeUnpackedDirectory, str, unpackDirectory, unpackIpa, yieldToRuntime, type Bytes, type PlistDict } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -472,16 +473,22 @@ export class Engine {
     return this.source === "import" ? this.importedName : null
   }
 
-  setImportedIpa(ipa: DownloadedIpa, name: string) {
+  get importedIcon(): string | null {
+    return this.source === "import" ? this.importedIconPath : null
+  }
+
+  setImportedIpa(ipa: DownloadedIpa, name: string, iconPath: string | null = null) {
     const previous = this.importedIpa?.path
     this.importedIpa = ipa
     this.importedName = name
+    this.importedIconPath = iconPath
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
     if (previous !== undefined && previous !== ipa.path) FileManager.removeSync(previous)
   }
 
   private importedName: string | null = null
+  private importedIconPath: string | null = null
 
   get releaseChannel(): ReleaseChannel {
     this.loadSelection()
@@ -2797,6 +2804,7 @@ export const installStep: StepDefinition = {
     const manager: any = (globalThis as any).FileManager
     if (manager === undefined) throw new StepError("install.noFileManager")
     if (!manager.existsSync(ipaPath)) throw new StepError("install.ipaMissing", { path: ipaPath })
+    await extractIpaIcon(ipaPath)
 
     // 2. unpack it, and learn what it calls itself.
     ctx.say("install.unpacking", { path: ipaPath })

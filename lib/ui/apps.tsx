@@ -90,7 +90,7 @@ function RecordRow({ record, owned }: { record: InstalledRecord, owned: boolean 
       }}
     >
       <HStack spacing={14}>
-        <AppIcon url={look.url} name={record.name} size={52} saturation={record.deviceState === "missing" ? 0 : 1} />
+        <AppIcon url={look.url} file={look.file} name={record.name} size={52} saturation={record.deviceState === "missing" ? 0 : 1} />
         <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
           <Text font="body" fontWeight="semibold" lineLimit={1}>{record.name}</Text>
           <Text font="caption2" fontDesign="monospaced" foregroundStyle="tertiaryLabel" lineLimit={1} truncationMode="middle">

@@ -12,6 +12,7 @@ import { t, type TranslationKey } from "../i18n"
 import { runFraction } from "../progress"
 import { importedArchivePath } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
+import { extractIpaIcon } from "../icons"
 import { BUILD_LOOK } from "./app-icons"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
 
@@ -36,6 +37,7 @@ const STAGE_LABEL: Record<string, TranslationKey> = {
 interface Identity {
   name: string
   iconURL?: string
+  iconFile?: string | null
   tint?: string
 }
 
@@ -43,7 +45,7 @@ function identity(): Identity {
   const target = engine.sourceTarget
   if (target !== null) return { name: target.name, iconURL: target.iconURL, tint: target.tint }
   const source = engine.installSource
-  if (source === "import") return { name: engine.importedFileName ?? t("install.import") }
+  if (source === "import") return { name: engine.importedFileName ?? t("install.import"), iconFile: engine.importedIcon }
   return { name: buildName(source), iconURL: BUILD_LOOK[source].icon, tint: BUILD_LOOK[source].tint }
 }
 
@@ -93,7 +95,7 @@ async function importIpa(): Promise<void> {
       return
     }
     if (engine.isRunning || engine.installSource !== "import") FileManager.removeSync(copy)
-    else engine.setImportedIpa({ path: copy, bytes: stat.size }, name)
+    else engine.setImportedIpa({ path: copy, bytes: stat.size }, name, (await extractIpaIcon(copy))?.path ?? null)
   } catch (error) {
     await Dialog.alert(t("install.importFailed", { message: error instanceof Error ? error.message : String(error) }))
   } finally {
@@ -137,7 +139,7 @@ function RunStage({ onClose }: { onClose: () => void }) {
           rotationEffect={90}
           animation={{ animation: Animation.easeOut(0.3), value: fraction }}
         />
-        <AppIcon url={who.iconURL} name={who.name} size={132} saturation={stopped !== null ? 0 : Math.max(fraction, 0.05)} />
+        <AppIcon url={who.iconURL} file={who.iconFile} name={who.name} size={132} saturation={stopped !== null ? 0 : Math.max(fraction, 0.05)} />
       </ZStack>
       <HStack alignment="firstTextBaseline" spacing={2} padding={{ top: 26 }}>
         <Text font={76} fontWeight="thin" monospacedDigit kerning={-2} contentTransition="numericText" foregroundStyle={stopped !== null ? "systemRed" : "label"}>
@@ -321,7 +323,11 @@ function PlateView({ kind, disabled, onRun }: { kind: Plate, disabled: boolean, 
       containerRelativeFrame={{ axes: "horizontal", count: 10, span: 9, spacing: 14 }}
     >
       <HStack alignment="top">
-        {look === undefined ? <ImportArtwork size={76} /> : <AppIcon url={look.icon} name={name} size={76} />}
+        {look !== undefined
+          ? <AppIcon url={look.icon} name={name} size={76} />
+          : importReady && engine.importedIcon !== null
+            ? <AppIcon file={engine.importedIcon} name={engine.importedFileName ?? name} size={76} />
+            : <ImportArtwork size={76} />}
         <Spacer />
         {kind === "import" ? null : <VersionMenu source={kind} disabled={disabled} />}
       </HStack>
@@ -401,7 +407,7 @@ function FinishedSheet({ onClose }: { onClose: () => void }) {
   return (
     <ScrollView presentationDetents={["medium", "large"]} presentationDragIndicator="visible">
       <VStack spacing={0} padding={{ horizontal: MARGIN, top: 36, bottom: 24 }}>
-        <AppIcon url={who.iconURL} name={installed.name} size={96} />
+        <AppIcon url={who.iconURL} file={who.iconFile} name={installed.name} size={96} />
         <Caption>{t("install.finished")}</Caption>
         <Text font={26} fontWeight="bold" kerning={-0.6} padding={{ top: 6 }}>{installed.name}</Text>
         <Caption>{installed.version}</Caption>
@@ -456,7 +462,7 @@ function RunBarBody() {
   const label = STAGE_LABEL[current.id] !== undefined ? t(STAGE_LABEL[current.id]) : engine.titleOf(current)
   return (
     <HStack spacing={12} padding={{ horizontal: 14, vertical: 10 }} frame={{ maxWidth: "infinity" }} contentShape="capsule" glassEffect="capsule">
-      <AppIcon url={who.iconURL} name={who.name} size={32} saturation={Math.max(fraction, 0.05)} />
+      <AppIcon url={who.iconURL} file={who.iconFile} name={who.name} size={32} saturation={Math.max(fraction, 0.05)} />
       <VStack alignment="leading" spacing={1}>
         <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1}>{who.name}</Text>
         <Caption>{label}</Caption>

@@ -1,4 +1,5 @@
 import type { InstallSource } from "../builds"
+import { iconFile } from "../icons"
 import type { TranslationKey } from "../i18n"
 import { sourceLibrary } from "./source-manager"
 
@@ -23,6 +24,7 @@ const KNOWN: Record<string, { icon: string, tint: string }> = {
 }
 
 export interface IconLook {
+  file?: string
   url?: string
   tint?: string
 }
@@ -30,11 +32,12 @@ export interface IconLook {
 export function lookOf(identifier: string, teamId: string): IconLook {
   const suffix = teamId.length > 0 ? `.${teamId}` : ""
   const base = suffix.length > 0 && identifier.endsWith(suffix) ? identifier.slice(0, -suffix.length) : identifier
+  const file = iconFile(base) ?? undefined
   const known = KNOWN[base]
-  if (known !== undefined) return { url: known.icon, tint: known.tint }
+  if (known !== undefined) return { file, url: known.icon, tint: known.tint }
   for (const entry of sourceLibrary().list) {
     const app = entry.source?.apps.find(candidate => candidate.bundleIdentifier === base)
-    if (app !== undefined) return { url: app.iconURL, tint: app.tint }
+    if (app !== undefined) return { file, url: app.iconURL, tint: app.tint }
   }
-  return {}
+  return { file }
 }

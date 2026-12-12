@@ -64,14 +64,22 @@ function IconBadge({ label, size }: { label: string, size: number }) {
   )
 }
 
-export function AppIcon({ url, name, size, saturation = 1, badge }: {
+const images = new Map<string, UIImage | null>()
+
+function loadImage(path: string): UIImage | null {
+  if (!images.has(path)) images.set(path, UIImage.fromFile(path))
+  return images.get(path) ?? null
+}
+
+export function AppIcon({ url, file, name, size, saturation = 1, badge }: {
   url?: string
+  file?: string | null
   name: string
   size: number
   saturation?: number
   badge?: string
 }) {
-  const icon = <IconArtwork url={url} name={name} size={size} saturation={saturation} />
+  const icon = <IconArtwork url={url} file={file ?? undefined} name={name} size={size} saturation={saturation} />
   if (badge === undefined) return icon
   return (
     <ZStack frame={{ width: size, height: size }} overlay={{ alignment: "bottom", content: <IconBadge label={badge} size={size} /> }}>
@@ -80,7 +88,8 @@ export function AppIcon({ url, name, size, saturation = 1, badge }: {
   )
 }
 
-function IconArtwork({ url, name, size, saturation }: { url?: string, name: string, size: number, saturation: number }) {
+function IconArtwork({ url, file, name, size, saturation }: { url?: string, file?: string, name: string, size: number, saturation: number }) {
+  const image = file !== undefined ? loadImage(file) : null
   const fallback = (
     <ZStack frame={{ width: size, height: size }}>
       <Rectangle fill="tertiarySystemFill" />
@@ -96,9 +105,11 @@ function IconArtwork({ url, name, size, saturation }: { url?: string, name: stri
       saturation={saturation}
       overlay={<RoundedRectangle cornerRadius={size * 0.225} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} />}
     >
-      {url !== undefined
-        ? <Image imageUrl={url} placeholder={fallback} resizable scaleToFill frame={{ width: size, height: size }} />
-        : fallback}
+      {image !== null
+        ? <Image image={image} resizable scaleToFill frame={{ width: size, height: size }} />
+        : url !== undefined
+          ? <Image imageUrl={url} placeholder={fallback} resizable scaleToFill frame={{ width: size, height: size }} />
+          : fallback}
     </ZStack>
   )
 }
