@@ -43,6 +43,7 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { builtInReflectionAvailable, effectiveConnection } from "./connection"
+import { startReflector } from "./reflector"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
@@ -1933,6 +1934,10 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
   // With a proxy tool there is nothing for us to bring up: the tool owns the one VPN slot iOS
   // allows, and the address is the one it reflects, which is why it is written down.
   const connection = effectiveConnection()
+  if (connection.reflector === true) {
+    await startReflector()
+    return connection.host
+  }
   if (connection.source === "proxyApp") return connection.host
   const vpn: any = (globalThis as any).VPN
 
@@ -2059,6 +2064,11 @@ export const reflectionStep: StepDefinition = {
     }
 
     const connection = effectiveConnection()
+    if (connection.reflector === true) {
+      const started = await startReflector()
+      ctx.say("reflection.reflectorAt", { host: started.serverAddress, client: started.clientAddress })
+      return
+    }
     if (connection.source === "proxyApp") {
       // Nothing here may touch a VPN: the proxy tool holds the one iOS allows. The state below is
       // read for a warning and for the switch, and neither is worth failing the gate over.

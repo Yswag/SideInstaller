@@ -4,6 +4,9 @@ import { hostSource } from "./host"
 export interface PythonHost {
   exec(script: string): Promise<{ exitCode: number, output: string }>
   relay(fields: { host: string, port: number, psk: string }): Promise<number>
+  reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number>
+  keypair(): Promise<{ privateKey: string, publicKey: string }>
+  stats(): Promise<{ handshakes: number, received: number, sent: number, problem: string | null } | null>
   ping(): Promise<void>
   close(): void
 }
@@ -111,6 +114,29 @@ class HostConnection implements PythonHost {
     const reply = await this.call({ cmd: "relay", fields }, 8000)
     if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused the relay"))
     return Number(reply.port)
+  }
+
+  async reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number> {
+    const reply = await this.call({ cmd: "reflector", fields }, 8000)
+    if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused the reflector"))
+    return Number(reply.port)
+  }
+
+  async keypair(): Promise<{ privateKey: string, publicKey: string }> {
+    const reply = await this.call({ cmd: "keypair" }, 5000)
+    if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused a keypair"))
+    return { privateKey: String(reply.privateKey), publicKey: String(reply.publicKey) }
+  }
+
+  async stats(): Promise<{ handshakes: number, received: number, sent: number, problem: string | null } | null> {
+    const reply = await this.call({ cmd: "stats" }, 5000)
+    if (reply?.ok !== true || reply?.peer == null) return null
+    return {
+      handshakes: Number(reply.peer.handshakes),
+      received: Number(reply.peer.received),
+      sent: Number(reply.peer.sent),
+      problem: typeof reply.peer.problem === "string" ? reply.peer.problem : null,
+    }
   }
 
   close(): void {

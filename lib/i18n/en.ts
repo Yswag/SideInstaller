@@ -31,6 +31,17 @@ export const en = {
     "iOS allows one VPN at a time: Scripting's own VPN takes the slot from a running proxy tool, and " +
     "the other way round. With the proxy tool this app starts no VPN at all.",
   "settings.connection.host": "Device address",
+  "settings.connection.reflector": "WireGuard reflector (test)",
+  "settings.connection.reflectorNote":
+    "This app is the WireGuard server: install a WireGuard client, export the settings, import them " +
+    "and connect, and the device answers at {address}. iOS allows one VPN at a time, so turn the " +
+    "reflection tool you were using off first.",
+  "settings.connection.reflectorExport": "Export the WireGuard settings",
+  "settings.connection.reflectorStatus": "Check the reflector",
+  "settings.connection.reflectorIdle": "The reflector is not running. Connect the WireGuard client, then start a run from the home page.",
+  "settings.connection.reflectorStats":
+    "{handshakes} handshakes, {received} packets received, {sent} sent. Last problem: {problem}",
+  "settings.connection.reflectorFailed": "The export failed: {message}",
   "settings.connection.hostNote":
     "Where the device's pairing service and remoted answer under the reflection. {default} unless your " +
     "proxy tool reflects another address.",
@@ -101,6 +112,7 @@ export const en = {
     "able to start.",
   "reflection.intentFailed": "Could not switch the LocalDevVPN intent on: {message}",
   "reflection.proxyAt": "The reflection comes from the proxy tool, with the device at {host}",
+  "reflection.reflectorAt": "The WireGuard reflector is up: the device is at {host} and the client is {client}",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "Sign in and obtain a developer session",

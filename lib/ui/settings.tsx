@@ -1,14 +1,17 @@
 import {
   Button, HStack, Image, List, Navigation, NavigationLink, NavigationStack, Picker, ProgressView, Rectangle, Script,
-  Section, Spacer, Text, TextField, Toolbar, ToolbarItem, VStack, ZStack, useObservable,
+  Section, Spacer, Text, TextField, Toggle, Toolbar, ToolbarItem, VStack, ZStack, useObservable,
 } from "scripting"
 import {
   t, getPreference, getLocale, setPreference, availableLocales, localeName,
   type LocalePreference, type LocaleId,
 } from "../i18n"
 import {
-  DEFAULT_DEVICE_HOST, builtInReflectionAvailable, loadConnectionSettings, saveConnectionSettings, type TunnelSource,
+  DEFAULT_DEVICE_HOST, REFLECTOR_SERVER_ADDRESS, builtInReflectionAvailable, loadConnectionSettings,
+  saveConnectionSettings, type TunnelSource,
 } from "../connection"
+import { startReflector } from "../reflector"
+import { startPythonHost } from "../pyhost"
 import type { RefreshScope } from "../apps"
 import { Caption } from "./design"
 import { engine, useLiveTick } from "./engine"
@@ -57,6 +60,8 @@ function LogRow() {
   )
 }
 
+let reflectorEnsured = false
+
 export function SettingsPage() {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -67,7 +72,12 @@ export function SettingsPage() {
 
   const source = useObservable<TunnelSource>(() => loadConnectionSettings().source)
   const host = useObservable<string>(() => loadConnectionSettings().host)
+  const reflector = useObservable<boolean>(() => loadConnectionSettings().reflector === true)
   const builtIn = builtInReflectionAvailable()
+  if (reflector.value && !reflectorEnsured) {
+    reflectorEnsured = true
+    void startReflector().catch(() => {})
+  }
   const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
 
   const setRefreshScope = (next: RefreshScope) => {
@@ -76,11 +86,42 @@ export function SettingsPage() {
   }
   const setSource = (next: TunnelSource) => {
     source.setValue(next)
-    saveConnectionSettings({ source: next, host: host.value })
+    saveConnectionSettings({ source: next, host: host.value, reflector: reflector.value })
   }
   const setHost = (next: string) => {
     host.setValue(next)
-    saveConnectionSettings({ source: source.value, host: next })
+    saveConnectionSettings({ source: source.value, host: next, reflector: reflector.value })
+  }
+  const setReflector = (on: boolean) => {
+    reflector.setValue(on)
+    saveConnectionSettings({ source: source.value, host: host.value, reflector: on })
+    if (on) void startReflector().catch(() => {})
+  }
+  const exportReflectorConfig = async () => {
+    try {
+      const started = await startReflector()
+      const data = Data.fromString(started.config)
+      if (data === null) throw new Error(t("settings.connection.reflectorFailed", { message: "encode" }))
+      await DocumentPicker.exportFiles({ files: [{ data, name: "SideInstaller-wireguard.conf" }] })
+    } catch (error) {
+      await Dialog.alert(t("settings.connection.reflectorFailed", { message: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+  const checkReflector = async () => {
+    try {
+      const host = await startPythonHost()
+      const stats = await host.stats()
+      if (stats === null) {
+        await Dialog.alert(t("settings.connection.reflectorIdle"))
+        return
+      }
+      await Dialog.alert(t("settings.connection.reflectorStats", {
+        handshakes: String(stats.handshakes), received: String(stats.received),
+        sent: String(stats.sent), problem: stats.problem ?? "—",
+      }))
+    } catch (error) {
+      await Dialog.alert(t("settings.connection.reflectorFailed", { message: error instanceof Error ? error.message : String(error) }))
+    }
   }
 
   return (
@@ -133,8 +174,22 @@ export function SettingsPage() {
           </Picker>
         </Section>
 
-        <Section header={<Text>{t("settings.connection")}</Text>} footer={<Text>{builtIn ? t("settings.connection.note") : t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}>
-          {builtIn
+        <Section header={<Text>{t("settings.connection")}</Text>} footer={<Text>{reflector.value ? t("settings.connection.reflectorNote", { address: REFLECTOR_SERVER_ADDRESS }) : builtIn ? t("settings.connection.note") : t("settings.connection.hostNote", { default: DEFAULT_DEVICE_HOST })}</Text>}>
+          <Toggle
+            title={t("settings.connection.reflector")}
+            value={reflector.value}
+            onChanged={setReflector}
+            disabled={locked}
+          />
+          {reflector.value
+            ? (
+              <>
+                <Button title={t("settings.connection.reflectorExport")} action={() => { void exportReflectorConfig() }} disabled={locked} />
+                <Button title={t("settings.connection.reflectorStatus")} action={() => { void checkReflector() }} disabled={locked} />
+              </>
+            )
+            : null}
+          {!reflector.value && builtIn
             ? (
               <Picker
                 title={t("settings.connection.source")}
@@ -146,7 +201,7 @@ export function SettingsPage() {
               </Picker>
             )
             : null}
-          {!builtIn || source.value === "proxyApp"
+          {!reflector.value && (!builtIn || source.value === "proxyApp")
             ? (
               <HStack>
                 <Text foregroundStyle="label">{t("settings.connection.host")}</Text>
@@ -159,6 +214,15 @@ export function SettingsPage() {
                   fontDesign="monospaced"
                   onChanged={value => setHost(value)}
                 />
+              </HStack>
+            )
+            : null}
+          {reflector.value
+            ? (
+              <HStack>
+                <Text foregroundStyle="secondaryLabel">{t("settings.connection.host")}</Text>
+                <Spacer />
+                <Text fontDesign="monospaced">{REFLECTOR_SERVER_ADDRESS}</Text>
               </HStack>
             )
             : null}

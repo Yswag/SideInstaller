@@ -32,6 +32,16 @@ export const zhHant: Catalog = {
     "iOS 同時只允許一條 VPN：用 Scripting 自身的 VPN 會頂掉正在跑的代理工具，反過來也一樣。" +
     "選代理工具時，本程式不會啟動任何 VPN。",
   "settings.connection.host": "對端位址",
+  "settings.connection.reflector": "WireGuard 反射（測試）",
+  "settings.connection.reflectorNote":
+    "本程式自己當 WireGuard 伺服器：裝一個 WireGuard 用戶端，匯出設定並匯入、連上，" +
+    "裝置就會在 {address} 回應。iOS 同時只能一條 VPN，測試前先把原本的反射工具關掉。",
+  "settings.connection.reflectorExport": "匯出 WireGuard 設定",
+  "settings.connection.reflectorStatus": "檢查反射狀態",
+  "settings.connection.reflectorIdle": "反射還沒啟動。先讓 WireGuard 用戶端連上，再從首頁跑一次。",
+  "settings.connection.reflectorStats":
+    "握手 {handshakes} 次、收到 {received} 包、送出 {sent} 包。最後問題：{problem}",
+  "settings.connection.reflectorFailed": "匯出失敗：{message}",
   "settings.connection.hostNote":
     "反射之下，裝置的配對服務與 remoted 回應的位址。除非代理工具反射別的位址，否則就是 {default}。",
 
@@ -100,6 +110,7 @@ export const zhHant: Catalog = {
   "reflection.ownVpnUp": "Scripting 自己的 VPN 還連著，而 VPN 名額只有一個——代理工具可能起不來。",
   "reflection.intentFailed": "打不開 LocalDevVPN 開關：{message}",
   "reflection.proxyAt": "反射由代理工具提供，對端 {host}",
+  "reflection.reflectorAt": "WireGuard 反射已啟動：裝置在 {host}，用戶端是 {client}",
 
   "step.signin.title": "Apple ID",
   "step.signin.summary": "登入並取得開發者工作階段",
