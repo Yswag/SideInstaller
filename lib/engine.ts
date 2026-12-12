@@ -1907,15 +1907,23 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
   return null
 }
 
+const BACKGROUND_REFLECTOR_CLIENT_WAIT_MS = 5_000
+
 /**
- * The address the device is reachable at right now, without bringing anything up.
+ * The address the device is reachable at right now, without bringing up a VPN.
  *
  * A run started by a Shortcut has nobody in front of the app to answer for a VPN, so it uses this:
  * whatever is live is used, and an empty answer means the run fails with a message instead of
- * starting a tunnel behind a shortcut.
+ * starting a tunnel behind a shortcut. The built-in reflector is only a socket in this app, so it is
+ * started here like everywhere else.
  */
 export async function liveReflectionAddress(): Promise<string> {
   const connection = effectiveConnection()
+  if (connection.reflector === true) {
+    await startReflector()
+    await awaitReflectorClient(BACKGROUND_REFLECTOR_CLIENT_WAIT_MS)
+    return connection.host
+  }
   if (connection.source === "proxyApp") return connection.host
   const local = await readLocalDevState()
   return local === null ? "" : reflectedAddressOf(local)
