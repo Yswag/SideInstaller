@@ -30,9 +30,9 @@ export function squircle(size: number) {
   return { type: "rect" as const, cornerRadius: size * 0.225, style: "continuous" as const }
 }
 
-export function Caption({ children, color = "tertiaryLabel" }: { children: string, color?: Color }) {
+export function Caption({ children, color = "tertiaryLabel", verbatim = false }: { children: string, color?: Color, verbatim?: boolean }) {
   return (
-    <Text font="caption2" fontDesign="monospaced" fontWeight="medium" kerning={1.2} textCase="uppercase" foregroundStyle={color} lineLimit={1}>
+    <Text font="caption2" fontDesign="monospaced" fontWeight="medium" kerning={verbatim ? 0.4 : 1.2} textCase={verbatim ? null : "uppercase"} foregroundStyle={color} lineLimit={1} truncationMode="middle">
       {children}
     </Text>
   )
@@ -178,6 +178,25 @@ export function EmptyState({ systemImage, title, action }: { systemImage: string
         )
         : null}
     </VStack>
+  )
+}
+
+export function lifeColor(days: number): Color {
+  return days <= 1 ? "systemRed" : days <= 3 ? "systemOrange" : "systemGreen"
+}
+
+export function DayGauge({ days, color, total = 7 }: { days: number, color: Color, total?: number }) {
+  return (
+    <HStack spacing={3} alignment="bottom">
+      {Array.from({ length: total }, (_, index) => (
+        <Rectangle
+          key={index}
+          fill={index < days ? color : "quaternaryLabel"}
+          frame={{ width: 4, height: 18 }}
+          clipShape="capsule"
+        />
+      ))}
+    </HStack>
   )
 }
 

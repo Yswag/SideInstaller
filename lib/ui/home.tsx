@@ -12,20 +12,12 @@ import { t, type TranslationKey } from "../i18n"
 import { runFraction } from "../progress"
 import { importedArchivePath } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
+import { BUILD_LOOK } from "./app-icons"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
-
-const SIDESTORE_ICON = "https://sidestore.io/assets/icon.png"
-const LIVECONTAINER_ICON = "https://raw.githubusercontent.com/LiveContainer/LiveContainer/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
 
 type Plate = InstallSource | "import"
 
 const PLATES: Plate[] = [...INSTALL_SOURCES, "import"]
-
-const BUILD_LOOK: Record<InstallSource, { icon: string, tint: string, note: TranslationKey }> = {
-  sideStore: { icon: SIDESTORE_ICON, tint: "#8E5CF7", note: "home.plate.sideStore" },
-  liveContainer: { icon: LIVECONTAINER_ICON, tint: "#3A6DF0", note: "home.plate.liveContainer" },
-  liveContainerPlain: { icon: LIVECONTAINER_ICON, tint: "#2F7CF6", note: "home.plate.liveContainerPlain" },
-}
 
 const SWAP = Animation.smooth({ duration: 0.45 })
 

@@ -604,6 +604,9 @@ export const en = {
   "stage.identity": "Certificate",
   "stage.pair": "Pair",
   "stage.install": "Install",
+  "apps.soonest": "{name} expires first",
+  "apps.daysUnit": "days",
+  "apps.refreshedShort": "Refreshed",
 
   "language.system": "System ({name})",
   "language.name.en": "English",
