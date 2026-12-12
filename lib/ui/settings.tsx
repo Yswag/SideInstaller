@@ -15,7 +15,6 @@ import {
 import type { RefreshScope } from "../apps"
 import { ACCENT, ACCENT2, DARK_SCHEME, ERROR, OK, WARN } from "./theme"
 import { engine, useLiveTick } from "./engine"
-import { developerImage, megabytes, useDeveloperImage } from "./ddi-manager"
 
 const LEVEL_TINT = {
   info: "secondaryLabel",
@@ -79,18 +78,10 @@ function AccountRow({ email, active, disabled, onUse }: {
   return active ? row : <Button action={onUse} disabled={disabled}>{row}</Button>
 }
 
-/** Drops the cached image files once the person says so. */
-async function deleteDeveloperImage(): Promise<void> {
-  if (!await Dialog.confirm(t("settings.ddi.deleteConfirm"))) return
-  await developerImage.deleteFiles()
-}
-
 /** A read-only row: a label, and a value that may be long. */
 export function SettingsPage() {
   const dismiss = Navigation.useDismiss()
   const tick = useLiveTick()
-  useDeveloperImage()
-  const image = developerImage.state
 
   const account = engine.savedAccount
   const accounts = engine.savedAccounts
@@ -222,51 +213,6 @@ export function SettingsPage() {
             />
           </Section>
           : null}
-
-        <Section
-          header={<Text>{t("settings.ddi")}</Text>}
-          footer={<Text>{t("settings.ddi.note")}</Text>}
-        >
-          <HStack spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            <Image
-              systemName={image.ready ? "checkmark.seal.fill" : "arrow.down.circle"}
-              font="subheadline"
-              foregroundStyle={image.ready ? OK : WARN}
-            />
-            <Text
-              font="subheadline"
-              foregroundStyle="secondaryLabel"
-              multilineTextAlignment="leading"
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-            >
-              {image.ready
-                ? t("settings.ddi.ready", { size: megabytes(image.bytes) })
-                : t("settings.ddi.missing", { present: image.present, total: image.total })}
-            </Text>
-          </HStack>
-
-          {image.progress !== null ? <ProgressView value={image.progress} total={1} /> : null}
-
-          {image.failure.length > 0
-            ? <Text font="caption" foregroundStyle={ERROR} multilineTextAlignment="leading">
-              {t("settings.ddi.failed", { message: image.failure })}
-            </Text>
-            : null}
-
-          <Button
-            title={image.busy ? t("settings.ddi.downloading") : t("settings.ddi.download")}
-            action={() => { void developerImage.download() }}
-            disabled={image.busy || image.ready}
-          />
-
-          {image.present > 0
-            ? <Button
-              title={t("settings.ddi.delete")}
-              action={() => { void deleteDeveloperImage() }}
-              disabled={image.busy}
-            />
-            : null}
-        </Section>
 
         <Section header={<Text>{t("settings.log.count", { count: lineCount })}</Text>}>
           <LogConsole tick={tick} />
