@@ -1,4 +1,4 @@
-import { Button, Capsule, HStack, Image, Rectangle, RoundedRectangle, Text, VStack, ZStack } from "scripting"
+import { Button, Capsule, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Text, VStack, ZStack, useEffect, useObservable } from "scripting"
 import type { Color } from "scripting"
 
 export const MARGIN = 24
@@ -103,25 +103,28 @@ function IconArtwork({ url, name, size, saturation }: { url?: string, name: stri
   )
 }
 
-export function WideButton({ title, palette, action, disabled = false, width }: {
+export function WideButton({ title, palette, action, disabled = false, busy = false, width }: {
   title: string
   palette: Palette
   action: () => void
   disabled?: boolean
+  busy?: boolean
   width?: number
 }) {
   return (
-    <Button action={action} buttonStyle="plain" disabled={disabled}>
-      <Text
-        font="body"
-        fontWeight="semibold"
-        foregroundStyle={palette.onFill}
+    <Button action={action} buttonStyle="plain" disabled={disabled || busy}>
+      <HStack
+        spacing={10}
         frame={width !== undefined ? { width, height: 50 } : { maxWidth: "infinity", minHeight: 50 }}
-        background={<Rectangle fill={palette.fill} clipShape="capsule" />}
-        opacity={disabled ? 0.35 : 1}
+        background={<Rectangle fill={palette.fill} opacity={busy ? 0.14 : 1} clipShape="capsule" />}
+        opacity={disabled && !busy ? 0.35 : 1}
+        animation={{ animation: SETTLE, value: busy }}
       >
-        {title}
-      </Text>
+        {busy ? <ProgressView controlSize="small" tint={palette.text} /> : null}
+        <Text font="body" fontWeight="semibold" foregroundStyle={busy ? palette.text : palette.onFill} contentTransition="opacity">
+          {title}
+        </Text>
+      </HStack>
     </Button>
   )
 }
@@ -177,6 +180,39 @@ export function EmptyState({ systemImage, title, action }: { systemImage: string
           </Button>
         )
         : null}
+    </VStack>
+  )
+}
+
+export const SETTLE = Animation.smooth({ duration: 0.4 })
+
+export const RISE = Transition.opacity().combined(Transition.move("bottom"))
+
+export const FADE = Transition.opacity()
+
+const SKELETON_WIDTHS: [number, number][] = [[210, 150], [170, 120], [240, 90]]
+
+export function SkeletonRows({ count = 3 }: { count?: number }) {
+  const dim = useObservable(false)
+  useEffect(() => {
+    withAnimation(Animation.smooth({ duration: 0.9 }).repeatForever(true), () => dim.setValue(true))
+  }, [])
+  return (
+    <VStack spacing={0} opacity={dim.value === true ? 0.45 : 1}>
+      <Hairline />
+      {Array.from({ length: count }, (_, index) => {
+        const [title, detail] = SKELETON_WIDTHS[index % SKELETON_WIDTHS.length]
+        return (
+          <VStack key={index} spacing={0}>
+            {index > 0 ? <Hairline /> : null}
+            <VStack alignment="leading" spacing={9} padding={{ vertical: 20 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+              <Rectangle fill="tertiarySystemFill" frame={{ width: title, height: 14 }} clipShape="capsule" />
+              <Rectangle fill="quaternarySystemFill" frame={{ width: detail, height: 10 }} clipShape="capsule" />
+            </VStack>
+          </VStack>
+        )
+      })}
+      <Hairline />
     </VStack>
   )
 }

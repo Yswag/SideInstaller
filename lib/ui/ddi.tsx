@@ -41,7 +41,8 @@ export function DeveloperImagePage() {
           <WideButton
             title={image.busy ? t("settings.ddi.downloading") : t("settings.ddi.download")}
             palette={NEUTRAL}
-            disabled={image.busy || image.ready}
+            busy={image.busy}
+            disabled={image.ready}
             action={() => { void developerImage.download() }}
           />
         </VStack>
