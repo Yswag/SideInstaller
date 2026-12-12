@@ -638,6 +638,55 @@ class NativeTls:
         if self.raw is not None:
             self.raw.close()
 
+def load_checksum():
+    try:
+        function = ctypes.CDLL(None).os_cpu_in_cksum
+    except (AttributeError, OSError):
+        return None
+    function.restype = ctypes.c_uint32
+    function.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+    return function
+
+CHECKSUM = load_checksum() if sys.byteorder == "little" else None
+CDTUNNEL_MAGIC = b"CDTunnel"
+CDTUNNEL_HEADER = 10
+IPV6_HEADER = 40
+TCP_PROTOCOL_WORD = 0x0600
+
+class Uplink:
+    def __init__(self, checksum, base):
+        self.checksum = checksum
+        self.base = base
+        self.preamble = True
+
+    def complete(self, view, filled):
+        position = 0
+        if self.preamble:
+            if filled < CDTUNNEL_HEADER:
+                return 0
+            if view[0:8] == CDTUNNEL_MAGIC:
+                position = CDTUNNEL_HEADER + ((view[8] << 8) | view[9])
+                if filled < position:
+                    return 0
+            self.preamble = False
+        while filled - position >= IPV6_HEADER:
+            if view[position] >> 4 != 6:
+                raise ValueError("relay: not an IPv6 packet")
+            total = IPV6_HEADER + ((view[position + 4] << 8) | view[position + 5])
+            if filled - position < total:
+                break
+            segment = total - IPV6_HEADER
+            if view[position + 6] == 6 and segment >= 20:
+                view[position + 56] = 0
+                view[position + 57] = 0
+                start = self.base + position
+                partial = self.checksum(start + 8, 32, ((segment & 0xff) << 8) + (segment >> 8) + TCP_PROTOCOL_WORD)
+                value = ~self.checksum(start + IPV6_HEADER, segment, partial) & 0xffff
+                view[position + 56] = value & 0xff
+                view[position + 57] = value >> 8
+            position += total
+        return position
+
 def relay_tls(field):
     psk = bytes.fromhex(field["psk"])
     if LIBSSL is not None and field.get("tls", "auto") != "python":
@@ -656,7 +705,8 @@ def serve_relay(conn, message, announce):
         reply(conn, {"id": message["id"], "ok": False, "error": "bind failed: %s" % error})
         return
     server.settimeout(30)
-    announce(server.getsockname()[1])
+    offload = bool(field.get("checksum")) and CHECKSUM is not None
+    announce(server.getsockname()[1], extra={"checksumOffload": offload})
     try:
         local, _ = server.accept()
     except OSError as error:
@@ -681,6 +731,9 @@ def serve_relay(conn, message, announce):
     local.sendall(bytes([1]))
     up = ctypes.create_string_buffer(RELAY_CHUNK)
     up_view = memoryview(up).cast("B")
+    up_base = ctypes.addressof(up)
+    uplink = Uplink(CHECKSUM, up_base) if offload else None
+    carry = 0
     down = ctypes.create_string_buffer(RELAY_CHUNK)
     down_view = memoryview(down).cast("B")
     try:
@@ -688,10 +741,16 @@ def serve_relay(conn, message, announce):
             ready = [remote] if tls.pending() else select.select([local, remote], [], [], 0.5)[0]
             for end in ready:
                 if end is local:
-                    length = local.recv_into(up_view)
+                    length = local.recv_into(up_view[carry:])
                     if length == 0:
                         raise EOFError
-                    tls.send(up, up_view, length)
+                    filled = carry + length
+                    complete = filled if uplink is None else uplink.complete(up_view, filled)
+                    if complete:
+                        tls.send(up, up_view, complete)
+                    carry = filled - complete
+                    if carry and complete:
+                        ctypes.memmove(up_base, up_base + complete, carry)
                 else:
                     length = tls.receive(down, down_view)
                     if length is None:
@@ -749,9 +808,10 @@ def main():
         elif command == "relay" or command == "reflector":
             mixed = {}
             opened = threading.Event()
-            def announce(port, public="", mixed=mixed, opened=opened):
+            def announce(port, public="", extra=None, mixed=mixed, opened=opened):
                 mixed["port"] = port
                 mixed["publicKey"] = public
+                mixed["extra"] = extra or {}
                 opened.set()
             if command == "relay":
                 thread = threading.Thread(target=serve_relay, args=(connection, message, announce), daemon=True)
@@ -763,6 +823,7 @@ def main():
                 payload = {"id": message["id"], "ok": True, "port": mixed["port"]}
                 if mixed["publicKey"]:
                     payload["publicKey"] = mixed["publicKey"]
+                payload.update(mixed["extra"])
                 reply(connection, payload)
             else:
                 reply(connection, {"id": message["id"], "ok": False, "error": "the %s did not start in time" % command})

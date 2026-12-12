@@ -7,6 +7,10 @@ const OUR_WSCALE = 8
 const ADVERTISED_WINDOW = 0xfffe
 const SEND_WINDOW = 1 << 20
 const MSS_CAP = 16000
+const DATA_HEADER = IPV6_HEADER + 20
+const BATCH_SEGMENTS = 64
+const BATCH_BYTES = 256 * 1024
+const NO_OPTIONS = new Uint8Array(0)
 
 export const TCP_FLAG = { FIN: 0x01, SYN: 0x02, RST: 0x04, PSH: 0x08, ACK: 0x10 } as const
 
@@ -302,36 +306,49 @@ export class TunnelTcp {
     this.blocked = false
   }
 
-  private send(connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes = new Uint8Array(0)): void {
-    const sentAt = Date.now()
+  private writePacket(
+    target: Uint8Array, at: number, connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes,
+  ): number {
     const optionBytes = (options.length + 3) & ~3
     const segmentLength = 20 + optionBytes + payload.length
-    const packet = new Uint8Array(IPV6_HEADER + segmentLength)
-    packet[0] = 0x60
-    packet[4] = segmentLength >> 8
-    packet[5] = segmentLength & 0xff
-    packet[6] = PROTOCOL_TCP
-    packet[7] = 255
-    packet.set(this.source, 8)
-    packet.set(this.destination, 24)
+    target[at] = 0x60
+    target[at + 4] = segmentLength >> 8
+    target[at + 5] = segmentLength & 0xff
+    target[at + 6] = PROTOCOL_TCP
+    target[at + 7] = 255
+    target.set(this.source, at + 8)
+    target.set(this.destination, at + 24)
 
-    const segment = packet.subarray(IPV6_HEADER)
-    const view = new DataView(packet.buffer, IPV6_HEADER)
+    const segmentAt = at + IPV6_HEADER
+    const view = new DataView(target.buffer, target.byteOffset + segmentAt)
     view.setUint16(0, connection.localPort)
     view.setUint16(2, connection.remotePort)
     view.setUint32(4, seq >>> 0)
     view.setUint32(8, flags & TCP_FLAG.ACK ? connection.ack >>> 0 : 0)
-    segment[12] = (5 + optionBytes / 4) << 4
-    segment[13] = flags
+    target[segmentAt + 12] = (5 + optionBytes / 4) << 4
+    target[segmentAt + 13] = flags
     view.setUint16(14, ADVERTISED_WINDOW)
-    segment.set(options, 20)
-    segment.fill(1, 20 + options.length, 20 + optionBytes)
-    segment.set(payload, 20 + optionBytes)
-    view.setUint16(16, tcpChecksum(this.source, this.destination, segment))
-    if (!this.pipe.send(packet)) this.block()
-    this.sendMs += Date.now() - sentAt
-    this.sentPackets++
-    this.sentBytes += payload.length
+    target.set(options, segmentAt + 20)
+    target.fill(1, segmentAt + 20 + options.length, segmentAt + 20 + optionBytes)
+    target.set(payload, segmentAt + 20 + optionBytes)
+    if (!this.pipe.checksumOffload) {
+      view.setUint16(16, tcpChecksum(this.source, this.destination, target.subarray(segmentAt, segmentAt + segmentLength)))
+    }
+    return IPV6_HEADER + segmentLength
+  }
+
+  private transmit(packets: Bytes, count: number, payloadBytes: number, startedAt: number): void {
+    if (!this.pipe.send(packets)) this.block()
+    this.sendMs += Date.now() - startedAt
+    this.sentPackets += count
+    this.sentBytes += payloadBytes
+  }
+
+  private send(connection: TcpConnection, seq: number, flags: number, payload: Bytes, options: Bytes = NO_OPTIONS): void {
+    const startedAt = Date.now()
+    const packet = new Uint8Array(IPV6_HEADER + 20 + ((options.length + 3) & ~3) + payload.length)
+    this.writePacket(packet, 0, connection, seq, flags, payload, options)
+    this.transmit(packet, 1, payload.length, startedAt)
   }
 
   connect(port: number): Promise<TcpConnection> {
@@ -359,18 +376,38 @@ export class TunnelTcp {
         this.windowMs += Date.now() - this.windowAt
         this.windowAt = 0
       }
-      const head = connection.writes[0]
-      const length = Math.min(this.mss, room, head.bytes.length - head.offset)
-      this.send(connection, connection.seq, TCP_FLAG.PSH | TCP_FLAG.ACK, head.bytes.subarray(head.offset, head.offset + length))
-      connection.unacked.push({ seq: connection.seq, length })
-      connection.seq = (connection.seq + length) >>> 0
-      connection.inFlight += length
-      head.offset += length
-      if (head.offset === head.bytes.length) {
-        connection.writes.shift()
-        head.resolve()
-      }
+      this.sendBatch(connection, room)
     }
+  }
+
+  private sendBatch(connection: TcpConnection, room: number): void {
+    const startedAt = Date.now()
+    const payloads: Bytes[] = []
+    let total = 0
+    let budget = room
+    for (let index = 0; index < connection.writes.length && budget > 0 && payloads.length < BATCH_SEGMENTS && total < BATCH_BYTES;) {
+      const write = connection.writes[index]
+      const length = Math.min(this.mss, budget, write.bytes.length - write.offset)
+      payloads.push(write.bytes.subarray(write.offset, write.offset + length))
+      write.offset += length
+      budget -= length
+      total += DATA_HEADER + length
+      if (write.offset === write.bytes.length) index++
+    }
+    const packets = new Uint8Array(total)
+    let at = 0
+    let payloadBytes = 0
+    for (const payload of payloads) {
+      at += this.writePacket(packets, at, connection, connection.seq, TCP_FLAG.PSH | TCP_FLAG.ACK, payload, NO_OPTIONS)
+      connection.unacked.push({ seq: connection.seq, length: payload.length })
+      connection.seq = (connection.seq + payload.length) >>> 0
+      connection.inFlight += payload.length
+      payloadBytes += payload.length
+    }
+    while (connection.writes.length > 0 && connection.writes[0].offset === connection.writes[0].bytes.length) {
+      connection.writes.shift()!.resolve()
+    }
+    this.transmit(packets, payloads.length, payloadBytes, startedAt)
   }
 
   close(connection: TcpConnection): void {

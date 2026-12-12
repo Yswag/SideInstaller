@@ -1,5 +1,5 @@
 import { toHex, type Bytes } from "../util"
-import { startPythonHost } from "../pyhost"
+import { startPythonHost, type RelayEndpoint } from "../pyhost"
 import { PlainPipe, SocketReader, connectSocket } from "./pipe"
 
 const REACH_TIMEOUT_MS = 8000
@@ -23,9 +23,9 @@ export function relayAvailable(): boolean {
 export async function startOpenSslRelay(host: string, port: number, psk: Bytes): Promise<OpenSslRelay> {
   if (!relayAvailable()) throw new RelayUnavailableError("relay: this run has no Python")
 
-  let localPort: number
+  let endpoint: RelayEndpoint
   try {
-    localPort = await (await startPythonHost()).relay({ host, port, psk: toHex(psk) })
+    endpoint = await (await startPythonHost()).relay({ host, port, psk: toHex(psk), checksum: true })
   } catch (error) {
     throw new RelayUnavailableError(`relay: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -34,7 +34,7 @@ export async function startOpenSslRelay(host: string, port: number, psk: Bytes):
   const started = Date.now()
   while (socket === null && Date.now() - started < REACH_TIMEOUT_MS) {
     try {
-      socket = await connectSocket("127.0.0.1", localPort, 1000)
+      socket = await connectSocket("127.0.0.1", endpoint.port, 1000)
     } catch {
       await sleep(POLL_MS)
     }
@@ -45,7 +45,7 @@ export async function startOpenSslRelay(host: string, port: number, psk: Bytes):
   try {
     const first = await reader.exact(1)
     if (first[0] !== READY) throw new Error(`relay: unexpected first byte 0x${first[0].toString(16)}`)
-    return { pipe: new PlainPipe(socket, reader) }
+    return { pipe: new PlainPipe(socket, reader, endpoint.checksumOffload) }
   } catch (error) {
     try { socket.destroy() } catch { }
     throw new Error(`relay: ${error instanceof Error ? error.message : String(error)}`)

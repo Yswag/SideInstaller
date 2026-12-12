@@ -4,6 +4,7 @@ export const SOCKET_OPTIONS = { noDelay: true, writableHighWaterMark: 262144, re
 export const QUEUE_LIMIT = 512 * 1024
 
 export interface TunnelPipe {
+  readonly checksumOffload: boolean
   send(data: Bytes): boolean
   onDrain(listener: () => void): void
   receive(): Promise<Bytes>
@@ -82,7 +83,7 @@ export class SocketReader {
 export class PlainPipe implements TunnelPipe {
   private readonly reader: SocketReader
 
-  constructor(private readonly socket: any, reader?: SocketReader) {
+  constructor(private readonly socket: any, reader?: SocketReader, readonly checksumOffload: boolean = false) {
     this.reader = reader ?? new SocketReader(socket)
   }
 

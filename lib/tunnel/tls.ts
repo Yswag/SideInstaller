@@ -165,6 +165,7 @@ function write(socket: any, bytes: Bytes): Promise<void> {
 }
 
 export class TlsPskPipe implements TunnelPipe {
+  readonly checksumOffload = false
   private writeSeq = 1
 
   private constructor(
