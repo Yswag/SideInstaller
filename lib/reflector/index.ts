@@ -23,6 +23,12 @@ export interface Reflector {
 }
 
 let current: Reflector | null = null
+let startedAt = 0
+
+export interface ReflectorStatus {
+  handshakes: number
+  sinceStartMs: number
+}
 
 function storedKey(name: string): ReflectorKeys | null {
   const stored = Storage.get<Partial<ReflectorKeys>>(name)
@@ -68,6 +74,13 @@ export async function stopReflector(): Promise<void> {
   await host.stopReflector(REFLECTOR_PORT)
 }
 
+export async function reflectorStatus(): Promise<ReflectorStatus | null> {
+  if (current === null) return null
+  const host = await startPythonHost()
+  const stats = await host.stats()
+  return { handshakes: stats?.handshakes ?? 0, sinceStartMs: Date.now() - startedAt }
+}
+
 export async function awaitReflectorClient(timeoutMs: number, intervalMs: number = 500): Promise<boolean> {
   const host = await startPythonHost()
   const deadline = Date.now() + timeoutMs
@@ -100,6 +113,9 @@ export async function startReflector(options: { port?: number, peer?: ReflectorK
       endpoint: `127.0.0.1:${port}`,
     }),
   }
-  if (options.peer === undefined) current = reflector
+  if (options.peer === undefined) {
+    current = reflector
+    startedAt = Date.now()
+  }
   return reflector
 }

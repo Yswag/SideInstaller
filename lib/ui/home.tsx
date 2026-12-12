@@ -192,6 +192,7 @@ function RunStage({ onClose }: { onClose: () => void }) {
 function linkKey(link: ReflectionSnapshot): TranslationKey {
   switch (link.state) {
     case "active": return "home.link.active"
+    case "connecting": return "home.link.connecting"
     case "noService": return "home.link.noService"
     case "off": return "home.link.off"
     default: return "home.link.unknown"
@@ -203,6 +204,7 @@ function heroStatus(link: ReflectionSnapshot): { key: TranslationKey, color: Col
   if (engine.savedAccount === null) return { key: "home.status.signedOut", color: "systemOrange" }
   if (link.state === "off") return { key: "home.status.offline", color: "systemRed" }
   if (link.state === "noService") return { key: "home.status.waiting", color: "systemOrange" }
+  if (link.state === "connecting") return { key: "home.status.connecting", color: "tertiaryLabel" }
   if (link.state === "unknown") return { key: "home.status.checking", color: "tertiaryLabel" }
   return { key: "home.status.ready", color: "tertiaryLabel" }
 }
@@ -478,6 +480,7 @@ function useLink(): ReflectionSnapshot {
   useEffect(() => {
     let live = true
     let checking = false
+    let ticks = 0
     const check = async () => {
       if (checking || engine.isRunning) return
       checking = true
@@ -490,7 +493,10 @@ function useLink(): ReflectionSnapshot {
       }
     }
     void check()
-    const timer = setInterval(() => { void check() }, 5000)
+    const timer = setInterval(() => {
+      ticks += 1
+      if (link.value?.state === "connecting" || ticks % 5 === 0) void check()
+    }, 1000)
     const device: any = (globalThis as any).Device
     const onNetworkChange = () => { void check() }
     try { device?.addNetworkChangeListener?.(onNetworkChange) } catch { }

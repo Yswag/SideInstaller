@@ -43,7 +43,7 @@ import {
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
 import { builtInReflectionAvailable, effectiveConnection } from "./connection"
-import { awaitReflectorClient, startReflector } from "./reflector"
+import { awaitReflectorClient, reflectorStatus, startReflector, type ReflectorStatus } from "./reflector"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
@@ -1991,8 +1991,11 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
  *
  * `noService` is the one worth keeping apart from `off`: the packets came back but nothing was
  * listening, which is the reflection working and the device's remote-pairing port not.
+ * `connecting` is the built-in reflector freshly started and its client not yet back: after the
+ * process was reclaimed the client keeps sending on a session nobody remembers, and only its own
+ * rekey brings it back.
  */
-export type ReflectionState = "active" | "noService" | "off" | "unknown"
+export type ReflectionState = "active" | "connecting" | "noService" | "off" | "unknown"
 
 /** How long the address may take to answer before it counts as not answering. */
 const PROBE_TIMEOUT_MS = 1500
@@ -2004,6 +2007,14 @@ const PROBE_TIMEOUT_MS = 1500
 export function reflectionStateOf(probe: TcpProbe): ReflectionState {
   if (probe.open) return "active"
   return probe.code === "ECONNREFUSED" ? "noService" : "off"
+}
+
+/** Past this a reflector nobody has shaken hands with is not waiting for a client that is coming. */
+export const REFLECTOR_HANDSHAKE_GRACE_MS = 30_000
+
+export function reflectorLinkStateOf(probed: ReflectionState, reflector: ReflectorStatus | null): ReflectionState {
+  if (probed !== "off" || reflector === null) return probed
+  return reflector.handshakes === 0 && reflector.sinceStartMs < REFLECTOR_HANDSHAKE_GRACE_MS ? "connecting" : "off"
 }
 
 /**
@@ -2022,6 +2033,9 @@ export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionSt
     } catch {
       return "unknown"
     }
+    const probed = reflectionStateOf(await probeTcp(address, port, PROBE_TIMEOUT_MS))
+    if (probed !== "off") return probed
+    return reflectorLinkStateOf(probed, await reflectorStatus().catch(() => null))
   }
 
   if (connection.source === "builtIn") {
