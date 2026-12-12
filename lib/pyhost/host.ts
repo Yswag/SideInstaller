@@ -1,5 +1,5 @@
 const TEMPLATE = String.raw`
-import contextlib, ctypes, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback
+import contextlib, ctypes, errno, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback
 
 CONTROL_PORT = __CONTROL_PORT__
 stop = threading.Event()
@@ -36,6 +36,57 @@ crypto.EVP_PKEY_derive_set_peer.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 crypto.EVP_PKEY_derive.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
 crypto.EVP_PKEY_free.argtypes = [ctypes.c_void_p]
 crypto.EVP_PKEY_CTX_free.argtypes = [ctypes.c_void_p]
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.recvmsg_x.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_int]
+libc.recvmsg_x.restype = ctypes.c_ssize_t
+libc.sendmsg_x.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_int]
+libc.sendmsg_x.restype = ctypes.c_ssize_t
+
+class IoVec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("length", ctypes.c_size_t)]
+
+class MessageX(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_void_p), ("name_length", ctypes.c_uint32), ("iov", ctypes.POINTER(IoVec)), ("iov_count", ctypes.c_int),
+                ("control", ctypes.c_void_p), ("control_length", ctypes.c_uint32), ("flags", ctypes.c_int), ("data_length", ctypes.c_size_t)]
+
+BATCH = 64
+MESSAGE_SIZE = ctypes.sizeof(MessageX)
+SOCKADDR_SIZE = 16
+RECEIVE_TIMEOUT = struct.pack("qi4x", 0, 300000)
+RETRYABLE = (errno.EAGAIN, errno.EINTR)
+
+class Batch:
+    def __init__(self, size):
+        self.inputs = [ctypes.create_string_buffer(65536) for _ in range(size)]
+        self.in_views = [memoryview(buffer).cast("B") for buffer in self.inputs]
+        self.in_bases = [ctypes.addressof(buffer) for buffer in self.inputs]
+        self.outputs = [ctypes.create_string_buffer(65600) for _ in range(size)]
+        self.out_views = [memoryview(buffer).cast("B") for buffer in self.outputs]
+        self.out_bases = [ctypes.addressof(buffer) for buffer in self.outputs]
+        self.names = ctypes.create_string_buffer(SOCKADDR_SIZE * size)
+        self.name_addresses = [ctypes.addressof(self.names) + SOCKADDR_SIZE * i for i in range(size)]
+        self.received_iov = (IoVec * size)()
+        self.outgoing_iov = (IoVec * size)()
+        self.received = (MessageX * size)()
+        self.outgoing = (MessageX * size)()
+        for i in range(size):
+            self.received_iov[i].base = self.in_bases[i]
+            self.received_iov[i].length = 65536
+            self.received[i].iov = ctypes.pointer(self.received_iov[i])
+            self.received[i].iov_count = 1
+            self.received[i].name = self.name_addresses[i]
+            self.received[i].name_length = SOCKADDR_SIZE
+            self.outgoing_iov[i].base = self.out_bases[i]
+            self.outgoing[i].iov = ctypes.pointer(self.outgoing_iov[i])
+            self.outgoing[i].iov_count = 1
+            self.outgoing[i].name_length = SOCKADDR_SIZE
+        self.received_address = ctypes.addressof(self.received)
+        self.outgoing_address = ctypes.addressof(self.outgoing)
+
+    def endpoint(self, index):
+        raw = ctypes.string_at(self.name_addresses[index], 8)
+        return socket.inet_ntoa(raw[4:8]), struct.unpack(">H", raw[2:4])[0]
 
 NID_X25519 = 1034
 GET_TAG = 0x10
@@ -333,6 +384,18 @@ class Peer:
         self.sent += 1
         return body + 32
 
+def retire(entry):
+    entry["retired"].set()
+    thread = entry.get("thread")
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(1)
+        if not thread.is_alive():
+            return
+    try:
+        entry["socket"].close()
+    except OSError:
+        pass
+
 def serve_reflector(conn, message, announce, halt, ports):
     field = message["fields"]
     private = bytes.fromhex(field["privateKey"])
@@ -345,16 +408,13 @@ def serve_reflector(conn, message, announce, halt, ports):
         return
     if earlier is not None:
         REFLECTORS.pop(field["port"], None)
-        earlier["retired"].set()
-        try:
-            earlier["socket"].close()
-        except OSError:
-            pass
+        retire(earlier)
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, RECEIVE_TIMEOUT)
         server.bind(("127.0.0.1", field["port"]))
     except OSError as error:
         server.close()
@@ -367,40 +427,67 @@ def serve_reflector(conn, message, announce, halt, ports):
     outlives_host = field["port"] != 0
     REFLECTORS[server.getsockname()[1]] = {"retired": retired, "socket": server, "peer": peer, "thread": threading.current_thread()}
     announce(server.getsockname()[1], peer.static_public.hex())
-    incoming = ctypes.create_string_buffer(65536)
-    in_view = memoryview(incoming).cast("B")
-    in_base = ctypes.addressof(incoming)
-    outgoing = ctypes.create_string_buffer(65600)
-    out_view = memoryview(outgoing).cast("B")
-    out_base = ctypes.addressof(outgoing)
+    batch = Batch(BATCH)
+    fd = server.fileno()
+    received = batch.received
+    outgoing = batch.outgoing
+    outgoing_iov = batch.outgoing_iov
+    in_views = batch.in_views
+    in_bases = batch.in_bases
+    out_views = batch.out_views
+    out_bases = batch.out_bases
+    name_addresses = batch.name_addresses
+    received_address = batch.received_address
+    outgoing_address = batch.outgoing_address
+    receive = libc.recvmsg_x
+    send = libc.sendmsg_x
+    reflect = peer.reflect
+    filled = 0
     while not retired.is_set() and (outlives_host or not halt.is_set()):
-        try:
-            length, endpoint = server.recvfrom_into(incoming)
-        except OSError:
-            break
-        if length == 0:
+        for i in range(filled):
+            received[i].name_length = SOCKADDR_SIZE
+        count = receive(fd, received_address, BATCH, 0)
+        if count <= 0:
+            filled = 0
+            if count < 0 and ctypes.get_errno() not in RETRYABLE:
+                break
             continue
-        kind = in_view[0]
-        if kind == 4:
-            written = peer.reflect(in_view, length, in_base, out_view, out_base)
-            if written:
-                answer = out_view[:written]
-            elif peer.lost_index:
+        filled = count
+        ready = 0
+        for i in range(count):
+            length = received[i].data_length
+            if length == 0:
+                continue
+            view = in_views[i]
+            kind = view[0]
+            if kind == 4:
+                written = reflect(view, length, in_bases[i], out_views[ready], out_bases[ready])
+                if written:
+                    outgoing_iov[ready].length = written
+                    outgoing[ready].name = name_addresses[i]
+                    ready += 1
+                    continue
+                if not peer.lost_index:
+                    continue
                 peer.lost_index = False
                 answer = peer.initiate()
+            elif kind == 1 and length == 148:
+                answer = peer.respond(view[:148].tobytes())
+            elif kind == 2 and length == 92:
+                answer = peer.complete(view[:92].tobytes())
             else:
                 continue
-        elif kind == 1 and length == 148:
-            answer = peer.respond(in_view[:148].tobytes())
-        elif kind == 2 and length == 92:
-            answer = peer.complete(in_view[:92].tobytes())
-        else:
-            continue
-        if answer is not None:
-            try:
-                server.sendto(answer, endpoint)
-            except OSError:
+            if answer is not None:
+                try:
+                    server.sendto(answer, batch.endpoint(i))
+                except OSError:
+                    pass
+        sent = 0
+        while sent < ready:
+            result = send(fd, outgoing_address + sent * MESSAGE_SIZE, ready - sent, 0)
+            if result <= 0:
                 break
+            sent += result
     for key, entry in list(REFLECTORS.items()):
         if entry["socket"] is server:
             del REFLECTORS[key]
@@ -506,11 +593,7 @@ def main():
         elif command == "stopReflector":
             entry = REFLECTORS.pop(message.get("port"), None)
             if entry is not None:
-                entry["retired"].set()
-                try:
-                    entry["socket"].close()
-                except OSError:
-                    pass
+                retire(entry)
             reply(connection, {"id": message.get("id"), "ok": True, "stopped": entry is not None})
         elif command == "keypair":
             private = os.urandom(32)
