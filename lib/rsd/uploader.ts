@@ -86,9 +86,11 @@ export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleU
       let reported = 0
       const upload = session.operation({ kind: "upload", path: remotePath, local: localPath, size })
         .finally(() => { finished = true })
+      const settled = upload.then(() => { }, () => { })
       const reporting = (async () => {
         while (!finished) {
-          await sleep(LENT_PROGRESS_MS)
+          await Promise.race([sleep(LENT_PROGRESS_MS), settled])
+          if (finished) break
           const bytes = Math.min(await session.progress().catch(() => reported), size)
           if (!finished && bytes > reported) {
             reported = bytes
