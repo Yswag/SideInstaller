@@ -40,6 +40,53 @@ export function* readFileChunks(path: string, chunkBytes: number = FILE_CHUNK_BY
   }
 }
 
+export interface FileRange {
+  path: string
+  offset: number
+  length: number
+}
+
+export function rangesLength(ranges: FileRange[]): number {
+  return ranges.reduce((sum, range) => sum + range.length, 0)
+}
+
+function* rangeData(ranges: FileRange[], chunkBytes: number): Generator<any> {
+  for (const range of ranges) {
+    if (range.length === 0) continue
+    const entity: any = runtime("FileEntity").openForReading(range.path)
+    try {
+      if (!entity.seek(range.offset)) throw new Error(`file: cannot seek ${range.path} to ${range.offset}`)
+      let left = range.length
+      while (left > 0) {
+        const data: any = entity.read(Math.min(chunkBytes, left))
+        if (data == null || data.length === 0) throw new Error(`file: ${range.path} ended ${left} bytes before ${range.offset + range.length}`)
+        left -= data.length
+        yield data
+      }
+    } finally {
+      entity.close()
+    }
+  }
+}
+
+export function* readFileRanges(ranges: FileRange[], chunkBytes: number = FILE_CHUNK_BYTES): Generator<Bytes> {
+  for (const data of rangeData(ranges, chunkBytes)) yield dataBytes(data)
+}
+
+export function writeFileRanges(ranges: FileRange[], output: string): number {
+  const entity: any = runtime("FileEntity").openNewForWriting(output)
+  let written = 0
+  try {
+    for (const data of rangeData(ranges, FILE_CHUNK_BYTES)) {
+      entity.write(data)
+      written += data.length
+    }
+  } finally {
+    entity.close()
+  }
+  return written
+}
+
 export function digestBytes(bytes: Bytes): FileDigests {
   return { sha1: sha1(bytes), sha256: sha256(bytes) }
 }

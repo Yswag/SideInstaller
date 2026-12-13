@@ -39,6 +39,13 @@ export type LendOperation =
   | { kind: "remove", path: string }
   | { kind: "exists", path: string }
   | { kind: "upload", path: string, local: string, size: number }
+  | { kind: "upload", path: string, parts: LendPart[], size: number }
+
+export interface LendPart {
+  path: string
+  offset: number
+  length: number
+}
 
 export interface LendOperationResult {
   bytes?: number

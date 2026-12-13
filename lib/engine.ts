@@ -50,7 +50,7 @@ import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecont
 import { extractIpaIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import {
-  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, repackIpa, str, unpackDirectory,
+  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, planIpa, str, unpackDirectory,
   unpackIpa, yieldToRuntime, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
@@ -3101,21 +3101,22 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       // goes up instead of a few hundred. The device unpacks it itself. A packer that cannot run
       // leaves the folder path, which needs no archive at all.
       let staged: { files: number, bytes: number }
+      const glue = archivePath(`glue-${Date.now()}.bin`)
       try {
         foreground = { key: "install.phase.repacking" }
         reportTransfer()
-        const repacked = await repackIpa({
+        const plan = await planIpa({
           source: ipaPath,
           appPath: unpacked.appPath,
           bundleName: unpacked.bundleName,
           kept: describeBundle(unpacked.appPath).files.map(file => file.path).filter(untouched),
-          output: archivePath(`repacked-${Date.now()}.ipa`),
+          glue,
         })
-        ctx.say("install.repacked", { megabytes: (repacked.bytes / (1024 * 1024)).toFixed(1) })
+        ctx.say("install.repacked", { megabytes: (plan.bytes / (1024 * 1024)).toFixed(1) })
         foreground = null
         reportTransfer()
         const deliveredAt = Date.now()
-        const delivered = await deliverArchive(device, repacked.path, {
+        const delivered = await deliverArchive(device, plan.ranges, {
           archiveName: `${unpacked.bundleName}.ipa`,
           onUpload: trailing,
           onInstall: reportInstall,
@@ -3129,8 +3130,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
             reportTransfer()
           },
         })
-        staged = { files: repacked.copied + repacked.written, bytes: delivered.bytes }
-        manager.removeSync(repacked.path)
+        staged = { files: plan.copied + plan.written, bytes: delivered.bytes }
       } catch (error) {
         foreground = null
         ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
@@ -3148,6 +3148,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
           },
           onInstall: reportInstall,
         })
+      } finally {
+        if (manager.existsSync(glue)) manager.removeSync(glue)
       }
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
 

@@ -3,7 +3,7 @@ import type { DeviceLink } from "./device"
 import { InstallationProxy, type InstallProgress } from "./installation"
 import { SERVICES } from "./stream"
 import { openBundleUploader, type BundleUploader } from "./uploader"
-import { fileSize } from "../util"
+import { rangesLength, type FileRange } from "../util"
 
 const UPLOAD_STREAMS = 3
 
@@ -84,15 +84,15 @@ export type ArchiveStage = "uploaded" | "released" | "installRequested" | "insta
  * files. The device unpacks it into its own staging area, which it does for every IPA it installs.
  */
 export async function deliverArchive(
-  device: DeviceLink, localPath: string, options: ArchiveDeliveryOptions,
+  device: DeviceLink, ranges: FileRange[], options: ArchiveDeliveryOptions,
 ): Promise<DeliveredBundle> {
   const remote = `/PublicStaging/${options.archiveName}`
-  const total = fileSize(localPath)
+  const total = rangesLength(ranges)
   const uploader = await openBundleUploader(device, "sideinstaller-archive")
   try {
     if (await uploader.exists(remote)) await uploader.removeTree(remote)
-    const sent = await uploader.uploadFile(localPath, remote, bytes => options.onUpload?.(bytes, total))
-    if (sent !== total) throw new Error(`delivery: ${localPath} went up as ${sent} of ${total} bytes`)
+    const sent = await uploader.uploadRanges(ranges, remote, bytes => options.onUpload?.(bytes, total))
+    if (sent !== total) throw new Error(`delivery: ${options.archiveName} went up as ${sent} of ${total} bytes`)
     options.onUpload?.(sent, total)
     options.onStage?.("uploaded")
   } finally {

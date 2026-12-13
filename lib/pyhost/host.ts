@@ -747,6 +747,35 @@ AFC_CLOSE = 0x14
 AFC_REMOVE_ALL = 0x22
 AFC_WRITE_ONLY = 3
 
+class PartReader:
+    def __init__(self, parts):
+        self.parts = collections.deque(parts)
+        self.handle = None
+        self.left = 0
+
+    def read(self, size):
+        while self.left == 0:
+            if self.handle is not None:
+                self.handle.close()
+                self.handle = None
+            if not self.parts:
+                return b""
+            part = self.parts.popleft()
+            self.handle = open(part["path"], "rb")
+            self.handle.seek(part["offset"])
+            self.left = part["length"]
+        data = self.handle.read(min(size, self.left))
+        self.left -= len(data)
+        if not data:
+            self.left = 0
+            self.parts.clear()
+        return data
+
+    def close(self):
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
 class LentOperation:
     def __init__(self, message):
         field = message["fields"]
@@ -754,6 +783,7 @@ class LentOperation:
         self.kind = field["kind"]
         self.path = field["path"].encode()
         self.local = field.get("local")
+        self.parts = field.get("parts")
         self.size = field.get("size", 0)
         self.remaining = self.size
         self.file = None
@@ -833,10 +863,10 @@ class LentSession:
                 handle = struct.pack("<Q", operation.handle)
                 if operation.remaining > 0 and operation.error is None:
                     if operation.file is None:
-                        operation.file = open(operation.local, "rb")
+                        operation.file = PartReader(operation.parts) if operation.parts is not None else open(operation.local, "rb")
                     data = operation.file.read(min(LEND_CHUNK, operation.remaining))
                     if not data:
-                        operation.error = "lend: %s is shorter than %d bytes" % (operation.local, operation.size)
+                        operation.error = "lend: %s is shorter than %d bytes" % (operation.local or "the parts", operation.size)
                         operation.remaining = 0
                         continue
                     operation.remaining -= len(data)

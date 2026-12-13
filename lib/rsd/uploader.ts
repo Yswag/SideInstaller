@@ -1,5 +1,6 @@
 import type { AfcSession } from "../tunnel"
-import { fileSize, readFileChunks } from "../util"
+import type { LendOperation } from "../pyhost"
+import { fileSize, rangesLength, readFileChunks, readFileRanges, temporaryRoot, writeFileRanges, type Bytes, type FileRange } from "../util"
 import { AFC_MODE, AFC_OPCODE, AfcClient, AfcError } from "./afc"
 import type { DeviceLink, NativeServiceSession } from "./device"
 import { requireService } from "./rsd"
@@ -12,6 +13,7 @@ export interface BundleUploader {
   removeTree(remotePath: string): Promise<void>
   makeDirectory(remotePath: string): Promise<void>
   uploadFile(localPath: string, remotePath: string, onBytes: (sent: number) => void): Promise<number>
+  uploadRanges(ranges: FileRange[], remotePath: string, onBytes: (sent: number) => void): Promise<number>
   close(): Promise<void>
 }
 
@@ -27,29 +29,31 @@ interface NativeAfc {
 }
 
 export function afcUploader(client: AfcClient): BundleUploader {
+  const write = async (chunks: Iterable<Bytes>, remotePath: string, onBytes: (sent: number) => void): Promise<number> => {
+    const handle = await client.open(remotePath, AFC_MODE.WrOnly)
+    let sent = 0
+    try {
+      for (const chunk of chunks) {
+        try {
+          await client.write(handle, chunk)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          throw new Error(`afc: writing ${remotePath} (${chunk.length} bytes at ${sent}) failed: ${message}`)
+        }
+        sent += chunk.length
+        onBytes(sent)
+      }
+    } finally {
+      await client.close(handle)
+    }
+    return sent
+  }
   return {
     exists: remotePath => client.exists(remotePath),
     removeTree: remotePath => client.removePathAndContents(remotePath),
     makeDirectory: remotePath => client.makeDir(remotePath),
-    uploadFile: async (localPath, remotePath, onBytes) => {
-      const handle = await client.open(remotePath, AFC_MODE.WrOnly)
-      let sent = 0
-      try {
-        for (const chunk of readFileChunks(localPath)) {
-          try {
-            await client.write(handle, chunk)
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            throw new Error(`afc: writing ${remotePath} (${chunk.length} bytes at ${sent}) failed: ${message}`)
-          }
-          sent += chunk.length
-          onBytes(sent)
-        }
-      } finally {
-        await client.close(handle)
-      }
-      return sent
-    },
+    uploadFile: (localPath, remotePath, onBytes) => write(readFileChunks(localPath), remotePath, onBytes),
+    uploadRanges: (ranges, remotePath, onBytes) => write(readFileRanges(ranges), remotePath, onBytes),
     close: () => client.disconnect(),
   }
 }
@@ -72,6 +76,34 @@ async function asAfc(operation: number, work: Promise<unknown>): Promise<void> {
 }
 
 export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleUploader {
+  const upload = async (operation: LendOperation & { kind: "upload" }, onBytes: (sent: number) => void): Promise<number> => {
+    const size = operation.size
+    let finished = false
+    let reported = 0
+    const running = session.operation(operation).finally(() => { finished = true })
+    const settled = running.then(() => { }, () => { })
+    const reporting = (async () => {
+      while (!finished) {
+        await Promise.race([sleep(LENT_PROGRESS_MS), settled])
+        if (finished) break
+        const bytes = Math.min(await session.progress().catch(() => reported), size)
+        if (!finished && bytes > reported) {
+          reported = bytes
+          onBytes(bytes)
+        }
+      }
+    })()
+    try {
+      const sent = (await running).bytes ?? 0
+      onBytes(sent)
+      return sent
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`afc: uploading ${operation.path} failed: ${message}`)
+    } finally {
+      await reporting
+    }
+  }
   return {
     exists: async remotePath => (await session.operation({ kind: "exists", path: remotePath })).exists === true,
     removeTree: async remotePath => {
@@ -80,35 +112,10 @@ export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleU
     makeDirectory: async remotePath => {
       await asAfc(AFC_OPCODE.MakeDir, session.operation({ kind: "mkdir", path: remotePath }))
     },
-    uploadFile: async (localPath, remotePath, onBytes) => {
-      const size = fileSize(localPath)
-      let finished = false
-      let reported = 0
-      const upload = session.operation({ kind: "upload", path: remotePath, local: localPath, size })
-        .finally(() => { finished = true })
-      const settled = upload.then(() => { }, () => { })
-      const reporting = (async () => {
-        while (!finished) {
-          await Promise.race([sleep(LENT_PROGRESS_MS), settled])
-          if (finished) break
-          const bytes = Math.min(await session.progress().catch(() => reported), size)
-          if (!finished && bytes > reported) {
-            reported = bytes
-            onBytes(bytes)
-          }
-        }
-      })()
-      try {
-        const sent = (await upload).bytes ?? 0
-        onBytes(sent)
-        return sent
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(`afc: uploading ${remotePath} failed: ${message}`)
-      } finally {
-        await reporting
-      }
-    },
+    uploadFile: (localPath, remotePath, onBytes) =>
+      upload({ kind: "upload", path: remotePath, local: localPath, size: fileSize(localPath) }, onBytes),
+    uploadRanges: (ranges, remotePath, onBytes) =>
+      upload({ kind: "upload", path: remotePath, parts: ranges, size: rangesLength(ranges) }, onBytes),
     close: async () => {
       try {
         client.continueFrom(await session.end())
@@ -149,6 +156,11 @@ function nativeAfcUploader(service: NativeServiceSession, afc: NativeAfc): Bundl
   const isDirectory = async (remotePath: string): Promise<boolean> =>
     (await afc.stat(remotePath)).st_ifmt === "S_IFDIR"
 
+  const uploadFile = async (localPath: string, remotePath: string, onBytes: (sent: number) => void): Promise<number> => {
+    const task = afc.upload({ localPath, remotePath, onProgress: progress => onBytes(progress.bytesTransferred) })
+    return (await task.result).bytesTransferred
+  }
+
   const removeTree = async (remotePath: string): Promise<void> => {
     if (await isDirectory(remotePath)) {
       for (const name of await afc.readDirectory(remotePath)) {
@@ -169,9 +181,16 @@ function nativeAfcUploader(service: NativeServiceSession, afc: NativeAfc): Bundl
     },
     removeTree,
     makeDirectory: remotePath => afc.makeDirectory(remotePath),
-    uploadFile: async (localPath, remotePath, onBytes) => {
-      const task = afc.upload({ localPath, remotePath, onProgress: progress => onBytes(progress.bytesTransferred) })
-      return (await task.result).bytesTransferred
+    uploadFile,
+    uploadRanges: async (ranges, remotePath, onBytes) => {
+      const joined = `${temporaryRoot()}/joined-${Date.now()}.bin`
+      try {
+        writeFileRanges(ranges, joined)
+        return await uploadFile(joined, remotePath, onBytes)
+      } finally {
+        const manager: any = (globalThis as any).FileManager
+        if (manager.existsSync(joined)) manager.removeSync(joined)
+      }
     },
     close: async () => {
       try {
