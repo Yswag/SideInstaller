@@ -263,6 +263,10 @@ export const en = {
   "install.repacked": "Packed back into an archive ({megabytes} MB).",
   "install.archiveFailed": "Could not pack an archive ({message}); uploading the folder instead.",
   "install.installed": "{bundle} is installed ({files} files uploaded).",
+  "install.delivery.uploaded": "Upload finished after {seconds} s.",
+  "install.delivery.released": "Upload connection closed ({seconds} s).",
+  "install.delivery.installRequested": "Install requested ({seconds} s).",
+  "install.delivery.installStarted": "The device started reporting progress ({seconds} s).",
   "install.pairingNoTarget":
     "Nothing in the pairing table is a file {app} reads, so none was written.",
   "install.pairingMissing": "There is no pairing file to write. Run the pairing step first.",
@@ -457,6 +461,8 @@ export const en = {
   "install.phase.uploadRate": "Uploading {done} / {total} MB · {speed} MB/s · {eta} left",
   "install.phase.withUpload": "{task} · {done} / {total} MB up",
   "install.phase.device": "Installing on the device · {percent}%",
+  "install.phase.staging": "The device is unpacking the archive…",
+  "install.phase.repacking": "Packing the archive…",
   "duration.seconds": "{seconds}s",
   "duration.minutes": "{minutes}m {seconds}s",
 

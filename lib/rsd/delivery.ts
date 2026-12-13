@@ -64,7 +64,17 @@ export interface ArchiveDeliveryOptions {
   archiveName: string
   onUpload?: (sent: number, total: number) => void
   onInstall?: (progress: InstallProgress) => void
+  onStage?: (stage: ArchiveStage) => void
 }
+
+/**
+ * The moments between an archive going up and the device saying anything about it.
+ *
+ * `uploaded` ends the transfer, `released` is after the AFC connection is gone, `installRequested`
+ * is after the install call was made, and `installStarted` is the device's first progress report —
+ * which for a large archive can be a long silence after the bytes are on the device.
+ */
+export type ArchiveStage = "uploaded" | "released" | "installRequested" | "installStarted"
 
 /**
  * Sends a signed bundle up as one archive and has the device install it.
@@ -84,15 +94,27 @@ export async function deliverArchive(
     const sent = await uploader.uploadFile(localPath, remote, bytes => options.onUpload?.(bytes, total))
     if (sent !== total) throw new Error(`delivery: ${localPath} went up as ${sent} of ${total} bytes`)
     options.onUpload?.(sent, total)
+    options.onStage?.("uploaded")
   } finally {
     // Released before the install: installd needs the file, not the connection that wrote it, and a
     // lent AFC session left open through a two-minute install is one more thing in the way.
     await uploader.close()
+    options.onStage?.("released")
   }
 
   const installer = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "installer")
+  options.onStage?.("installRequested")
+  let started = false
   try {
-    await installer.install(remote, { onProgress: options.onInstall })
+    await installer.install(remote, {
+      onProgress: progress => {
+        if (!started) {
+          started = true
+          options.onStage?.("installStarted")
+        }
+        options.onInstall?.(progress)
+      },
+    })
   } finally {
     await installer.disconnect()
   }

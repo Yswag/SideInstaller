@@ -35,7 +35,7 @@ import {
   InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, describeBundle, documentsPrefix,
   deliverArchive, openDelivery, type BundleDelivery,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
-  type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
+  type ArchiveStage, type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
@@ -285,6 +285,14 @@ const DDI_STAGE: Record<DdiStage, TranslationKey> = {
   ticket: "apps.ddi.ticket",
   install: "apps.ddi.install",
   verify: "apps.ddi.verify",
+}
+
+/** The moments of a hand-over, named in the log line that reports how long each took. */
+const DELIVERY_STAGE: Record<ArchiveStage, TranslationKey> = {
+  uploaded: "install.delivery.uploaded",
+  released: "install.delivery.released",
+  installRequested: "install.delivery.installRequested",
+  installStarted: "install.delivery.installStarted",
 }
 
 /**
@@ -3023,7 +3031,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       const walker = new BundleWalker()
       const untouched = untouchedBySigning(unpacked.appPath, walker)
       const trailing = (bytes: number, total: number) => {
-        sent = total
+        sent = bytes
         planned = total
         meter.sample(bytes)
         reportTransfer()
@@ -3094,6 +3102,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       // leaves the folder path, which needs no archive at all.
       let staged: { files: number, bytes: number }
       try {
+        foreground = { key: "install.phase.repacking" }
+        reportTransfer()
         const repacked = await repackIpa({
           source: ipaPath,
           appPath: unpacked.appPath,
@@ -3102,14 +3112,27 @@ async function runInstall(ctx: EngineContext): Promise<void> {
           output: archivePath(`repacked-${Date.now()}.ipa`),
         })
         ctx.say("install.repacked", { megabytes: (repacked.bytes / (1024 * 1024)).toFixed(1) })
+        foreground = null
+        reportTransfer()
+        const deliveredAt = Date.now()
         const delivered = await deliverArchive(device, repacked.path, {
           archiveName: `${unpacked.bundleName}.ipa`,
           onUpload: trailing,
           onInstall: reportInstall,
+          onStage: stage => {
+            ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
+            if (stage === "installStarted") {
+              foreground = null
+              return
+            }
+            foreground = { key: "install.phase.staging" }
+            reportTransfer()
+          },
         })
         staged = { files: repacked.copied + repacked.written, bytes: delivered.bytes }
         manager.removeSync(repacked.path)
       } catch (error) {
+        foreground = null
         ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
         staged = await sendAsFolder(device, unpacked, {
           onUpload: (file, done, total) => {
