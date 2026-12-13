@@ -1,8 +1,11 @@
-import { readFileChunks } from "../util"
-import { AFC_MODE, AfcClient } from "./afc"
+import type { AfcSession } from "../tunnel"
+import { fileSize, readFileChunks } from "../util"
+import { AFC_MODE, AFC_OPCODE, AfcClient, AfcError } from "./afc"
 import type { DeviceLink, NativeServiceSession } from "./device"
 import { requireService } from "./rsd"
-import { SERVICES } from "./stream"
+import { SERVICES, TunnelStream } from "./stream"
+
+const LENT_PROGRESS_MS = 250
 
 export interface BundleUploader {
   exists(remotePath: string): Promise<boolean>
@@ -51,9 +54,81 @@ export function afcUploader(client: AfcClient): BundleUploader {
   }
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>(resolve => { setTimeout(() => resolve(), ms) })
+}
+
+function asAfcError(error: unknown, operation: number): unknown {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === "number" ? new AfcError(BigInt(code), operation) : error
+}
+
+async function asAfc(operation: number, work: Promise<unknown>): Promise<void> {
+  try {
+    await work
+  } catch (error) {
+    throw asAfcError(error, operation)
+  }
+}
+
+export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleUploader {
+  return {
+    exists: async remotePath => (await session.operation({ kind: "exists", path: remotePath })).exists === true,
+    removeTree: async remotePath => {
+      await asAfc(AFC_OPCODE.RemovePathAndContents, session.operation({ kind: "remove", path: remotePath }))
+    },
+    makeDirectory: async remotePath => {
+      await asAfc(AFC_OPCODE.MakeDir, session.operation({ kind: "mkdir", path: remotePath }))
+    },
+    uploadFile: async (localPath, remotePath, onBytes) => {
+      const size = fileSize(localPath)
+      let finished = false
+      let reported = 0
+      const upload = session.operation({ kind: "upload", path: remotePath, local: localPath, size })
+        .finally(() => { finished = true })
+      const reporting = (async () => {
+        while (!finished) {
+          await sleep(LENT_PROGRESS_MS)
+          const bytes = Math.min(await session.progress().catch(() => reported), size)
+          if (!finished && bytes > reported) {
+            reported = bytes
+            onBytes(bytes)
+          }
+        }
+      })()
+      try {
+        const sent = (await upload).bytes ?? 0
+        onBytes(sent)
+        return sent
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(`afc: uploading ${remotePath} failed: ${message}`)
+      } finally {
+        await reporting
+      }
+    },
+    close: async () => {
+      try {
+        client.continueFrom(await session.end())
+      } finally {
+        await client.disconnect()
+      }
+    },
+  }
+}
+
 export async function openBundleUploader(device: DeviceLink, label: string): Promise<BundleUploader> {
   if (device.hasNativeSession) return openNativeAfcUploader(device)
-  return afcUploader(await AfcClient.connect(await device.open(SERVICES.afc), label))
+  const stream = await device.open(SERVICES.afc)
+  const client = await AfcClient.connect(stream, label)
+  if (device.lender !== undefined && stream instanceof TunnelStream) {
+    try {
+      return lentAfcUploader(client, await device.lender.lendAfc(stream.connection, client.packetNumber))
+    } catch {
+      return afcUploader(client)
+    }
+  }
+  return afcUploader(client)
 }
 
 export async function openNativeAfcUploader(device: DeviceLink): Promise<BundleUploader> {

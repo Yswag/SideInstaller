@@ -10,6 +10,7 @@ export class RelayUnavailableError extends Error {}
 
 export interface OpenSslRelay {
   pipe: PlainPipe
+  lending: number | null
 }
 
 function sleep(ms: number): Promise<void> {
@@ -45,7 +46,7 @@ export async function startOpenSslRelay(host: string, port: number, psk: Bytes):
   try {
     const first = await reader.exact(1)
     if (first[0] !== READY) throw new Error(`relay: unexpected first byte 0x${first[0].toString(16)}`)
-    return { pipe: new PlainPipe(socket, reader, endpoint.checksumOffload) }
+    return { pipe: new PlainPipe(socket, reader, endpoint.checksumOffload), lending: endpoint.lending ? endpoint.port : null }
   } catch (error) {
     try { socket.destroy() } catch { }
     throw new Error(`relay: ${error instanceof Error ? error.message : String(error)}`)

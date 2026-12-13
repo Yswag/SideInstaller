@@ -1,6 +1,7 @@
 import type { Bytes } from "../util"
 import { cdTunnelHandshake, type TunnelInfo } from "./cdtunnel"
 import { connectSocket, type TunnelPipe } from "./pipe"
+import { relayLender, type ConnectionLender } from "./lend"
 import { RelayUnavailableError, relayAvailable, startOpenSslRelay } from "./relay"
 import { TunnelTcp, type TcpConnection, type TcpStats } from "./tcp"
 import { TlsPskPipe } from "./tls"
@@ -19,6 +20,7 @@ export interface OpenTunnelOptions {
 export interface Tunnel {
   readonly engine: TunnelEngine
   readonly info: TunnelInfo
+  readonly lender: ConnectionLender | null
   connect(port: number): Promise<TcpConnection>
   stats(): TcpStats
   close(): void
@@ -44,31 +46,38 @@ async function javascriptPipe(options: OpenTunnelOptions, timeoutMs: number): Pr
   }
 }
 
-async function openPipe(options: OpenTunnelOptions, timeoutMs: number): Promise<{ pipe: TunnelPipe, engine: TunnelEngine }> {
+interface OpenedPipe {
+  pipe: TunnelPipe
+  engine: TunnelEngine
+  lender: ConnectionLender | null
+}
+
+async function openPipe(options: OpenTunnelOptions, timeoutMs: number): Promise<OpenedPipe> {
   const say = options.onStep ?? (() => {})
   const wanted = options.engine ?? "auto"
   if (wanted === "javascript" || (wanted === "auto" && !relayAvailable())) {
-    return { pipe: await javascriptPipe(options, timeoutMs), engine: "javascript" }
+    return { pipe: await javascriptPipe(options, timeoutMs), engine: "javascript", lender: null }
   }
   try {
     const relay = await startOpenSslRelay(options.host, options.listenerPort, options.preSharedKey)
-    return { pipe: relay.pipe, engine: "openssl" }
+    return { pipe: relay.pipe, engine: "openssl", lender: relay.lending === null ? null : relayLender(relay.lending) }
   } catch (error) {
     if (wanted === "openssl" || !(error instanceof RelayUnavailableError)) throw error
     say(`${error.message}; using the slower built-in TLS instead`)
-    return { pipe: await javascriptPipe(options, timeoutMs), engine: "javascript" }
+    return { pipe: await javascriptPipe(options, timeoutMs), engine: "javascript", lender: null }
   }
 }
 
 export async function openTunnel(options: OpenTunnelOptions): Promise<Tunnel> {
   const timeoutMs = options.timeoutMs ?? 20_000
-  const { pipe, engine } = await openPipe(options, timeoutMs)
+  const { pipe, engine, lender } = await openPipe(options, timeoutMs)
   try {
     const { info, leftover } = await within(timeoutMs, "the CDTunnel handshake", cdTunnelHandshake(pipe))
     const stack = new TunnelTcp(pipe, info.clientAddress, info.serverAddress, { mtu: info.mtu, leftover })
     return {
       engine,
       info,
+      lender,
       connect: port => within(timeoutMs, `opening port ${port}`, stack.connect(port)),
       stats: () => stack.stats(),
       close: () => stack.destroy(),

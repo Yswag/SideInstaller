@@ -86,7 +86,7 @@ export interface TunnelConnection {
  * is a byte stream rather than a message stream, so a split inside a packet is safe.
  */
 export class TunnelStream implements ByteStream {
-  constructor(private readonly connection: TunnelConnection) {}
+  constructor(readonly connection: TunnelConnection) {}
 
   async read(maximum = TUNNEL_MAX_TRANSFER): Promise<Bytes | null> {
     const chunk = await this.connection.read(Math.min(maximum, TUNNEL_MAX_TRANSFER))

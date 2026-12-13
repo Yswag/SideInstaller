@@ -7,7 +7,7 @@
 // The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
 // table, and every service after that is another `connect({ port })` to a port from that table.
 import { PairStore, PairVerifyClient, SocketPeer, StreamChannel, type PairingFile } from "../rpp"
-import { openTunnel, type TcpStats, type TunnelEngine } from "../tunnel"
+import { openTunnel, type ConnectionLender, type TcpStats, type TunnelEngine } from "../tunnel"
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
 import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
@@ -81,6 +81,8 @@ export interface DeviceLink {
   open: (serviceName: string) => Promise<ByteStream>
   /** What this app's own TCP stack has done; absent when a native tunnel is in use. */
   tunnelStats?: () => TcpStats
+  /** Hands a service connection to the relay, when the relay can carry one itself. */
+  lender?: ConnectionLender
   hasNativeSession: boolean
   nativeSession: () => Promise<NativeRsdSession>
   /** Closes the tunnel. The caller's other connections die with it. */
@@ -95,11 +97,12 @@ async function nativeTunnel(address: string, port: number, preSharedKey: Bytes, 
 
 async function ownTunnel(
   address: string, port: number, preSharedKey: Bytes, timeoutMs: number, say: (message: string) => void,
-): Promise<{ tunnel: RsdTunnel, engine: TunnelEngine, stats: () => TcpStats }> {
+): Promise<{ tunnel: RsdTunnel, engine: TunnelEngine, stats: () => TcpStats, lender: ConnectionLender | null }> {
   const tunnel = await openTunnel({ host: address, listenerPort: port, preSharedKey, timeoutMs, onStep: say })
   return {
     engine: tunnel.engine,
     stats: () => tunnel.stats(),
+    lender: tunnel.lender,
     tunnel: {
       getState: async () => ({ serverAddress: tunnel.info.serverAddress, rsdPort: tunnel.info.rsdPort }),
       connect: options => tunnel.connect(options.port),
@@ -135,6 +138,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
   let tunnel: RsdTunnel
   let transport: DeviceTransport
   let tunnelStats: (() => TcpStats) | undefined
+  let lender: ConnectionLender | null = null
   try {
     const peer = new SocketPeer(socket)
     const verified = await within(timeoutMs, "pair-verify",
@@ -154,6 +158,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       tunnel = own.tunnel
       transport = own.engine
       tunnelStats = own.stats
+      lender = own.lender
     }
   } catch (error) {
     try { socket.destroy() } catch { }
@@ -188,6 +193,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
     handshake,
     transport,
     ...(tunnelStats === undefined ? {} : { tunnelStats }),
+    ...(lender === null ? {} : { lender }),
     open: async serviceName => {
       const service = requireService(handshake, serviceName)
       return new TunnelStream(await connectOn(tunnel, service.port, serviceName))
