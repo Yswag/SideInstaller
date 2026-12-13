@@ -97,6 +97,14 @@ export interface UnpackedIpa {
   workDir: string
 }
 
+const UNPACK_LIMITS = { entries: 1_000_000, bytes: 64 * 1024 * 1024 * 1024, ratio: 100_000 }
+
+function archive(): any {
+  const value: any = (globalThis as any).Archive
+  if (value === undefined) throw new Error("ipas: this build has no Archive")
+  return value
+}
+
 function fm(): any {
   const manager: any = (globalThis as any).FileManager
   if (manager === undefined) throw new Error("ipas: this build has no FileManager")
@@ -193,9 +201,17 @@ export async function unpackIpa(ipaPath: string, workDir: string): Promise<Unpac
     throw new Error(`unpackIpa: no archive at ${ipaPath}`)
   }
   if (manager.existsSync(workDir)) manager.removeSync(workDir)
-  manager.createDirectorySync(workDir, true)
+  const parent = workDir.slice(0, workDir.lastIndexOf("/"))
+  if (parent !== "" && !manager.existsSync(parent)) manager.createDirectorySync(parent, true)
 
-  await manager.unzip(ipaPath, workDir)
+  await archive().extractZip({
+    sourcePath: ipaPath,
+    destinationPath: workDir,
+    maxEntries: UNPACK_LIMITS.entries,
+    maxEntryUncompressedBytes: UNPACK_LIMITS.bytes,
+    maxUncompressedBytes: UNPACK_LIMITS.bytes,
+    maxExpansionRatio: UNPACK_LIMITS.ratio,
+  })
 
   const payloadDir = `${workDir}/Payload`
   if (!manager.existsSync(payloadDir)) {
