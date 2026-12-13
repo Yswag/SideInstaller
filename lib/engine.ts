@@ -112,7 +112,6 @@ export interface EngineContext {
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
   requestMoreMemory?: boolean
-  streamingInstall?: boolean
   progress?: (update: StepProgress | null) => void
 }
 
@@ -193,7 +192,6 @@ export function redact(text: string): string {
 const SOURCE_KEY = "install.source"
 const CHANNEL_KEY = "install.channel"
 const MORE_MEMORY_KEY = "install.moreMemory"
-const STREAMING_KEY = "install.streaming"
 
 /** How long a fetched release list is reused, as the Swift app does. */
 const CATALOG_TTL_MS = 15 * 60 * 1000
@@ -505,16 +503,6 @@ export class Engine {
   setRequestMoreMemory(on: boolean) {
     if (this.requestMoreMemory === on) return
     Storage.set(MORE_MEMORY_KEY, on)
-    this.notify()
-  }
-
-  get streamingInstall(): boolean {
-    return Storage.get<boolean>(STREAMING_KEY) === true
-  }
-
-  setStreamingInstall(on: boolean) {
-    if (this.streamingInstall === on) return
-    Storage.set(STREAMING_KEY, on)
     this.notify()
   }
 
@@ -1447,7 +1435,6 @@ export class Engine {
     return {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
-      streamingInstall: this.streamingInstall,
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
@@ -2881,9 +2868,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       let planned = 0
       let lastDecile = -1
       const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
-      delivery = await openDelivery(device, ctx.streamingInstall === true ? "stream" : "afc", unpacked.appPath, {
+      delivery = await openDelivery(device, unpacked.appPath, {
         bundleName: unpacked.bundleName,
-        ipaPath,
         onUpload: (file, done, total) => {
           sent = done
           planned = total
@@ -2896,7 +2882,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
           ctx.say("install.progress", { percent: decile * 10, phase: file })
         },
       })
-      ctx.say(delivery.method === "stream" ? "install.deliveryStream" : "install.deliveryAfc")
+      ctx.say("install.deliveryAfc")
       delivery.stage(untouchedBySigning(unpacked.appPath))
       reportTransfer()
 
@@ -3010,7 +2996,6 @@ async function runInstall(ctx: EngineContext): Promise<void> {
         ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
       })
       delivery = null
-      if (staged.restarted) ctx.say("install.streamRestarted", {}, "warn")
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the

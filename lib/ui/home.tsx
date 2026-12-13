@@ -567,15 +567,6 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               padding={{ vertical: 12 }}
             />
             <Hairline />
-            <Toggle
-              title={t("install.streaming")}
-              value={engine.streamingInstall}
-              onChanged={(on: boolean) => engine.setStreamingInstall(on)}
-              disabled={running}
-              font="subheadline"
-              padding={{ vertical: 12 }}
-            />
-            <Hairline />
           </VStack>
         </VStack>
       </ScrollView>
