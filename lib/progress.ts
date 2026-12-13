@@ -7,13 +7,67 @@ export interface StepProgress {
   params?: Record<string, string | number>
 }
 
-export type InstallPhase = "prepare" | "transfer" | "device"
+export type InstallPhase = "prepare" | "sign" | "repack" | "upload" | "device"
 
 export const INSTALL_PHASE_WEIGHTS: ReadonlyArray<readonly [InstallPhase, number]> = [
-  ["prepare", 0.05],
-  ["transfer", 0.9],
-  ["device", 0.05],
+  ["prepare", 0.15],
+  ["sign", 0.25],
+  ["repack", 0.05],
+  ["upload", 0.1],
+  ["device", 0.45],
 ]
+
+export const INSTALL_PHASE_EXPECTED_MS: Readonly<Record<InstallPhase, number>> = {
+  prepare: 8000,
+  sign: 12_000,
+  repack: 3000,
+  upload: 3000,
+  device: 24_000,
+}
+
+export const ESTIMATE_CEILING = 0.9
+
+export function estimatedWithin(elapsedMs: number, expectedMs: number): number {
+  if (!(elapsedMs > 0) || !(expectedMs > 0)) return 0
+  return ESTIMATE_CEILING * (1 - Math.exp(-elapsedMs / expectedMs))
+}
+
+function phaseIndex(phase: InstallPhase): number {
+  return INSTALL_PHASE_WEIGHTS.findIndex(([name]) => name === phase)
+}
+
+export class InstallTimeline {
+  private current: InstallPhase = "prepare"
+  private startedAt: number
+  private measured: number | null = null
+  private floor = 0
+
+  constructor(private readonly now: () => number = () => Date.now()) {
+    this.startedAt = now()
+  }
+
+  get phase(): InstallPhase {
+    return this.current
+  }
+
+  enter(phase: InstallPhase): void {
+    if (phaseIndex(phase) <= phaseIndex(this.current)) return
+    this.current = phase
+    this.startedAt = this.now()
+    this.measured = null
+  }
+
+  measure(within: number | null): void {
+    this.measured = within === null ? null : clampFraction(within)
+  }
+
+  fraction(): number {
+    const within = this.measured
+      ?? estimatedWithin(this.now() - this.startedAt, INSTALL_PHASE_EXPECTED_MS[this.current])
+    this.floor = Math.max(this.floor, installFraction(this.current, within))
+    return this.floor
+  }
+}
 
 export interface ForegroundTask {
   key: TranslationKey
@@ -34,9 +88,27 @@ export function installFraction(phase: InstallPhase, within: number | null): num
   return start
 }
 
-export function runFraction(doneSteps: number, totalSteps: number, current: number | null): number {
-  if (totalSteps <= 0) return 0
-  return clampFraction((doneSteps + clampFraction(current ?? 0)) / totalSteps)
+export const STEP_WEIGHTS: Readonly<Record<string, number>> = { install: 21 }
+
+export function stepWeight(id: string): number {
+  return STEP_WEIGHTS[id] ?? 1
+}
+
+export interface RunStepProgress {
+  id: string
+  done: boolean
+  fraction: number | null
+}
+
+export function runFraction(steps: ReadonlyArray<RunStepProgress>): number {
+  let total = 0
+  let reached = 0
+  for (const step of steps) {
+    const weight = stepWeight(step.id)
+    total += weight
+    reached += weight * (step.done ? 1 : clampFraction(step.fraction ?? 0))
+  }
+  return total <= 0 ? 0 : clampFraction(reached / total)
 }
 
 export class RateMeter {
@@ -80,13 +152,13 @@ export function formatDuration(seconds: number, t: Translate): string {
 }
 
 export function transferProgress(
+  fraction: number,
   foreground: ForegroundTask | null,
   sent: number,
   total: number,
   meter: RateMeter,
   t: Translate,
 ): StepProgress {
-  const fraction = installFraction("transfer", total > 0 ? sent / total : 0)
   const base = { done: megabytes(sent), total: megabytes(total) }
   if (foreground !== null) {
     return {

@@ -1,6 +1,7 @@
 import { displayName as buildName, type InstallSource } from "../builds"
 import type { StepDefinition } from "../engine"
 import { t, type TranslationKey } from "../i18n"
+import { runFraction } from "../progress"
 import { BUILD_LOOK } from "./app-icons"
 import { engine } from "./engine"
 
@@ -33,6 +34,17 @@ export function stoppedStepOf(steps: StepDefinition[]): StepDefinition | null {
     const state = engine.stateOf(step.id)
     return state === "failed" || state === "blocked"
   }) ?? null
+}
+
+export function runProgress(): number {
+  return runFraction(engine.steps.map(step => {
+    const state = engine.stateOf(step.id)
+    return {
+      id: step.id,
+      done: state === "done",
+      fraction: state === "running" ? engine.progressOf(step.id)?.fraction ?? null : null,
+    }
+  }))
 }
 
 export interface InstallIdentity {

@@ -10,8 +10,9 @@
 // there is no catalogue and no `t`. Every string in the state below is therefore already translated
 // by the app (see `createPairingSurface`), and this file only lays it out.
 import {
-  AppEvents, LiveActivity, LiveActivityUI, LiveActivityUIExpandedCenter, Text, VStack,
-  type LiveActivityUIBuilder, type ScenePhase,
+  AppEvents, Gauge, HStack, Image, LiveActivity, LiveActivityUI, LiveActivityUIExpandedBottom,
+  LiveActivityUIExpandedCenter, LiveActivityUIExpandedLeading, LiveActivityUIExpandedTrailing, ProgressView,
+  Spacer, Text, VStack, ZStack, type Color, type LiveActivityUIBuilder, type ScenePhase,
 } from "scripting"
 import { t, type TranslationKey } from "./lib/i18n"
 import type { PairingCardProblem, PairingCodeSurface } from "./lib/engine"
@@ -63,96 +64,191 @@ export const PairingActivity = LiveActivity.register("SideInstallerPairing", bui
 
 // MARK: - the install card
 
-/**
- * What the install card says, for a run whose screen is behind the app a person just opened.
- *
- * The string is the one the app's own stage already shows, translated before it gets here: the
- * extension draws it and cannot translate anything.
- */
 export interface InstallCardState {
-  /** The app being installed. */
   name: string
-  /** The gate it is in: sign-in, signing, uploading. */
   stage: string
-  /** The line under the percentage, e.g. "上傳中 45 / 313 MB · 31 MB/s". */
   line: string
-  /** 0..100, of the whole run rather than the gate. */
   percent: number
   tone: "running" | "done" | "failed"
+  tint?: string
+  icon?: string
 }
 
-const INSTALL_TINT = { running: "#0A84FF", done: "#30D158", failed: "#FF453A" } as const
+const INSTALL_ACTIVITY = "SideInstallerInstall"
+const INSTALL_CARD_KEY = "installCard.activityId"
+const DISMISS_AFTER_S = { done: 0, failed: 60 } as const
+const ALERT_HOLD_MS = 4000
+const INSTALL_SYMBOL = { running: "arrow.down.app.fill", done: "checkmark.circle.fill", failed: "xmark.octagon.fill" } as const
 
-function InstallCardBody({ state, size }: { state: InstallCardState, size: number }) {
+function accentOf(state: InstallCardState): Color {
+  if (state.tone === "done") return "systemGreen"
+  if (state.tone === "failed") return "systemRed"
+  return state.tint !== undefined && /^#[0-9A-F]{6}$/i.test(state.tint) ? state.tint as Color : "systemBlue"
+}
+
+function Percent({ state, size }: { state: InstallCardState, size: number }) {
   return (
-    <VStack spacing={2} frame={{ maxWidth: "infinity" }}>
-      <Text font="caption2" foregroundStyle="secondaryLabel">{state.name}</Text>
-      <Text font={{ name: "Menlo", size }} foregroundStyle={INSTALL_TINT[state.tone]}>{`${state.percent}%`}</Text>
-      <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={2}>{state.line}</Text>
+    <Text font={size} fontWeight="semibold" fontDesign="rounded" monospacedDigit contentTransition="numericText" foregroundStyle={accentOf(state)} lineLimit={1} fixedSize>
+      {`${state.percent}%`}
+    </Text>
+  )
+}
+
+function Bar({ state }: { state: InstallCardState }) {
+  return <ProgressView value={state.percent} total={100} progressViewStyle="linear" tint={accentOf(state)} />
+}
+
+function AppGlyph({ state, size }: { state: InstallCardState, size: number }) {
+  if (state.icon === undefined) {
+    return <Image systemName={INSTALL_SYMBOL[state.tone]} font={size * 0.8} foregroundStyle={accentOf(state)} frame={{ width: size, height: size }} />
+  }
+  return <Image filePath={state.icon} resizable scaleToFill frame={{ width: size, height: size }} clipShape={{ type: "rect", cornerRadius: size * 0.225, style: "continuous" }} />
+}
+
+function Ring({ state, size }: { state: InstallCardState, size: number }) {
+  return (
+    <ZStack frame={{ width: size, height: size }}>
+      <Gauge value={state.percent} min={0} max={100} label={<Text>{state.name}</Text>} gaugeStyle="accessoryCircularCapacity" labelsHidden tint={accentOf(state)} scaleEffect={size / 58} frame={{ width: size, height: size }} />
+      {state.icon !== undefined
+        ? <Image filePath={state.icon} resizable scaleToFill frame={{ width: size * 0.62, height: size * 0.62 }} clipShape="circle" />
+        : null}
+    </ZStack>
+  )
+}
+
+function StatusLine({ state }: { state: InstallCardState }) {
+  return (
+    <Text font="caption" foregroundStyle="secondaryLabel" monospacedDigit lineLimit={1} truncationMode="middle">
+      {state.line}
+    </Text>
+  )
+}
+
+export function InstallLockScreen({ state }: { state: InstallCardState }) {
+  return (
+    <VStack alignment="leading" spacing={8} padding={16}>
+      <HStack alignment="firstTextBaseline" spacing={8}>
+        <Image systemName={INSTALL_SYMBOL[state.tone]} font="subheadline" foregroundStyle={accentOf(state)} />
+        <VStack alignment="leading" spacing={1}>
+          <Text font="headline" lineLimit={1}>{state.name}</Text>
+          <Text font="caption2" fontDesign="monospaced" fontWeight="medium" kerning={1.2} textCase="uppercase" foregroundStyle="tertiaryLabel" lineLimit={1}>{state.stage}</Text>
+        </VStack>
+        <Spacer />
+        <Percent state={state} size={28} />
+      </HStack>
+      <Bar state={state} />
+      <StatusLine state={state} />
     </VStack>
   )
 }
 
-/**
- * The island's two ends carry the number and the gate; the expanded centre repeats them at a size
- * that reads from a step away. Nothing else, because the card is glanced at, not read.
- */
 const installBuilder: LiveActivityUIBuilder<InstallCardState> = state => (
   <LiveActivityUI
-    keylineTint={INSTALL_TINT[state.tone]}
-    content={<InstallCardBody state={state} size={26} />}
-    compactLeading={<Text font={{ name: "Menlo", size: 15 }}>{`${state.percent}%`}</Text>}
-    compactTrailing={<Text font="caption2">{state.stage}</Text>}
-    minimal={<Text font={{ name: "Menlo", size: 13 }}>{`${state.percent}`}</Text>}>
+    keylineTint={accentOf(state)}
+    content={<InstallLockScreen state={state} />}
+    compactLeading={<Ring state={state} size={20} />}
+    compactTrailing={<Percent state={state} size={14} />}
+    minimal={<Ring state={state} size={20} />}>
+    <LiveActivityUIExpandedLeading>
+      <AppGlyph state={state} size={36} />
+    </LiveActivityUIExpandedLeading>
+    <LiveActivityUIExpandedTrailing>
+      <Percent state={state} size={24} />
+    </LiveActivityUIExpandedTrailing>
     <LiveActivityUIExpandedCenter>
-      <InstallCardBody state={state} size={22} />
+      <VStack spacing={1}>
+        <Text font="headline" lineLimit={1}>{state.name}</Text>
+        <Text font="caption2" fontDesign="monospaced" fontWeight="medium" kerning={1.2} textCase="uppercase" foregroundStyle="secondaryLabel" lineLimit={1}>{state.stage}</Text>
+      </VStack>
     </LiveActivityUIExpandedCenter>
+    <LiveActivityUIExpandedBottom>
+      <VStack alignment="leading" spacing={6} padding={{ horizontal: 4, top: 4 }}>
+        <Bar state={state} />
+        <StatusLine state={state} />
+      </VStack>
+    </LiveActivityUIExpandedBottom>
   </LiveActivityUI>
 )
 
-export const InstallActivity = LiveActivity.register("SideInstallerInstall", installBuilder)
+export const InstallActivity = LiveActivity.register(INSTALL_ACTIVITY, installBuilder)
 
-/**
- * The surface the run's progress is drawn on.
- *
- * Every call is best-effort like the pairing card's: a device with Live Activities turned off still
- * has to be able to install, and the progress is on the screen it came from either way.
- */
-export function createInstallCard() {
+export interface InstallCard {
+  sweep(): void
+  show(state: InstallCardState): void
+  close(state: InstallCardState): Promise<void>
+}
+
+async function endLeftover(): Promise<void> {
+  const id = Storage.get<string>(INSTALL_CARD_KEY)
+  if (id === null || id === undefined) return
+  Storage.remove(INSTALL_CARD_KEY)
+  const leftover = await LiveActivity.from<InstallCardState>(id, INSTALL_ACTIVITY)
+  await leftover?.end(undefined, { dismissTimeInterval: 0 })
+}
+
+export function createInstallCard(): InstallCard {
   let activity: ReturnType<typeof InstallActivity> | null = null
+  let refused = false
+  let queue: Promise<void> = Promise.resolve()
 
-  const draw = async (state: InstallCardState) => {
-    if (activity === null) return
-    try {
-      await activity.update(state)
-    } catch {
+  const enqueue = (work: () => Promise<void>): Promise<void> => {
+    queue = queue.then(work).catch(() => { })
+    return queue
+  }
+
+  const wait = (ms: number) => new Promise<void>(resolve => { setTimeout(() => resolve(), ms) })
+
+  const open = async (state: InstallCardState) => {
+    await endLeftover()
+    if (!await LiveActivity.areActivitiesEnabled()) {
+      refused = true
+      return
     }
+    const instance = InstallActivity()
+    if (!await instance.start(state)) {
+      refused = true
+      return
+    }
+    activity = instance
+    if (instance.activityId !== undefined) Storage.set(INSTALL_CARD_KEY, instance.activityId)
   }
 
   return {
-    async start(state: InstallCardState): Promise<void> {
-      try {
-        if (!await LiveActivity.areActivitiesEnabled()) return
-        const instance = InstallActivity()
-        if (await instance.start(state)) activity = instance
-      } catch {
+    sweep() {
+      enqueue(endLeftover)
+    },
+
+    show(state) {
+      enqueue(async () => {
+        if (activity !== null) {
+          await activity.update(state)
+          return
+        }
+        if (refused) return
+        try {
+          await open(state)
+        } catch {
+          refused = true
+        }
+      })
+    },
+
+    close(state) {
+      return enqueue(async () => {
+        refused = false
+        if (activity === null) return
+        const instance = activity
         activity = null
-      }
-    },
-
-    update(state: InstallCardState): Promise<void> {
-      return draw(state)
-    },
-
-    async finish(state: InstallCardState): Promise<void> {
-      if (activity === null) return
-      const instance = activity
-      activity = null
-      try {
-        await instance.end(state, { dismissTimeInterval: state.tone === "done" ? 8 : 0 })
-      } catch {
-        try { await instance.end(state) } catch { }
-      }
+        if (state.tone !== "running") {
+          try {
+            await instance.update(state, { alert: { title: state.name, body: state.line } })
+            await wait(ALERT_HOLD_MS)
+          } catch {
+          }
+        }
+        const dismissTimeInterval = state.tone === "failed" ? DISMISS_AFTER_S.failed : DISMISS_AFTER_S.done
+        if (await instance.end(state, { dismissTimeInterval })) Storage.remove(INSTALL_CARD_KEY)
+      })
     },
   }
 }

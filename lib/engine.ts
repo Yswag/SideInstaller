@@ -22,7 +22,7 @@ import {
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
 import { BundleWalker, MachOTooLargeError, signBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
-  RateMeter, installFraction, megabytes, transferProgress, type ForegroundTask, type StepProgress,
+  InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
 import {
   certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
@@ -50,8 +50,8 @@ import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecont
 import { extractIpaIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import {
-  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, planIpa, str, unpackDirectory,
-  unpackIpa, yieldToRuntime, type Bytes, type IpaManifest, type PlistDict,
+  asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, planIpa, str, unpackDirectory,
+  unpackIpa, yieldToRuntime, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -295,33 +295,6 @@ const DELIVERY_STAGE: Record<ArchiveStage, TranslationKey> = {
   installStarted: "install.delivery.installStarted",
 }
 
-/**
- * Keeps this script running while another app is in front, and hands back the release.
- *
- * A background script's timers and socket callbacks stop, which turns a 20-second wait into "as long
- * as the person stays away". Only the main app can ask for this, so a run elsewhere goes without.
- */
-async function holdBackground(): Promise<() => Promise<void>> {
-  const keeper: any = (globalThis as any).BackgroundKeeper
-  if (keeper === undefined) return async () => {}
-
-  let held = false
-  try {
-    held = await keeper.keepAlive()
-  } catch {
-    held = false
-  }
-  if (!held) return async () => {}
-
-  return async () => {
-    try {
-      await keeper.stopKeepAlive()
-    } catch {
-      // Nothing to release if the engine is already gone.
-    }
-  }
-}
-
 export class Engine {
   readonly steps: StepDefinition[]
   private readonly t: Translate
@@ -429,6 +402,10 @@ export class Engine {
 
   get isRunning(): boolean {
     return this.steps.some(s => this.stateOf(s.id) === "running")
+  }
+
+  get inRun(): boolean {
+    return this.batch > 0 || this.isRunning
   }
 
   // MARK: what to install
@@ -751,7 +728,7 @@ export class Engine {
     // Launching the app puts this one in the background, and a background script stops running:
     // the debugger's wait would only resume once the person came back, by which time the app has
     // given up. The request is made while this app is still in front.
-    const release = await holdBackground()
+    const { release } = await holdBackground()
 
     let device: DeviceLink | null = null
     try {
@@ -1502,6 +1479,7 @@ export class Engine {
       this.batch -= 1
       if (this.batch === 0) this.runCache = null
       this.releaseLocalAnisette()
+      if (this.batch === 0) this.notify()
     }
   }
 }
@@ -2436,34 +2414,12 @@ export const identityStep: StepDefinition = {
  * Best-effort: no API, or an audio engine that will not start, is reported rather than thrown — a
  * pairing that could still work must not be stopped by the thing meant to protect it.
  */
-async function holdOpenWhileInSettings(ctx: EngineContext): Promise<boolean> {
-  const keeper: any = (globalThis as any).BackgroundKeeper
-  if (keeper === undefined) {
-    ctx.say("step.pair.keepAliveMissing", undefined, "warn")
-    return false
-  }
-  try {
-    if (await keeper.keepAlive()) {
-      ctx.say("step.pair.keepAlive", undefined, "ok")
-      return true
-    }
-    const state = await keeper.getState()
-    ctx.say("step.pair.keepAliveFailed", {
-      reason: String(state?.lastFailure ?? state?.status ?? "unknown"),
-    }, "warn")
-  } catch (error) {
-    ctx.say("step.pair.keepAliveFailed", {
-      reason: error instanceof Error ? error.message : String(error),
-    }, "warn")
-  }
-  return false
-}
-
-/** Releases the request. Other scripts may hold their own, and exiting the script releases it too. */
-async function releaseHeldScript(): Promise<void> {
-  const keeper: any = (globalThis as any).BackgroundKeeper
-  if (keeper === undefined) return
-  try { await keeper.stopKeepAlive() } catch { /* nothing was held */ }
+async function holdOpenWhileInSettings(ctx: EngineContext): Promise<BackgroundHold> {
+  const hold = await holdBackground()
+  if (hold.held) ctx.say("step.pair.keepAlive", undefined, "ok")
+  else if (hold.failure === null) ctx.say("step.pair.keepAliveMissing", undefined, "warn")
+  else ctx.say("step.pair.keepAliveFailed", { reason: hold.failure }, "warn")
+  return hold
 }
 
 /**
@@ -2626,7 +2582,7 @@ export const pairStep: StepDefinition = {
       try { socket?.destroy() } catch {}
       try { published?.stop() } catch {}
       try { server.close() } catch {}
-      if (held) await releaseHeldScript()
+      await held.release()
     }
   },
 }
@@ -2964,7 +2920,14 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
  * is `<the IPA's bundle id>.<team id>`, which is the identifier a sideloaded app is known by and
  * what makes the plugins' identifiers follow it.
  */
-async function runInstall(ctx: EngineContext): Promise<void> {
+interface InstallTracker {
+  timeline: InstallTimeline
+  report: () => void
+}
+
+const INSTALL_TICK_MS = 500
+
+async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
     // true on its own, and `Connection refused` at the device link is what that looks like.
@@ -2981,7 +2944,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
     const teamId = loadTeam(email)
     if (teamId === "") throw new StepError("install.noTeam")
 
-    ctx.progress?.({ phase: "prepare", fraction: installFraction("prepare", null), key: "install.phase.prepare" })
+    tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
+    tracker.report()
 
     // 1. the archive: an imported IPA, a source's app, the URL override, or the chosen build.
     const { ipa: downloaded, imported } = await acquireArchive(ctx)
@@ -3026,11 +2990,16 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       let sent = 0
       let planned = 0
       let lastDecile = -1
-      const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
+      const reportTransfer = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), foreground, sent, planned, meter, ctx.t))
+      const measureUpload = (bytes: number, total: number) => {
+        tracker.timeline.enter("upload")
+        tracker.timeline.measure(total > 0 ? bytes / total : 0)
+      }
       ctx.say("install.deliveryAfc")
       const walker = new BundleWalker()
       const untouched = untouchedBySigning(unpacked.appPath, walker)
       const trailing = (bytes: number, total: number) => {
+        measureUpload(bytes, total)
         sent = bytes
         planned = total
         meter.sample(bytes)
@@ -3041,16 +3010,26 @@ async function runInstall(ctx: EngineContext): Promise<void> {
         lastDecile = decile
         ctx.say("install.progress", { percent: decile * 10, phase: unpacked.bundleName })
       }
-      const reportInstall = (progress: InstallProgress) => {
-        const percent = progress.percent ?? null
-        ctx.progress?.({
-          phase: "device",
-          fraction: installFraction("device", percent === null ? null : percent / 100),
-          key: "install.phase.device",
-          params: { percent: percent ?? 0 },
-        })
-        ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
+      let devicePercent: number | null = null
+      const reportDevice = () => ctx.progress?.({
+        phase: "device",
+        fraction: tracker.timeline.fraction(),
+        key: "install.phase.device",
+        params: { percent: devicePercent ?? 0 },
+      })
+      const enterDevice = () => {
+        tracker.timeline.enter("device")
+        tracker.report = reportDevice
       }
+      const reportInstall = (progress: InstallProgress) => {
+        devicePercent = progress.percent ?? null
+        enterDevice()
+        tracker.timeline.measure(devicePercent === null ? null : devicePercent / 100)
+        reportDevice()
+        ctx.say("install.progress", { percent: devicePercent ?? 0, phase: progress.status })
+      }
+      tracker.timeline.enter("sign")
+      tracker.report = reportTransfer
       reportTransfer()
 
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
@@ -3067,6 +3046,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       let bundlesSigned = 0
       const reportSigning = () => {
         foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
+        tracker.timeline.measure(0.6 + 0.4 * (bundleTotal > 0 ? bundlesSigned / bundleTotal : 0))
         reportTransfer()
       }
       reportSigning()
@@ -3104,6 +3084,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       const glue = archivePath(`glue-${Date.now()}.bin`)
       try {
         foreground = { key: "install.phase.repacking" }
+        tracker.timeline.enter("repack")
         reportTransfer()
         const plan = await planIpa({
           source: ipaPath,
@@ -3124,6 +3105,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
             ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
             if (stage === "installStarted") {
               foreground = null
+              enterDevice()
+              reportDevice()
               return
             }
             foreground = { key: "install.phase.staging" }
@@ -3136,6 +3119,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
         ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
         staged = await sendAsFolder(device, unpacked, {
           onUpload: (file, done, total) => {
+            measureUpload(done, total)
             sent = done
             planned = total
             meter.sample(done)
@@ -3248,10 +3232,13 @@ export const installStep: StepDefinition = {
   titleKey: "step.install.title",
   summaryKey: "step.install.summary",
   async run(ctx) {
-    const release = await holdBackground()
+    const { release } = await holdBackground()
+    const tracker: InstallTracker = { timeline: new InstallTimeline(), report: () => {} }
+    const ticker = setInterval(() => tracker.report(), INSTALL_TICK_MS)
     try {
-      await runInstall(ctx)
+      await runInstall(ctx, tracker)
     } finally {
+      clearInterval(ticker)
       await release()
     }
   },

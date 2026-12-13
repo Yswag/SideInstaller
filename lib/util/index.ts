@@ -1,5 +1,6 @@
 // Utility functions: byte manipulation, hashing, SRP, plist encoding, key-value store, and IPA unpacking.
 
+export * from "./background"
 export * from "./bytes"
 export * from "./crc32"
 export * from "./file"

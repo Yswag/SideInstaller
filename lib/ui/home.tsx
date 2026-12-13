@@ -9,13 +9,12 @@ import {
   type InstallSource, type ReleaseChannel,
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
-import { runFraction } from "../progress"
 import { importedArchivePath } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
 import { extractIpaIcon } from "../icons"
 import { BUILD_LOOK } from "./app-icons"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
-import { STAGE_LABEL, currentStepOf, installIdentity as identity, stoppedStepOf } from "./stage"
+import { STAGE_LABEL, currentStepOf, installIdentity as identity, runProgress, stoppedStepOf } from "./stage"
 
 type Plate = InstallSource | "import"
 
@@ -74,7 +73,7 @@ function RunStage({ onClose }: { onClose: () => void }) {
   const running = engine.isRunning
   const current = currentStepOf(steps)
   const live = engine.stateOf(current.id) === "running" ? engine.progressOf(current.id) : null
-  const fraction = runFraction(done, total, live?.fraction ?? null)
+  const fraction = runProgress()
   const stopped = stoppedStepOf(steps)
   const finished = total > 0 && done === total
   const accent: Color = stopped !== null ? "systemRed" : palette.fill
@@ -418,8 +417,7 @@ function RunBarBody() {
   const who = identity()
   const steps = engine.steps
   const current = currentStepOf(steps)
-  const live = engine.stateOf(current.id) === "running" ? engine.progressOf(current.id) : null
-  const fraction = runFraction(engine.doneCount, steps.length, live?.fraction ?? null)
+  const fraction = runProgress()
   const label = STAGE_LABEL[current.id] !== undefined ? t(STAGE_LABEL[current.id]) : engine.titleOf(current)
   return (
     <HStack spacing={12} padding={{ horizontal: 14, vertical: 10 }} frame={{ maxWidth: "infinity" }} contentShape="capsule" glassEffect="capsule">
