@@ -1,5 +1,5 @@
 const TEMPLATE = String.raw`
-import contextlib, ctypes, errno, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback
+import collections, contextlib, ctypes, errno, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback
 
 CONTROL_PORT = __CONTROL_PORT__
 stop = threading.Event()
@@ -687,6 +687,412 @@ class Uplink:
             position += total
         return position
 
+AFC_MAGIC = b"CFA6LPAA"
+AFC_STATUS = 0x01
+AFC_WRITE = 0x10
+AFC_HEADER = 40
+LEND_CHUNK = 1 << 20
+LEND_FLIGHT = 4 << 20
+LEND_BATCH = 256 * 1024
+LEND_STALL = 30.0
+TCP_DATA_FLAGS = 0x18
+TCP_ACK_FLAG = 0x10
+TCP_HEADER = 20
+ADVERTISED_WINDOW = 0xfffe
+RELAYS = {}
+
+class Downlink:
+    def __init__(self):
+        self.carry = b""
+        self.preamble = True
+
+    def split(self, chunk, lent):
+        data = self.carry + bytes(chunk) if self.carry else bytes(chunk)
+        position = 0
+        if self.preamble:
+            if len(data) < CDTUNNEL_HEADER:
+                self.carry = data
+                return [], []
+            if data[0:8] == CDTUNNEL_MAGIC:
+                position = CDTUNNEL_HEADER + ((data[8] << 8) | data[9])
+                if len(data) < position:
+                    self.carry = data
+                    return [], []
+            self.preamble = False
+        runs = []
+        taken = []
+        forward_from = 0
+        while len(data) - position >= IPV6_HEADER:
+            total = IPV6_HEADER + ((data[position + 4] << 8) | data[position + 5])
+            if len(data) - position < total:
+                break
+            if lent and data[position + 6] == 6 and total >= IPV6_HEADER + TCP_HEADER:
+                job = lent.get((data[position + 42] << 8) | data[position + 43])
+                if job is not None:
+                    if position > forward_from:
+                        runs.append(data[forward_from:position])
+                    taken.append((job, data[position:position + total]))
+                    forward_from = position + total
+            position += total
+        if position > forward_from:
+            runs.append(data[forward_from:position])
+        self.carry = data[position:]
+        return runs, taken
+
+AFC_OPEN = 0x0d
+AFC_OPEN_RESULT = 0x0e
+AFC_MAKE_DIR = 0x09
+AFC_FILE_INFO = 0x0a
+AFC_CLOSE = 0x14
+AFC_REMOVE_ALL = 0x22
+AFC_WRITE_ONLY = 3
+
+class LentOperation:
+    def __init__(self, message):
+        field = message["fields"]
+        self.message_id = message["id"]
+        self.kind = field["kind"]
+        self.path = field["path"].encode()
+        self.local = field.get("local")
+        self.size = field.get("size", 0)
+        self.remaining = self.size
+        self.file = None
+        self.handle = None
+        self.opening = False
+        self.written = 0
+        self.error = None
+        self.code = None
+
+    def close(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+class LentSession:
+    def __init__(self, message):
+        field = message["fields"]
+        connection = field["connection"]
+        self.session = field["session"]
+        self.source = bytes.fromhex(connection["source"])
+        self.destination = bytes.fromhex(connection["destination"])
+        self.local_port = connection["localPort"]
+        self.remote_port = connection["remotePort"]
+        self.seq = connection["seq"] & 0xffffffff
+        self.una = self.seq
+        self.rcv = connection["ack"] & 0xffffffff
+        self.window = connection["window"]
+        self.wscale = connection["wscale"]
+        self.mss = connection["mss"]
+        self.number = field["packet"]
+        self.operations = []
+        self.awaiting = collections.deque()
+        self.pending = collections.deque()
+        self.pending_bytes = 0
+        self.rx = bytearray()
+        self.need_ack = False
+        self.error = None
+        self.ending = None
+        self.done = False
+        self.replies = []
+        self.out = ctypes.create_string_buffer(LEND_BATCH + self.mss + IPV6_HEADER + TCP_HEADER)
+        self.out_view = memoryview(self.out).cast("B")
+        self.out_base = ctypes.addressof(self.out)
+        self.touched = time.monotonic()
+
+    def request(self, code, header_payload, body, operation, kind):
+        header_length = AFC_HEADER + len(header_payload)
+        head = AFC_MAGIC + struct.pack("<QQQQ", header_length + len(body), header_length, self.number, code) + header_payload
+        self.number += 1
+        self.pending.append([head, 0])
+        self.pending_bytes += len(head)
+        if body:
+            self.pending.append([body, 0])
+            self.pending_bytes += len(body)
+        if not self.awaiting:
+            self.touched = time.monotonic()
+        self.awaiting.append((operation, kind, len(body)))
+
+    def emit(self):
+        while self.operations and self.pending_bytes < LEND_FLIGHT:
+            operation = self.operations[0]
+            if operation.kind == "mkdir":
+                self.request(AFC_MAKE_DIR, operation.path, b"", operation, "mkdir")
+            elif operation.kind == "remove":
+                self.request(AFC_REMOVE_ALL, operation.path, b"", operation, "remove")
+            elif operation.kind == "exists":
+                self.request(AFC_FILE_INFO, operation.path, b"", operation, "exists")
+            elif operation.kind == "upload":
+                if operation.handle is None:
+                    if operation.error is not None:
+                        self.operations.pop(0)
+                        continue
+                    if not operation.opening:
+                        operation.opening = True
+                        self.request(AFC_OPEN, struct.pack("<Q", AFC_WRITE_ONLY) + operation.path, b"", operation, "open")
+                    return
+                handle = struct.pack("<Q", operation.handle)
+                if operation.remaining > 0 and operation.error is None:
+                    if operation.file is None:
+                        operation.file = open(operation.local, "rb")
+                    data = operation.file.read(min(LEND_CHUNK, operation.remaining))
+                    if not data:
+                        operation.error = "lend: %s is shorter than %d bytes" % (operation.local, operation.size)
+                        operation.remaining = 0
+                        continue
+                    operation.remaining -= len(data)
+                    self.request(AFC_WRITE, handle, data, operation, "write")
+                    continue
+                operation.close()
+                self.request(AFC_CLOSE, handle, b"", operation, "close")
+            else:
+                operation.error = "lend: unknown operation %r" % operation.kind
+                self.complete(operation)
+            self.operations.pop(0)
+
+    def complete(self, operation, result=None):
+        operation.close()
+        if operation.error is None:
+            self.replies.append((operation.message_id, dict({"ok": True}, **(result or {}))))
+        else:
+            self.replies.append((operation.message_id, {"ok": False, "error": operation.error, "code": operation.code}))
+
+    def fail_operation(self, operation, code):
+        if operation.error is None:
+            operation.error = "afc: operation failed with status %d" % code
+            operation.code = code
+
+    def answer(self, code, header_payload):
+        if not self.awaiting:
+            self.error = "the device answered a request nobody made"
+            return
+        operation, kind, length = self.awaiting.popleft()
+        status = struct.unpack_from("<Q", header_payload, 0)[0] if code == AFC_STATUS and len(header_payload) >= 8 else 0
+        failed = code == AFC_STATUS and status != 0
+        if kind == "open":
+            if failed or code != AFC_OPEN_RESULT or len(header_payload) < 8:
+                self.fail_operation(operation, status)
+                self.complete(operation)
+            else:
+                operation.handle = struct.unpack_from("<Q", header_payload, 0)[0]
+        elif kind == "write":
+            if failed:
+                self.fail_operation(operation, status)
+            else:
+                operation.written += length
+        elif kind == "close":
+            if failed:
+                self.fail_operation(operation, status)
+            self.complete(operation, {"bytes": operation.written})
+        elif kind == "exists":
+            self.complete(operation, {"exists": not failed})
+        else:
+            if failed:
+                self.fail_operation(operation, status)
+            self.complete(operation)
+
+    def room(self):
+        return min(self.window, LEND_FLIGHT) - ((self.seq - self.una) & 0xffffffff)
+
+    def sendable(self):
+        if self.error is not None or self.done:
+            return False
+        try:
+            self.emit()
+        except Exception as error:
+            self.error = "lend: %s %s" % (type(error).__name__, error)
+            return False
+        return (self.pending_bytes > 0 and self.room() > 0) or self.need_ack
+
+    def segment(self, at, payload_length, flags):
+        view = self.out_view
+        length = TCP_HEADER + payload_length
+        view[at:at + 8] = bytes((0x60, 0, 0, 0, length >> 8, length & 0xff, 6, 255))
+        view[at + 8:at + 24] = self.source
+        view[at + 24:at + 40] = self.destination
+        struct.pack_into(">HHIIBBHHH", self.out, at + IPV6_HEADER, self.local_port, self.remote_port, self.seq, self.rcv, 0x50, flags, ADVERTISED_WINDOW, 0, 0)
+        start = self.out_base + at
+        partial = CHECKSUM(start + 8, 32, ((length & 0xff) << 8) + (length >> 8) + TCP_PROTOCOL_WORD)
+        value = ~CHECKSUM(start + IPV6_HEADER, length, partial) & 0xffff
+        view[at + 56] = value & 0xff
+        view[at + 57] = value >> 8
+        return IPV6_HEADER + length
+
+    def send(self, tls):
+        at = 0
+        room = self.room()
+        while self.pending_bytes > 0 and room > 0 and at < LEND_BATCH:
+            length = min(self.mss, room, self.pending_bytes)
+            payload_at = at + IPV6_HEADER + TCP_HEADER
+            filled = 0
+            while filled < length:
+                piece = self.pending[0]
+                data, offset = piece
+                take = min(length - filled, len(data) - offset)
+                self.out_view[payload_at + filled:payload_at + filled + take] = memoryview(data)[offset:offset + take]
+                filled += take
+                piece[1] += take
+                if piece[1] == len(data):
+                    self.pending.popleft()
+            self.pending_bytes -= length
+            at += self.segment(at, length, TCP_DATA_FLAGS)
+            self.seq = (self.seq + length) & 0xffffffff
+            room -= length
+        if at == 0 and self.need_ack:
+            at = self.segment(0, 0, TCP_ACK_FLAG)
+        if at:
+            self.need_ack = False
+            tls.send(self.out, self.out_view, at)
+
+    def receive(self, packet):
+        seq, ack = struct.unpack_from(">II", packet, IPV6_HEADER + 4)
+        flags = packet[IPV6_HEADER + 13]
+        if flags & 0x04:
+            self.error = "the device reset the connection"
+            return
+        window = struct.unpack_from(">H", packet, IPV6_HEADER + 14)[0]
+        payload = packet[IPV6_HEADER + ((packet[IPV6_HEADER + 12] >> 4) * 4):]
+        if flags & TCP_ACK_FLAG:
+            advanced = (ack - self.una) & 0xffffffff
+            if 0 < advanced <= ((self.seq - self.una) & 0xffffffff):
+                self.una = ack
+                self.touched = time.monotonic()
+        self.window = window << self.wscale
+        if payload:
+            if seq == self.rcv:
+                self.rx += payload
+                self.rcv = (self.rcv + len(payload)) & 0xffffffff
+                self.touched = time.monotonic()
+            self.need_ack = True
+        while len(self.rx) >= AFC_HEADER:
+            if self.rx[0:8] != AFC_MAGIC:
+                self.error = "the device sent something that is not AFC"
+                return
+            entire, header_length = struct.unpack_from("<QQ", self.rx, 8)
+            if entire < AFC_HEADER or header_length < AFC_HEADER or header_length > entire:
+                self.error = "the device sent an AFC header with impossible lengths"
+                return
+            if len(self.rx) < entire:
+                break
+            code = struct.unpack_from("<Q", self.rx, 32)[0]
+            header_payload = bytes(self.rx[AFC_HEADER:header_length])
+            del self.rx[0:entire]
+            self.answer(code, header_payload)
+
+    def progress(self):
+        uploads = {}
+        for operation, _, _ in self.awaiting:
+            if operation.kind == "upload":
+                uploads[id(operation)] = operation
+        for operation in self.operations:
+            if operation.kind == "upload":
+                uploads[id(operation)] = operation
+        return sum(operation.written for operation in uploads.values())
+
+    def settle(self):
+        if self.error is None and self.awaiting and time.monotonic() - self.touched > LEND_STALL:
+            self.error = "the device stopped answering for %d s" % LEND_STALL
+        if self.error is None and self.ending is not None and not self.operations and not self.awaiting \
+                and self.pending_bytes == 0 and self.una == self.seq and not self.need_ack:
+            self.done = True
+
+    def fail_all(self, reason):
+        failed = set()
+        for operation, _, _ in list(self.awaiting) + [(operation, None, 0) for operation in self.operations]:
+            if id(operation) in failed:
+                continue
+            failed.add(id(operation))
+            if operation.error is None:
+                operation.error = reason
+            self.complete(operation)
+        self.awaiting.clear()
+        self.operations = []
+
+    def state(self):
+        return {"seq": self.seq, "ack": self.rcv, "window": self.window, "packet": self.number}
+
+class RelayLending:
+    def __init__(self):
+        self.incoming = []
+        self.lock = threading.Lock()
+        self.waker, self.wake_reader = socket.socketpair()
+        self.waker.setblocking(False)
+        self.wake_reader.setblocking(False)
+        self.sessions = {}
+        self.by_port = {}
+        self.progress = {}
+
+    def submit(self, message):
+        with self.lock:
+            self.incoming.append(message)
+        try:
+            self.waker.send(b"\x01")
+        except OSError:
+            pass
+
+    def admit(self, conn):
+        try:
+            while self.wake_reader.recv(4096):
+                pass
+        except OSError:
+            pass
+        with self.lock:
+            messages, self.incoming = self.incoming, []
+        for message in messages:
+            command = message.get("cmd")
+            field = message.get("fields", {})
+            session = self.sessions.get(field.get("session"))
+            if command == "lendStart":
+                if session is not None:
+                    reply(conn, {"id": message["id"], "ok": False, "error": "lend: session %s already exists" % field.get("session")})
+                    continue
+                try:
+                    session = LentSession(message)
+                except Exception as error:
+                    reply(conn, {"id": message["id"], "ok": False, "error": "lend: %s" % error})
+                    continue
+                self.sessions[session.session] = session
+                self.by_port[session.local_port] = session
+                self.progress[session.session] = 0
+                reply(conn, {"id": message["id"], "ok": True})
+            elif session is None:
+                reply(conn, {"id": message["id"], "ok": False, "error": "lend: no session %s" % field.get("session")})
+            elif session.ending is not None:
+                reply(conn, {"id": message["id"], "ok": False, "error": "lend: session %s is ending" % session.session})
+            elif command == "lendOp":
+                session.operations.append(LentOperation(message))
+            elif command == "lendEnd":
+                session.ending = message["id"]
+
+    def finish(self, conn, failure=None):
+        for name, session in list(self.sessions.items()):
+            if failure is not None and session.error is None and not session.done:
+                session.error = failure
+            session.settle()
+            if session.error is not None:
+                session.fail_all(session.error)
+            for message_id, payload in session.replies:
+                reply(conn, dict({"id": message_id}, **payload))
+            session.replies = []
+            self.progress[name] = session.progress()
+            if session.done or session.error is not None:
+                del self.sessions[name]
+                self.by_port.pop(session.local_port, None)
+                self.progress.pop(name, None)
+                if session.ending is not None:
+                    if session.error is None:
+                        reply(conn, dict({"id": session.ending, "ok": True}, **session.state()))
+                    else:
+                        reply(conn, {"id": session.ending, "ok": False, "error": session.error})
+
+    def close(self, conn, failure):
+        with self.lock:
+            messages, self.incoming = self.incoming, []
+        for message in messages:
+            reply(conn, {"id": message["id"], "ok": False, "error": failure})
+        self.finish(conn, failure)
+        self.waker.close()
+        self.wake_reader.close()
+
 def relay_tls(field):
     psk = bytes.fromhex(field["psk"])
     if LIBSSL is not None and field.get("tls", "auto") != "python":
@@ -706,11 +1112,18 @@ def serve_relay(conn, message, announce):
         return
     server.settimeout(30)
     offload = bool(field.get("checksum")) and CHECKSUM is not None
-    announce(server.getsockname()[1], extra={"checksumOffload": offload})
+    relay_port = server.getsockname()[1]
+    lending = RelayLending() if offload else None
+    if lending is not None:
+        RELAYS[relay_port] = lending
+    announce(relay_port, extra={"checksumOffload": offload, "lending": lending is not None})
     try:
         local, _ = server.accept()
     except OSError as error:
         server.close()
+        if lending is not None:
+            RELAYS.pop(relay_port, None)
+            lending.close(conn, "the relay never started")
         reply(conn, {"id": message["id"], "ok": False, "error": "nobody connected: %s" % error})
         return
     server.close()
@@ -726,6 +1139,9 @@ def serve_relay(conn, message, announce):
         local.close()
         if tls is not None:
             tls.close()
+        if lending is not None:
+            RELAYS.pop(relay_port, None)
+            lending.close(conn, "the relay never connected")
         reply(conn, {"id": message["id"], "ok": False, "error": "TLS-PSK handshake failed: %s %s" % (type(error).__name__, error)})
         return
     local.sendall(bytes([1]))
@@ -736,11 +1152,23 @@ def serve_relay(conn, message, announce):
     carry = 0
     down = ctypes.create_string_buffer(RELAY_CHUNK)
     down_view = memoryview(down).cast("B")
+    downlink = Downlink() if lending is not None else None
+    watched = [local, remote] if lending is None else [local, remote, lending.wake_reader]
+    failure = "the relay closed"
     try:
         while not stop.is_set():
-            ready = [remote] if tls.pending() else select.select([local, remote], [], [], 0.5)[0]
+            sent = False
+            if lending is not None:
+                for session in list(lending.sessions.values()):
+                    if session.sendable():
+                        session.send(tls)
+                        sent = True
+                lending.finish(conn)
+            ready = [remote] if tls.pending() else select.select(watched, [], [], 0 if sent else (0.05 if lending is not None and lending.sessions else 0.5))[0]
             for end in ready:
-                if end is local:
+                if lending is not None and end is lending.wake_reader:
+                    lending.admit(conn)
+                elif end is local:
                     length = local.recv_into(up_view[carry:])
                     if length == 0:
                         raise EOFError
@@ -757,10 +1185,23 @@ def serve_relay(conn, message, announce):
                         continue
                     if length == 0:
                         raise EOFError
-                    local.sendall(down_view[:length])
-    except Exception:
-        pass
+                    if downlink is None:
+                        local.sendall(down_view[:length])
+                        continue
+                    runs, taken = downlink.split(down_view[:length], lending.by_port)
+                    for run in runs:
+                        local.sendall(run)
+                    for session, packet in taken:
+                        try:
+                            session.receive(packet)
+                        except Exception as error:
+                            session.error = "lend: a reply could not be read: %s" % error
+    except Exception as error:
+        failure = "the relay failed: %s %s" % (type(error).__name__, error)
     finally:
+        if lending is not None:
+            RELAYS.pop(relay_port, None)
+            lending.close(conn, failure)
         local.close()
         tls.close()
     reply(conn, {"id": message["id"], "ok": True, "ended": True})
@@ -793,6 +1234,16 @@ def main():
                 "handshakes": peer.handshakes, "received": peer.received, "sent": peer.sent,
                 "problem": peer.problem, "last": peer.last_timestamp.hex(),
             }})
+        elif command in ("lendStart", "lendOp", "lendEnd"):
+            lending = RELAYS.get(message.get("fields", {}).get("relay"))
+            if lending is None:
+                reply(connection, {"id": message.get("id"), "ok": False, "error": "lend: no relay that can take a connection"})
+            else:
+                lending.submit(message)
+        elif command == "lendProgress":
+            lending = RELAYS.get(message.get("relay"))
+            progress = 0 if lending is None else lending.progress.get(message.get("session"), 0)
+            reply(connection, {"id": message.get("id"), "ok": True, "bytes": progress})
         elif command == "stopReflector":
             entry = REFLECTORS.pop(message.get("port"), None)
             if entry is not None:

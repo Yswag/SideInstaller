@@ -12,11 +12,62 @@ export interface RelayFields {
 export interface RelayEndpoint {
   port: number
   checksumOffload: boolean
+  lending: boolean
 }
+
+export interface LentConnection {
+  source: string
+  destination: string
+  localPort: number
+  remotePort: number
+  seq: number
+  ack: number
+  window: number
+  wscale: number
+  mss: number
+}
+
+export interface LendStart {
+  relay: number
+  session: string
+  connection: LentConnection
+  packet: number
+}
+
+export type LendOperation =
+  | { kind: "mkdir", path: string }
+  | { kind: "remove", path: string }
+  | { kind: "exists", path: string }
+  | { kind: "upload", path: string, local: string, size: number }
+
+export interface LendOperationResult {
+  bytes?: number
+  exists?: boolean
+}
+
+export interface LendState {
+  seq: number
+  ack: number
+  window: number
+  packet: number
+}
+
+export class LendError extends Error {
+  constructor(message: string, readonly code: number | null) {
+    super(message)
+    this.name = "LendError"
+  }
+}
+
+const LEND_TIMEOUT_MS = 30 * 60_000
 
 export interface PythonHost {
   exec(script: string): Promise<{ exitCode: number, output: string }>
   relay(fields: RelayFields): Promise<RelayEndpoint>
+  lendStart(fields: LendStart): Promise<void>
+  lendOperation(relay: number, session: string, operation: LendOperation): Promise<LendOperationResult>
+  lendEnd(relay: number, session: string): Promise<LendState>
+  lendProgress(relay: number, session: string): Promise<number>
   reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number>
   stopReflector(port: number): Promise<boolean>
   keypair(): Promise<{ privateKey: string, publicKey: string }>
@@ -127,7 +178,37 @@ class HostConnection implements PythonHost {
   async relay(fields: RelayFields): Promise<RelayEndpoint> {
     const reply = await this.call({ cmd: "relay", fields }, 8000)
     if (reply?.ok !== true) throw new Error(String(reply?.error ?? "the host refused the relay"))
-    return { port: Number(reply.port), checksumOffload: reply.checksumOffload === true }
+    return { port: Number(reply.port), checksumOffload: reply.checksumOffload === true, lending: reply.lending === true }
+  }
+
+  private async lend(cmd: string, fields: Record<string, unknown>, timeoutMs: number): Promise<any> {
+    const reply = await this.call({ cmd, fields }, timeoutMs)
+    if (reply?.ok !== true) {
+      throw new LendError(String(reply?.error ?? `the host refused ${cmd}`), typeof reply?.code === "number" ? reply.code : null)
+    }
+    return reply
+  }
+
+  async lendStart(fields: LendStart): Promise<void> {
+    await this.lend("lendStart", { ...fields }, 8000)
+  }
+
+  async lendOperation(relay: number, session: string, operation: LendOperation): Promise<LendOperationResult> {
+    const reply = await this.lend("lendOp", { relay, session, ...operation }, LEND_TIMEOUT_MS)
+    return {
+      ...(typeof reply.bytes === "number" ? { bytes: reply.bytes } : {}),
+      ...(typeof reply.exists === "boolean" ? { exists: reply.exists } : {}),
+    }
+  }
+
+  async lendEnd(relay: number, session: string): Promise<LendState> {
+    const reply = await this.lend("lendEnd", { relay, session }, LEND_TIMEOUT_MS)
+    return { seq: Number(reply.seq), ack: Number(reply.ack), window: Number(reply.window), packet: Number(reply.packet) }
+  }
+
+  async lendProgress(relay: number, session: string): Promise<number> {
+    const reply = await this.call({ cmd: "lendProgress", relay, session }, 5000)
+    return reply?.ok === true ? Number(reply.bytes) : 0
   }
 
   async reflector(fields: { port: number, privateKey: string, peerPublicKey: string }): Promise<number> {

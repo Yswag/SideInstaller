@@ -178,6 +178,14 @@ export class AfcClient {
     if (this.stream.close !== undefined) await this.stream.close()
   }
 
+  get packetNumber(): number {
+    return this.nextPacket
+  }
+
+  continueFrom(packetNumber: number): void {
+    this.nextPacket = packetNumber
+  }
+
   private async request(operation: number, headerPayload: Bytes, payload?: Bytes): Promise<AfcPacket> {
     await this.stream.write(encodeAfcPacket(operation, this.nextPacket, headerPayload, payload))
     this.nextPacket++

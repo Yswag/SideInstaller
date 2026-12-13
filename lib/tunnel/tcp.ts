@@ -112,6 +112,24 @@ export function parseSegment(bytes: Bytes): TcpSegment {
   }
 }
 
+export interface TcpHandover {
+  source: Bytes
+  destination: Bytes
+  localPort: number
+  remotePort: number
+  seq: number
+  ack: number
+  window: number
+  wscale: number
+  mss: number
+}
+
+export interface TcpReclaim {
+  seq: number
+  ack: number
+  window: number
+}
+
 interface PendingWrite {
   bytes: Bytes
   offset: number
@@ -123,6 +141,7 @@ export class TcpConnection {
   seq: number
   ack = 0
   state: "connecting" | "open" | "closed" = "connecting"
+  lent = false
   peerWindow = 0
   peerWscale = 0
   inFlight = 0
@@ -132,6 +151,7 @@ export class TcpConnection {
   private error: Error | null = null
   private finished = false
   private waiter: (() => void) | null = null
+  private idleWaiters: Array<{ resolve: () => void, reject: (error: Error) => void }> = []
   private opening: { resolve: (connection: TcpConnection) => void, reject: (error: Error) => void } | null = null
 
   constructor(
@@ -167,9 +187,42 @@ export class TcpConnection {
     this.wake()
   }
 
+  get idle(): boolean {
+    return this.inFlight === 0 && this.writes.length === 0
+  }
+
+  settleIdle(): void {
+    if (!this.idle) return
+    for (const waiter of this.idleWaiters.splice(0)) waiter.resolve()
+  }
+
+  async lend(): Promise<TcpHandover> {
+    if (this.lent) throw new Error(`tcp: port ${this.remotePort} is already lent`)
+    if (this.state !== "open") throw new Error(`tcp: port ${this.remotePort} is not open`)
+    if (!this.idle) await new Promise<void>((resolve, reject) => { this.idleWaiters.push({ resolve, reject }) })
+    if (this.state !== "open") throw this.error ?? new Error(`tcp: port ${this.remotePort} closed while waiting to lend it`)
+    this.lent = true
+    return this.stack.handover(this)
+  }
+
+  reclaim(state: TcpReclaim): void {
+    if (!this.lent) throw new Error(`tcp: port ${this.remotePort} was not lent`)
+    this.seq = state.seq >>> 0
+    this.ack = state.ack >>> 0
+    this.peerWindow = state.window
+    this.lent = false
+    this.stack.pump(this)
+  }
+
+  abandon(error: Error): void {
+    this.lent = false
+    this.stack.forget(this, error)
+  }
+
   fail(error: Error): void {
     if (this.error === null) this.error = error
     this.state = "closed"
+    for (const waiter of this.idleWaiters.splice(0)) waiter.reject(error)
     for (const pending of this.writes.splice(0)) pending.reject(error)
     this.opening?.reject(error)
     this.opening = null
@@ -195,6 +248,7 @@ export class TcpConnection {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
     if (this.error !== null) return Promise.reject(this.error)
     if (this.state === "closed") return Promise.reject(new Error(`tcp: port ${this.remotePort} is closed`))
+    if (this.lent) return Promise.reject(new Error(`tcp: port ${this.remotePort} is lent`))
     if (view.length === 0) return Promise.resolve()
     return new Promise<void>((resolve, reject) => {
       this.writes.push({ bytes: view, offset: 0, resolve, reject })
@@ -364,8 +418,22 @@ export class TunnelTcp {
     return opened
   }
 
+  handover(connection: TcpConnection): TcpHandover {
+    return {
+      source: this.source, destination: this.destination,
+      localPort: connection.localPort, remotePort: connection.remotePort,
+      seq: connection.seq, ack: connection.ack,
+      window: connection.peerWindow, wscale: connection.peerWscale, mss: this.mss,
+    }
+  }
+
+  forget(connection: TcpConnection, error: Error): void {
+    if (this.connections.get(connection.localPort) === connection) this.connections.delete(connection.localPort)
+    connection.fail(error)
+  }
+
   pump(connection: TcpConnection): void {
-    if (connection.state !== "open") return
+    if (connection.state !== "open" || connection.lent) return
     while (connection.writes.length > 0 && !this.blocked) {
       const room = Math.min(SEND_WINDOW, connection.peerWindow) - connection.inFlight
       if (room <= 0) {
@@ -421,7 +489,7 @@ export class TunnelTcp {
 
   private onSegment(segment: TcpSegment): void {
     const connection = this.connections.get(segment.destinationPort)
-    if (connection === undefined) return
+    if (connection === undefined || connection.lent) return
 
     if (segment.flags & TCP_FLAG.ACK) {
       while (connection.unacked.length > 0) {
@@ -430,6 +498,7 @@ export class TunnelTcp {
         connection.unacked.shift()
         connection.inFlight -= head.length
       }
+      connection.settleIdle()
     }
 
     if (segment.flags & TCP_FLAG.RST) {
