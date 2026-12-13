@@ -32,10 +32,10 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
-  openDelivery, type BundleDelivery,
+  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, describeBundle, documentsPrefix,
+  deliverArchive, openDelivery, type BundleDelivery,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
-  type DeviceLink, type SeedOutcome, type TcpProbe,
+  type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
   PairSetupHost, PairStore, SocketPeer,
@@ -50,7 +50,7 @@ import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecont
 import { extractIpaIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import {
-  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str, unpackDirectory,
+  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, repackIpa, str, unpackDirectory,
   unpackIpa, yieldToRuntime, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
@@ -3019,23 +3019,30 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       let planned = 0
       let lastDecile = -1
       const reportTransfer = () => ctx.progress?.(transferProgress(foreground, sent, planned, meter, ctx.t))
-      delivery = await openDelivery(device, unpacked.appPath, {
-        bundleName: unpacked.bundleName,
-        onUpload: (file, done, total) => {
-          sent = done
-          planned = total
-          meter.sample(done)
-          reportTransfer()
-          if (total <= 0) return
-          const decile = Math.floor((done / total) * 10)
-          if (decile === lastDecile) return
-          lastDecile = decile
-          ctx.say("install.progress", { percent: decile * 10, phase: file })
-        },
-      })
       ctx.say("install.deliveryAfc")
       const walker = new BundleWalker()
-      delivery.stage(untouchedBySigning(unpacked.appPath, walker))
+      const untouched = untouchedBySigning(unpacked.appPath, walker)
+      const trailing = (bytes: number, total: number) => {
+        sent = total
+        planned = total
+        meter.sample(bytes)
+        reportTransfer()
+        if (total <= 0) return
+        const decile = Math.floor((bytes / total) * 10)
+        if (decile === lastDecile) return
+        lastDecile = decile
+        ctx.say("install.progress", { percent: decile * 10, phase: unpacked.bundleName })
+      }
+      const reportInstall = (progress: InstallProgress) => {
+        const percent = progress.percent ?? null
+        ctx.progress?.({
+          phase: "device",
+          fraction: installFraction("device", percent === null ? null : percent / 100),
+          key: "install.phase.device",
+          params: { percent: percent ?? 0 },
+        })
+        ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
+      }
       reportTransfer()
 
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
@@ -3082,17 +3089,43 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       foreground = null
       reportTransfer()
 
-      const staged = await delivery.finish(progress => {
-        const percent = progress.percent ?? null
-        ctx.progress?.({
-          phase: "device",
-          fraction: installFraction("device", percent === null ? null : percent / 100),
-          key: "install.phase.device",
-          params: { percent: percent ?? 0 },
+      // 5. Hand it over: the signed bundle goes back into the archive it came out of, and one file
+      // goes up instead of a few hundred. The device unpacks it itself. A packer that cannot run
+      // leaves the folder path, which needs no archive at all.
+      let staged: { files: number, bytes: number }
+      try {
+        const repacked = await repackIpa({
+          source: ipaPath,
+          appPath: unpacked.appPath,
+          bundleName: unpacked.bundleName,
+          kept: describeBundle(unpacked.appPath).files.map(file => file.path).filter(untouched),
+          output: archivePath(`repacked-${Date.now()}.ipa`),
         })
-        ctx.say("install.progress", { percent: percent ?? 0, phase: progress.status })
-      })
-      delivery = null
+        ctx.say("install.repacked", { megabytes: (repacked.bytes / (1024 * 1024)).toFixed(1) })
+        const delivered = await deliverArchive(device, repacked.path, {
+          archiveName: `${unpacked.bundleName}.ipa`,
+          onUpload: trailing,
+          onInstall: reportInstall,
+        })
+        staged = { files: repacked.copied + repacked.written, bytes: delivered.bytes }
+        manager.removeSync(repacked.path)
+      } catch (error) {
+        ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
+        staged = await sendAsFolder(device, unpacked, {
+          onUpload: (file, done, total) => {
+            sent = done
+            planned = total
+            meter.sample(done)
+            reportTransfer()
+            if (total <= 0) return
+            const decile = Math.floor((done / total) * 10)
+            if (decile === lastDecile) return
+            lastDecile = decile
+            ctx.say("install.progress", { percent: decile * 10, phase: file })
+          },
+          onInstall: reportInstall,
+        })
+      }
       ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
@@ -3148,12 +3181,33 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       // development-signed app until its certificate is trusted.
       ctx.say("install.trust", { name: app.name }, "warn")
     } finally {
-      if (delivery !== null) await delivery.close()
       const settled = await Promise.allSettled([unpacking, linking, provisioning])
       const opened = settled[1]
       if (opened.status === "fulfilled") await opened.value.close()
       removeUnpackedDirectory()
     }
+}
+
+/**
+ * The folder path: stage every file of the signed bundle and let the device install the directory.
+ * Slower than an archive for anything with a few hundred files, and it needs no original archive,
+ * so it is what the archive path falls back to.
+ */
+async function sendAsFolder(
+  device: DeviceLink,
+  unpacked: { appPath: string, bundleName: string },
+  handlers: { onUpload?: (file: string, sent: number, total: number) => void, onInstall: (progress: InstallProgress) => void },
+): Promise<{ files: number, bytes: number }> {
+  const delivery = await openDelivery(device, unpacked.appPath, {
+    bundleName: unpacked.bundleName,
+    ...(handlers.onUpload !== undefined ? { onUpload: handlers.onUpload } : {}),
+  })
+  try {
+    delivery.stage(() => true)
+    return await delivery.finish(handlers.onInstall)
+  } finally {
+    await delivery.close()
+  }
 }
 
 /**

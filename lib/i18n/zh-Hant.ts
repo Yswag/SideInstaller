@@ -245,6 +245,8 @@ export const zhHant: Catalog = {
   "install.signed": "已簽署 {bundles} 個 bundle、{libraries} 支 dylib。",
   "install.connecting": "正在開啟裝置連線（{address}）…",
   "install.progress": "{phase}：{percent}%",
+  "install.repacked": "已包回安裝檔（{megabytes} MB）。",
+  "install.archiveFailed": "打包安裝檔失敗（{message}），改用資料夾上傳。",
   "install.installed": "{bundle} 已安裝（上傳 {files} 個檔案）。",
   "install.pairingNoTarget": "配對表裡沒有 {app} 讀的檔名，所以沒有寫入任何檔案。",
   "install.pairingMissing": "沒有配對檔可寫。請先跑配對步驟。",

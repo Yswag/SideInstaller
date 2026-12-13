@@ -260,6 +260,8 @@ export const en = {
   "install.signed": "Signed {bundles} bundle(s) and {libraries} dylib(s).",
   "install.connecting": "Opening the device link at {address}…",
   "install.progress": "{phase}: {percent}%",
+  "install.repacked": "Packed back into an archive ({megabytes} MB).",
+  "install.archiveFailed": "Could not pack an archive ({message}); uploading the folder instead.",
   "install.installed": "{bundle} is installed ({files} files uploaded).",
   "install.pairingNoTarget":
     "Nothing in the pairing table is a file {app} reads, so none was written.",

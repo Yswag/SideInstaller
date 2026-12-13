@@ -245,6 +245,8 @@ export const zhHans: Catalog = {
   "install.signed": "已完成签名：{bundles} 个 bundle、{libraries} 个 dylib。",
   "install.connecting": "正在建立设备连接（{address}）…",
   "install.progress": "{phase}：{percent}%",
+  "install.repacked": "已打包回安装包（{megabytes} MB）。",
+  "install.archiveFailed": "打包安装包失败（{message}），改用文件夹上传。",
   "install.installed": "{bundle} 安装完成（已上传 {files} 个文件）。",
   "install.pairingNoTarget": "配对映射表中没有 {app} 所需的文件名，因此未写入任何文件。",
   "install.pairingMissing": "没有可用的配对文件。请先运行配对步骤。",
