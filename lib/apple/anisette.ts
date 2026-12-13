@@ -405,6 +405,7 @@ export class AnisetteServer implements HeaderSource {
   /** Headers minted within the last minute, which one sign-in's several requests are answered from. */
   private cachedHeaders: HeaderMap | null = null
   private cachedAt = 0
+  private minting: Promise<HeaderMap> | null = null
 
   private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity, shape: SignInShape) {
     this.url = url.replace(/\/+$/, "")
@@ -508,14 +509,21 @@ export class AnisetteServer implements HeaderSource {
     if (this.cachedHeaders !== null && Math.floor(Date.now() / 1000) - this.cachedAt <= ANISETTE_HEADERS_TTL_SECONDS) {
       return this.cachedHeaders
     }
+    if (this.minting !== null) return this.minting
     const { identifier, adiPb } = this.identity
     if (adiPb.length === 0) throw new Error("anisette: this identity has not been provisioned")
-    const headers = await this.requestHeaders({
+    const minting = this.requestHeaders({
       identifier: toBase64(identifier),
       adi_pb: toBase64(adiPb),
     })
-    this.cacheHeaders(headers)
-    return headers
+    this.minting = minting
+    try {
+      const headers = await minting
+      this.cacheHeaders(headers)
+      return headers
+    } finally {
+      if (this.minting === minting) this.minting = null
+    }
   }
 
   /**

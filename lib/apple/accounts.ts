@@ -101,3 +101,17 @@ export function loadAppIdQuota(email: string): AppIdQuota | null {
 export function saveAppIdQuota(email: string, quota: AppIdQuota): void {
   Storage.set(quotaKey(email), quota)
 }
+
+function ineligibleKey(teamId: string): string {
+  return `developer.ineligibleCapabilities.${teamId}`
+}
+
+export function loadIneligibleCapabilities(teamId: string): string[] {
+  const saved = Storage.get<string[]>(ineligibleKey(teamId))
+  return Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []
+}
+
+export function saveIneligibleCapabilities(teamId: string, capabilities: string[]): void {
+  const merged = [...new Set([...loadIneligibleCapabilities(teamId), ...capabilities])]
+  Storage.set(ineligibleKey(teamId), merged)
+}

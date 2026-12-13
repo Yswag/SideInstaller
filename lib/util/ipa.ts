@@ -5,6 +5,88 @@
  * `removeSync`, `unzip`. There is no instance API here (`FileManager.iCloud()`, `joinPath`, `mkdir`,
  * `listDirectory` do not exist in this runtime), and the path helpers are properties, not calls.
  */
+import { fromBase64 } from "./bytes"
+import { asDict, parsePlist, str, type PlistDict } from "./plist"
+import { pythonHeld, pythonHosted, runPython, type PythonRunner } from "./python"
+
+export interface IpaManifest {
+  identifier: string | null
+  version: string | null
+  name: string | null
+  guestIdentifier: string | null
+}
+
+export const SIDE_STORE_GUEST_INFO = "Frameworks/SideStoreApp.framework/Info.plist"
+
+export function manifestFromPlists(info: PlistDict, guest: PlistDict | null): IpaManifest {
+  return {
+    identifier: str(info, "CFBundleIdentifier") ?? null,
+    version: str(info, "CFBundleShortVersionString") ?? null,
+    name: str(info, "CFBundleDisplayName") ?? str(info, "CFBundleName") ?? null,
+    guestIdentifier: guest === null ? null : str(guest, "CFBundleIdentifier") ?? null,
+  }
+}
+
+export function readUnpackedManifest(appPath: string): IpaManifest {
+  const manager = fm()
+  const read = (path: string): PlistDict => {
+    const raw = manager.readAsBytesSync(path)
+    return asDict(parsePlist(raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)))
+  }
+  const guestPath = `${appPath}/${SIDE_STORE_GUEST_INFO}`
+  return manifestFromPlists(read(`${appPath}/Info.plist`), manager.existsSync(guestPath) ? read(guestPath) : null)
+}
+
+const MANIFEST_MARK = "@manifest "
+
+export function ipaManifestScript(ipaPath: string): string {
+  return [
+    "import base64, json, re, zipfile",
+    "APP_INFO = re.compile(r\"^Payload/[^/]+\\.app/Info\\.plist$\")",
+    "result = {}",
+    "try:",
+    `    with zipfile.ZipFile(${JSON.stringify(ipaPath)}) as archive:`,
+    "        names = archive.namelist()",
+    "        info = next(name for name in names if APP_INFO.match(name))",
+    "        result[\"info\"] = base64.b64encode(archive.read(info)).decode()",
+    `        guest = info[:-len("Info.plist")] + ${JSON.stringify(SIDE_STORE_GUEST_INFO)}`,
+    "        if guest in names:",
+    "            result[\"guest\"] = base64.b64encode(archive.read(guest)).decode()",
+    "except Exception as problem:",
+    "    result[\"error\"] = str(problem)",
+    `print(${JSON.stringify(MANIFEST_MARK)} + json.dumps(result))`,
+  ].join("\n")
+}
+
+function plistFromBase64(encoded: unknown): PlistDict | null {
+  if (typeof encoded !== "string") return null
+  return asDict(parsePlist(fromBase64(encoded)))
+}
+
+export function parseIpaManifestOutput(output: string): IpaManifest | null {
+  const line = output.split("\n").reverse().find(candidate => candidate.startsWith(MANIFEST_MARK))
+  if (line === undefined) return null
+  try {
+    const parsed = JSON.parse(line.slice(MANIFEST_MARK.length))
+    const info = plistFromBase64(parsed?.info)
+    if (info === null) return null
+    return manifestFromPlists(info, plistFromBase64(parsed?.guest))
+  } catch {
+    return null
+  }
+}
+
+export async function readIpaManifest(
+  ipaPath: string, run: PythonRunner | null = pythonHosted() || typeof (globalThis as any).Python?.run === "function" ? runPython : null,
+): Promise<IpaManifest | null> {
+  if (run === null || (pythonHeld() && !pythonHosted())) return null
+  try {
+    const result = await run(ipaManifestScript(ipaPath))
+    return result.exitCode === 0 ? parseIpaManifestOutput(result.output) : null
+  } catch {
+    return null
+  }
+}
 
 export interface UnpackedIpa {
   /** The `.app` bundle directory, `Payload/<name>.app` inside `workDir`. */

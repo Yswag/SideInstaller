@@ -13,10 +13,10 @@ import {
   importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveAnisettePick, saveSession, savedAnisettePick,
   selectIdentity, sideconfBytes,
   localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
-  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadTeam,
-  rememberAccount, saveAppIdQuota, saveTeam,
+  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
+  rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type AnisetteServerEntry, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
+  type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
@@ -48,7 +48,11 @@ import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { extractIpaIcon } from "./icons"
-import { asDict, archivePath, parsePlist, removeUnpackedDirectory, str, unpackDirectory, unpackIpa, yieldToRuntime, type Bytes, type PlistDict } from "./util"
+import { RunCache } from "./run-cache"
+import {
+  asDict, archivePath, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str, unpackDirectory,
+  unpackIpa, yieldToRuntime, type Bytes, type IpaManifest, type PlistDict,
+} from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
   getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
@@ -113,6 +117,7 @@ export interface EngineContext {
   forcePairing?: boolean
   requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
+  cache?: RunCache
 }
 
 export interface SourceTarget {
@@ -1383,6 +1388,7 @@ export class Engine {
 
   /** How many `runAll` loops are open, so a step outside one knows it is the whole run. */
   private batch = 0
+  private runCache: RunCache | null = null
 
   /**
    * The machine on this device is started on demand and released when the work that needed it is
@@ -1435,6 +1441,7 @@ export class Engine {
     return {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
+      cache: this.runCache ?? new RunCache(),
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),
       sayRaw: (text, level) => this.sayRaw(text, level),
@@ -1468,6 +1475,7 @@ export class Engine {
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
   async runAll(): Promise<void> {
     this.batch += 1
+    if (this.batch === 1) this.runCache = new RunCache()
     try {
       for (const step of this.steps) {
         if (this.stateOf(step.id) === "done") {
@@ -1484,6 +1492,7 @@ export class Engine {
       this.say("log.allDone", undefined, "ok")
     } finally {
       this.batch -= 1
+      if (this.batch === 0) this.runCache = null
       this.releaseLocalAnisette()
     }
   }
@@ -1687,6 +1696,44 @@ export async function openSavedSession(
   if (saved === null || !isSessionUsable(saved)) return null
   const anisette = await bringUpAnisette({ say }, bag, provisioning, saved.anisette.server)
   return new PortalClient(anisette, saved.token, saved.adsid)
+}
+
+function cacheOf(ctx: EngineContext): RunCache {
+  ctx.cache ??= new RunCache()
+  return ctx.cache
+}
+
+function urlBag(ctx: EngineContext): Promise<Record<string, string>> {
+  return cacheOf(ctx).once("bag", () => fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT))
+}
+
+function portalKey(email: string): string {
+  return `portal:${email.toLowerCase()}:${loadSession(email)?.token ?? ""}`
+}
+
+async function savedPortal(ctx: EngineContext, email: string): Promise<PortalClient | null> {
+  const bag = await urlBag(ctx)
+  return cacheOf(ctx).once(portalKey(email), () => openSavedSession(email, ctx.say, bag, provisioningFrom(bag)))
+}
+
+function teamsOf(ctx: EngineContext, client: PortalClient): Promise<Team[]> {
+  return cacheOf(ctx).once(`teams:${client.token}`, () => client.listTeams())
+}
+
+function adoptPortal(ctx: EngineContext, email: string, client: PortalClient, teams: Team[]): void {
+  cacheOf(ctx).put(portalKey(email), client)
+  cacheOf(ctx).put(`teams:${client.token}`, teams)
+}
+
+type SigningKey = Awaited<ReturnType<typeof loadOrCreateSigningKey>>["key"]
+type SigningIdentity = Awaited<ReturnType<typeof ensureSigningIdentity>>
+
+function signingIdentityFor(
+  ctx: EngineContext, client: PortalClient, teamId: string, key: SigningKey,
+): Promise<SigningIdentity> {
+  return cacheOf(ctx).once(`identity:${client.token}:${teamId}`, () => ensureSigningIdentity(client, teamId, key, {
+    onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
+  }))
 }
 
 // MARK: - the identity's two questions
@@ -2175,7 +2222,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
   // sent at all, no anisette server would help (`isAppleUnreachable`).
   let bag: Record<string, string>
   try {
-    bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+    bag = await urlBag(ctx)
   } catch (error) {
     if (!isAppleUnreachable(error)) throw error
     throw new StepError("signin.unreachable")
@@ -2199,9 +2246,9 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     if (saved === null || !isSessionUsable(saved)) return false
     ctx.say("signin.reusing", { email })
     try {
-      const client = await openSavedSession(email, ctx.say, bag, provisioning)
+      const client = await savedPortal(ctx, email)
       if (client === null) return false
-      const teams = await client.listTeams()
+      const teams = await teamsOf(ctx, client)
       ctx.say("signin.verified", { teams: teams.length }, "ok")
       return true
     } catch (error) {
@@ -2321,11 +2368,13 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     // Prove the token works before storing it: listTeams is the cheapest authenticated call and
     // it separates "token works" from "token expired" cleanly.
     const identity = { server: anisette.url, identityKey: anisette.slotKey }
-    const teams = await new PortalClient(anisette, token.token, token.adsid).listTeams()
+    const client = new PortalClient(anisette, token.token, token.adsid)
+    const teams = await client.listTeams()
     if (teams.length === 0) ctx.say("signin.noTeams", undefined, "warn")
     else ctx.say("signin.verified", { teams: teams.length }, "ok")
 
     saveSession(email, token, identity)
+    adoptPortal(ctx, email, client, teams)
     rememberAccount(email)
     ctx.say("signin.saved", undefined, "ok")
   } finally {
@@ -2343,11 +2392,10 @@ export const identityStep: StepDefinition = {
     const email = activeAccount() ?? ""
     if (email === "") throw new StepError("identity.noAccount")
 
-    const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-    const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
+    const client = await savedPortal(ctx, email)
     if (client === null) throw new StepError("identity.noSession", { email })
 
-    const team = await chooseTeam(ctx.t, await client.listTeams())
+    const team = await chooseTeam(ctx.t, await teamsOf(ctx, client))
     ctx.say("identity.team", { name: team.name, teamId: team.teamId })
 
     // One key per Apple ID, made once. A key generated where one already existed orphans every
@@ -2355,9 +2403,7 @@ export const identityStep: StepDefinition = {
     const { key, created } = await loadOrCreateSigningKey(email)
     ctx.say(created ? "identity.keyCreated" : "identity.keyReused", { email })
 
-    const identity = await ensureSigningIdentity(client, team.teamId, key, {
-      onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
-    })
+    const identity = await signingIdentityFor(ctx, client, team.teamId, key)
     ctx.say(
       identity.reused ? "identity.certificateReused" : "identity.certificateIssued",
       { name: certificateLabel(identity.certificate) },
@@ -2579,39 +2625,34 @@ export const pairStep: StepDefinition = {
 
 /**
  * What an IPA says about itself: enough to cut an App ID for it and to report what was installed.
- * Read the way the signer reads it, from the unpacked `Info.plist`.
+ * `guest` marks a LiveContainer build carrying SideStore, whose SideStore asks for the group it was
+ * built with, so that one is registered for it.
  */
-function appInfoAt(appPath: string): { identifier: string, version: string, name: string } {
-  const manager: any = (globalThis as any).FileManager
-  if (manager === undefined) throw new StepError("install.noFileManager")
-  const raw = manager.readAsBytesSync(`${appPath}/Info.plist`)
-  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
-  const info = asDict(parsePlist(bytes))
-  const identifier = str(info, "CFBundleIdentifier")
-  if (identifier === undefined) throw new StepError("install.noBundleId")
-  const version = str(info, "CFBundleShortVersionString") ?? "?"
-  const name = str(info, "CFBundleDisplayName") ?? str(info, "CFBundleName") ?? identifier
-  return { identifier, version, name }
+interface AppInfo {
+  identifier: string
+  version: string
+  name: string
+  guest: boolean
+}
+
+function appInfoFrom(manifest: IpaManifest): AppInfo {
+  const identifier = manifest.identifier
+  if (identifier === null) throw new StepError("install.noBundleId")
+  return {
+    identifier,
+    version: manifest.version ?? "?",
+    name: manifest.name ?? identifier,
+    guest: manifest.guestIdentifier === SIDE_STORE_IDENTIFIER,
+  }
+}
+
+function sameApp(a: AppInfo, b: AppInfo): boolean {
+  return a.identifier === b.identifier && a.version === b.version && a.name === b.name && a.guest === b.guest
 }
 
 /** The strings in a plist array, with anything else left out. */
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []
-}
-
-/**
- * Whether this app is a LiveContainer build carrying SideStore as its guest.
- *
- * The guest's SideStore asks for the group it was built with, so that one is registered for it.
- */
-function carriesSideStoreGuest(appPath: string): boolean {
-  const manager: any = (globalThis as any).FileManager
-  const guest = `${appPath}/Frameworks/SideStoreApp.framework/Info.plist`
-  if (manager === undefined || !manager.existsSync(guest)) return false
-  const raw = manager.readAsBytesSync(guest)
-  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
-  const identifier = str(asDict(parsePlist(bytes)), "CFBundleIdentifier")
-  return identifier === SIDE_STORE_IDENTIFIER
 }
 
 /**
@@ -2784,20 +2825,27 @@ export async function requestMemoryCapabilities(
   teamId: string,
   appId: AppId,
 ): Promise<AppId> {
+  const ineligible = loadIneligibleCapabilities(teamId)
   const wanted = capabilitiesIn("memory").map(capability => capability.id)
+    .filter(id => !ineligible.includes(id))
   const missing = wanted.filter(id => !remoteCapabilityEnabled(appId.features, id))
   if (missing.length === 0) {
     ctx.say("install.memoryAlready", { count: wanted.length })
     return appId
   }
-  const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing)
+  const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing, appId)
   for (const outcome of outcomes) {
     if (outcome.ok) ctx.say("install.memoryGranted", { name: capabilityName(outcome.capability) }, "ok")
     else ctx.say("install.memoryRefused", { name: capabilityName(outcome.capability), message: outcome.error }, "warn")
   }
-  const fresh = (await client.listAppIds(teamId)).appIds.find(candidate => candidate.appIdId === appId.appIdId)
-  return fresh ?? appId
+  const refusedForMembership = outcomes
+    .filter(outcome => !outcome.ok && INELIGIBLE_MEMBERSHIP.test(outcome.error))
+    .map(outcome => outcome.capability)
+  if (refusedForMembership.length > 0) saveIneligibleCapabilities(teamId, refusedForMembership)
+  return appId
 }
+
+const INELIGIBLE_MEMBERSHIP = /does not have a program membership that is eligible/i
 
 function machOTooLarge(error: unknown, appPath: string): unknown {
   if (!(error instanceof MachOTooLargeError)) return error
@@ -2810,6 +2858,94 @@ function machOTooLarge(error: unknown, appPath: string): unknown {
 function countBundles(bundlePath: string): number {
   return 1 + inspectBundle(bundlePath).nested
     .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`), 0)
+}
+
+interface ProvisionRequest {
+  email: string
+  teamId: string
+  udid: string
+  deviceName: string
+  app: AppInfo
+}
+
+interface Provisioned {
+  client: PortalClient
+  identifier: string
+  group: AppGroup
+  granted: string[]
+  profile: ProvisioningProfile
+  altAppGroups: string[] | undefined
+  key: SigningKey
+  jwk: RsaJwk
+  identity: SigningIdentity
+}
+
+/**
+ * The portal half of an install: register this device, cut an App ID, and take the profile for it.
+ * This is the only place in the flow that spends the account's quota. It needs only what the
+ * archive calls itself, so it runs while the archive is still being unpacked.
+ */
+async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Promise<Provisioned> {
+  const { email, teamId, udid, deviceName, app } = request
+  const client = await savedPortal(ctx, email)
+  if (client === null) throw new StepError("identity.noSession", { email })
+
+  const identifier = `${app.identifier}.${teamId}`
+  const groupIdentifier = appGroupIdentifier(identifier, teamId, app.guest)
+  const signing = loadOrCreateSigningKey(email).then(async ({ key, jwk }) =>
+    ({ key, jwk, identity: await signingIdentityFor(ctx, client, teamId, key) }))
+  signing.catch(() => {})
+
+  const [registration, listing, ensuredGroup] = await Promise.all([
+    client.ensureDeviceRegistered(teamId, deviceName, udid),
+    client.listAppIds(teamId),
+    client.ensureAppGroup(teamId, app.name, groupIdentifier),
+  ])
+  ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
+  saveAppIdQuota(email, {
+    used: listing.appIds.length,
+    total: listing.maxQuantity ?? 10,
+    updatedAt: new Date().toISOString(),
+  })
+  const known = listing.appIds.find(appId => appId.identifier === identifier)
+  let appId = known ?? await client.addAppId(teamId, identifier, app.name)
+  ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
+  if (ctx.requestMoreMemory === true) appId = await requestMemoryCapabilities(ctx, client, teamId, appId)
+
+  // The App Group, registered and assigned before the profile is cut: a profile only grants
+  // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
+  // data in a group crashes on launch without it.
+  const group = ensuredGroup
+  ctx.say("install.appGroup", { identifier: group.identifier })
+  appId = await client.ensureAppGroupCapability(teamId, appId)
+  await client.assignAppGroup(teamId, group, appId.appIdId)
+  ctx.say("install.appGroupAssigned", { appId: appId.identifier })
+
+  const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
+  const profile = parseProvisioningProfile(reply.encodedProfile)
+  ctx.say("install.profile", { name: profile.name ?? reply.filename })
+  // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
+  const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
+  if (!granted.includes(group.identifier)) {
+    ctx.say("install.appGroupNotGranted", {
+      identifier: group.identifier, granted: granted.join(", ") || "none",
+    }, "warn")
+  }
+  const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, app.guest)
+  // What the signature will claim, next to what the profile grants: an install that fails with
+  // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
+  reportEntitlements(ctx, profile, identifier)
+  if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
+    // The profile is the device's own account of who may run this app, so this is worth saying
+    // before the device has to say it.
+    ctx.say("install.profileWithoutDevice", { udid }, "warn")
+  }
+
+  const { key, jwk, identity } = await signing
+  ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
+    name: certificateLabel(identity.certificate),
+  })
+  return { client, identifier, group, granted, profile, altAppGroups, key, jwk, identity }
 }
 
 /**
@@ -2851,17 +2987,32 @@ async function runInstall(ctx: EngineContext): Promise<void> {
     if (manager === undefined) throw new StepError("install.noFileManager")
     if (!manager.existsSync(ipaPath)) throw new StepError("install.ipaMissing", { path: ipaPath })
     await extractIpaIcon(ipaPath)
+    const manifest = await readIpaManifest(ipaPath)
+    const early = manifest === null ? null : appInfoFrom(manifest)
 
-    // 2. unpack it, and learn what it calls itself.
+    // 2. unpack it, open the device link, and start on the portal, all at once: the portal needs only
+    // what the archive calls itself, and the device link needs nothing from either.
     ctx.say("install.unpacking", { path: ipaPath })
-    const unpacked = await unpackIpa(ipaPath, unpackDirectory())
-    const app = appInfoAt(unpacked.appPath)
-    ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
-
+    const unpacking = unpackIpa(ipaPath, unpackDirectory())
     ctx.say("install.connecting", { address })
-    const device = await openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
+    const linking = openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
+    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })
+    let provisioning = early === null ? null : provisionApp(ctx, request(early))
+    for (const pending of [unpacking, linking, provisioning]) pending?.catch(() => {})
+
     let delivery: BundleDelivery | null = null
     try {
+      const unpacked = await unpacking
+      const app = appInfoFrom(readUnpackedManifest(unpacked.appPath))
+      ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
+      if (early !== null && !sameApp(early, app)) {
+        throw new Error(`the archive's Info.plist read as ${early.identifier} ${early.version}, the unpacked one as ${app.identifier} ${app.version}`)
+      }
+      if (provisioning === null) {
+        provisioning = provisionApp(ctx, request(app))
+        provisioning.catch(() => {})
+      }
+      const device = await linking
       const meter = new RateMeter()
       let foreground: ForegroundTask | null = { key: "install.phase.portal" }
       let sent = 0
@@ -2886,66 +3037,10 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       delivery.stage(untouchedBySigning(unpacked.appPath))
       reportTransfer()
 
-      // 3. the portal: register this device, cut an App ID, and take the profile for it. This is the
-      // only place in the flow that spends the account's quota.
-      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-      const client = await openSavedSession(email, ctx.say, bag, provisioningFrom(bag))
-      if (client === null) throw new StepError("identity.noSession", { email })
-
-      const identifier = `${app.identifier}.${teamId}`
-      const registration = await client.ensureDeviceRegistered(teamId, deviceName, udid)
-      ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
-
-      const listing = await client.listAppIds(teamId)
-      saveAppIdQuota(email, {
-        used: listing.appIds.length,
-        total: listing.maxQuantity ?? 10,
-        updatedAt: new Date().toISOString(),
-      })
-      const known = listing.appIds.find(appId => appId.identifier === identifier)
-      let appId = known ?? await client.addAppId(teamId, identifier, app.name)
-      ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
-      if (ctx.requestMoreMemory === true) appId = await requestMemoryCapabilities(ctx, client, teamId, appId)
-
-      // The App Group, registered and assigned before the profile is cut: a profile only grants
-      // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
-      // data in a group crashes on launch without it.
-      const guest = carriesSideStoreGuest(unpacked.appPath)
-      const groupIdentifier = appGroupIdentifier(identifier, teamId, guest)
-      const group = await client.ensureAppGroup(teamId, app.name, groupIdentifier)
-      ctx.say("install.appGroup", { identifier: group.identifier })
-      appId = await client.ensureAppGroupCapability(teamId, appId)
-      await client.assignAppGroup(teamId, group, appId.appIdId)
-      ctx.say("install.appGroupAssigned", { appId: appId.identifier })
-
-      const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
-      const profile = parseProvisioningProfile(reply.encodedProfile)
-      ctx.say("install.profile", { name: profile.name ?? reply.filename })
-      // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
-      const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
-      if (!granted.includes(group.identifier)) {
-        ctx.say("install.appGroupNotGranted", {
-          identifier: group.identifier, granted: granted.join(", ") || "none",
-        }, "warn")
-      }
-      const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, guest)
-      // What the signature will claim, next to what the profile grants: an install that fails with
-      // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
-      reportEntitlements(ctx, profile, identifier)
-      if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
-        // The profile is the device's own account of who may run this app, so this is worth saying
-        // before the device has to say it.
-        ctx.say("install.profileWithoutDevice", { udid }, "warn")
-      }
-
-      // 4. sign it, with the certificate that belongs to the key this account already has.
-      const { key, jwk } = await loadOrCreateSigningKey(email)
-      const identity = await ensureSigningIdentity(client, teamId, key, {
-        onCertificateLimit: certificates => askWhichCertificateToRevoke(ctx.t, certificates),
-      })
-      ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
-        name: certificateLabel(identity.certificate),
-      })
+      // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
+      // account already has.
+      const { client, identifier, group, granted, profile, altAppGroups, key, jwk, identity } = await provisioning
+      const guest = app.guest
       // What the archives this step hands over are protected with: AltStore-family apps expect the
       // certificate's machine id, and the file carries whatever this is either way.
       const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
@@ -3046,15 +3141,17 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       } else {
         Storage.remove(CERTIFICATE_KEY)
       }
+      ctx.say("install.done", { name: app.name, version: app.version }, "ok")
+      // The original app's own guide ends here, and it is not decoration: iOS opens no
+      // development-signed app until its certificate is trusted.
+      ctx.say("install.trust", { name: app.name }, "warn")
     } finally {
       if (delivery !== null) await delivery.close()
-      await device.close()
+      const settled = await Promise.allSettled([unpacking, linking, provisioning])
+      const opened = settled[1]
+      if (opened.status === "fulfilled") await opened.value.close()
       removeUnpackedDirectory()
     }
-    ctx.say("install.done", { name: app.name, version: app.version }, "ok")
-    // The original app's own guide ends here, and it is not decoration: iOS opens no
-    // development-signed app until its certificate is trusted.
-    ctx.say("install.trust", { name: app.name }, "warn")
 }
 
 /**

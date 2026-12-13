@@ -54,8 +54,8 @@ export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } f
 // --- the Apple IDs this device knows, and which one is in use ----------------------------------
 
 export {
-  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadTeam,
-  rememberAccount, saveAppIdQuota, saveTeam,
+  activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
+  rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   type AppIdQuota,
 } from "./accounts"
 

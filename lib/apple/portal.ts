@@ -594,10 +594,11 @@ export class PortalClient {
    * Apple answers with an empty 400.
    */
   async enableCapabilities(
-    teamId: string, appIdId: string, capabilities: string[],
+    teamId: string, appIdId: string, capabilities: string[], current?: AppId,
   ): Promise<CapabilityResult[]> {
-    const listing = await this.listAppIds(teamId)
-    const app = listing.appIds.find(entry => entry.appIdId === appIdId)
+    const app = current?.appIdId === appIdId
+      ? current
+      : (await this.listAppIds(teamId)).appIds.find(entry => entry.appIdId === appIdId)
     if (app === undefined) throw new Error(`App ID ${appIdId} is no longer on this team`)
 
     const url = `${DEV_BASE}/services/v1/bundleIds/${app.appIdId}`
