@@ -172,7 +172,7 @@ export function reserveSignatureRegion(file: Bytes, plannedLength: number): Sign
   }
 }
 
-/** Writes a signature into a reserved region, zeroing whatever is left of it. */
+/** Writes a signature into a reserved region, zeroing whatever is left of it. The buffer is the one passed in: a signature is written into a region this signer has just reserved, and copying a whole binary to do it was the largest avoidable cost here. */
 export function writeSignature(
   file: Bytes,
   signature: Bytes,
@@ -183,7 +183,7 @@ export function writeSignature(
       `writeSignature: the signature is ${signature.length} bytes but the region is ${region.size}`,
     )
   }
-  const out = new Uint8Array(file)
+  const out = file instanceof Uint8Array ? file : new Uint8Array(file)
   out.set(signature, region.codeLimit)
   out.fill(0, region.codeLimit + signature.length, region.codeLimit + region.size)
   return out

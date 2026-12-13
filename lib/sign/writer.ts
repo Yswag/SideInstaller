@@ -200,6 +200,24 @@ export function codeSlotHashes(
   return slots
 }
 
+/** A file's page hashes, one array per algorithm, shared by the two CodeDirectories. */
+export interface CodeSlots {
+  sha1: Bytes[]
+  sha256: Bytes[]
+}
+
+export function codeSlotsFor(
+  file: Bytes,
+  codeLimit: number,
+  sliceBase = 0,
+  pageSizeLog2 = DEFAULT_PAGE_SIZE_LOG2,
+): CodeSlots {
+  return {
+    sha1: codeSlotHashes(file, "sha1", codeLimit, sliceBase, pageSizeLog2),
+    sha256: codeSlotHashes(file, "sha256", codeLimit, sliceBase, pageSizeLog2),
+  }
+}
+
 /**
  * The hash for a special slot.
  *
@@ -298,6 +316,8 @@ export interface SignatureBlobsInput {
   sliceBase?: number
   /** The file the page hashes are taken from, signature excluded. */
   file: Bytes
+  /** Page hashes already taken from `file`, so the second build of the same region does not repeat them. */
+  codeSlots?: CodeSlots
   /**
    * The bundle's `Info.plist`, for slot 1, and `_CodeSignature/CodeResources`, for slot 3.
    *
@@ -367,9 +387,9 @@ export function buildSignatureBlobs(input: SignatureBlobsInput): SignatureBlobsO
       pageSizeLog2: input.pageSizeLog2,
       specialSlots: specialsFor(algorithm),
       executableSegment: input.executableSegment,
-      codeSlots: codeSlotHashes(
-        input.file, algorithm, input.codeLimit, input.sliceBase ?? 0, input.pageSizeLog2,
-      ),
+      codeSlots: input.codeSlots !== undefined
+        ? input.codeSlots[algorithm]
+        : codeSlotHashes(input.file, algorithm, input.codeLimit, input.sliceBase ?? 0, input.pageSizeLog2),
       specialSlotCount: slotCount,
       ...(input.teamId != null ? { teamId: input.teamId } : {}),
     })

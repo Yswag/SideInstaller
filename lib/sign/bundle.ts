@@ -10,16 +10,17 @@
 //      slot 3;
 //   5. the executable last, because signing it writes the CodeDirectory that references all of it.
 import { Bytes } from "../util"
-import { asDict, digestBytes, digestFile, equal, fileSize, parsePlist, str, writeXml, WHOLE_READ_LIMIT, type PlistDict } from "../util"
+import { asDict, digestBytes, digestFile, equal, fileSize, parsePlist, str, writeXml, WHOLE_READ_LIMIT, type FileDigests, type PlistDict } from "../util"
 import { codeSignatureOffset, reserveSignatureRegion, writeSignature } from "./attach"
 import { MachO, MH_FILE_TYPE, buildFatBinary, fatBinary, CPU_TYPE_ARM64 } from "./macho"
 import { buildCodeResources, type ResourceEntry } from "./coderesources"
 import { buildCmsSignature } from "./cms"
 import { emptyRequirements } from "./requirements"
+import { DEFAULT_PAGE_SIZE_LOG2 } from "./signature"
 import type { RsaPrivateKey } from "./rsa"
 import {
-  buildSignatureBlobs, execSegFlagsFor, plannedSignatureLength, nextCmsReservation,
-  DEFAULT_CMS_BLOB_RESERVATION,
+  buildSignatureBlobs, codeSlotsFor, execSegFlagsFor, plannedSignatureLength, nextCmsReservation,
+  DEFAULT_CMS_BLOB_RESERVATION, type CodeSlots,
 } from "./writer"
 import {
   entitlementsFor, nestedBundleIdentifier, type ProvisioningProfile,
@@ -228,20 +229,49 @@ export function collectResources(bundlePath: string, executableName: string): Bu
 }
 
 /** What a bundle contains right now: the executable name plus everything `collectResources` finds. */
-export function inspectBundle(bundlePath: string): BundleLayout {
-  const info = readPlistFile(`${bundlePath}/Info.plist`)
-  const executableName = str(info, "CFBundleExecutable")
-  if (executableName === undefined) {
-    throw new BundleError(`${bundlePath}/Info.plist has no CFBundleExecutable`)
+export function inspectBundle(bundlePath: string, walker?: BundleWalker): BundleLayout {
+  const seen = (walker ?? new BundleWalker()).inspect(bundlePath)
+  return {
+    executableName: seen.executableName, resources: seen.resources, nested: seen.nested, libraries: seen.libraries,
   }
-  return { executableName, ...collectResources(bundlePath, executableName) }
 }
 
-export function untouchedBySigning(bundlePath: string): (relative: string) => boolean {
+/** A bundle's contents plus the sizes the listing could stat, which is what the signer needs. */
+export interface InspectedBundle extends BundleResources {
+  executableName: string
+}
+
+/**
+ * One run's view of the bundles in an archive.
+ *
+ * An install asks for the same listings three times — which bundles there are, which files signing
+ * leaves alone, and then signing itself — and a listing is a recursive walk with a `stat` per entry,
+ * which for a framework is hundreds of calls. The cache belongs to a single install (the engine makes
+ * one and hands it along), so a bundle that changes under it is still read again on the next run.
+ */
+export class BundleWalker {
+  private readonly seen = new Map<string, InspectedBundle>()
+
+  inspect(bundlePath: string): InspectedBundle {
+    const held = this.seen.get(bundlePath)
+    if (held !== undefined) return held
+    const info = readPlistFile(`${bundlePath}/Info.plist`)
+    const executableName = str(info, "CFBundleExecutable")
+    if (executableName === undefined) {
+      throw new BundleError(`${bundlePath}/Info.plist has no CFBundleExecutable`)
+    }
+    const made: InspectedBundle = { executableName, ...collectResources(bundlePath, executableName) }
+    this.seen.set(bundlePath, made)
+    return made
+  }
+}
+
+export function untouchedBySigning(bundlePath: string, walker?: BundleWalker): (relative: string) => boolean {
+  const bundles = walker ?? new BundleWalker()
   const roots = new Map<string, string>()
   const visit = (relative: string) => {
     const absolute = relative === "" ? bundlePath : `${bundlePath}/${relative}`
-    const layout = inspectBundle(absolute)
+    const layout = bundles.inspect(absolute)
     roots.set(relative, layout.executableName)
     for (const nested of layout.nested) visit(relative === "" ? nested : `${relative}/${nested}`)
   }
@@ -295,6 +325,8 @@ export interface SignBundleOptions {
   altAppGroups?: string[]
   /** Called after each bundle is signed, for progress. */
   onBundle?: (path: string, identifier: string) => void | Promise<void>
+  /** Listings already taken this run; the engine hands over the one it built while describing the app. */
+  walker?: BundleWalker
 }
 
 export interface SignedBundle {
@@ -360,7 +392,7 @@ async function signOne(
   if (wasIdentifier === undefined) {
     throw new BundleError(`${bundlePath}/Info.plist has no CFBundleIdentifier`)
   }
-  const layoutBefore = collectResources(bundlePath, executableName)
+  const layoutBefore = (options.walker ?? new BundleWalker()).inspect(bundlePath)
   const nestedBefore = layoutBefore.nested
 
   // An extension's identifier follows its host's; a framework keeps its own.
@@ -462,7 +494,7 @@ async function signOne(
   // What this bundle gives the envelope of the bundle it sits in.
   const contributions: ResourceEntry[] = [
     ...resources,
-    { path: executableName, digests: await digestFile(executablePath) },
+    { path: executableName, digests: signed.digests },
     { path: `${CODE_SIGNATURE_DIR}/CodeResources`, digests: digestBytes(envelopeBytes) },
   ]
 
@@ -555,7 +587,7 @@ function execSegFlagsForFile(entitlements: PlistDict, fileType: number): bigint 
  * superblob with the CMS in place. Both builds must be given identical inputs, so they are made
  * from one options object here.
  */
-export function signExecutable(path: string, options: SignExecutableOptions): { cdhash: string } {
+export function signExecutable(path: string, options: SignExecutableOptions): { cdhash: string, digests: FileDigests } {
   const size = fileSize(path)
   if (size > MACHO_READ_LIMIT) throw new MachOTooLargeError(path, size)
   const file = readBytes(path)
@@ -563,7 +595,7 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
   if (slices === null) {
     const signed = signThinMachO(file, options)
     writeBytes(path, signed.file)
-    return { cdhash: signed.cdhash }
+    return { cdhash: signed.cdhash, digests: digestBytes(signed.file) }
   }
 
   // A universal binary is signed one slice at a time, because each slice is a Mach-O in its own
@@ -584,8 +616,9 @@ export function signExecutable(path: string, options: SignExecutableOptions): { 
       slices.map(slice => `0x${slice.cpuType.toString(16)}`).join(", ") + ")",
     )
   }
-  writeBytes(path, buildFatBinary(signed))
-  return { cdhash }
+  const rebuilt = buildFatBinary(signed)
+  writeBytes(path, rebuilt)
+  return { cdhash, digests: digestBytes(rebuilt) }
 }
 
 /**
@@ -609,7 +642,7 @@ function signThinMachO(file: Bytes, options: SignExecutableOptions): { file: Byt
   // The reference signer writes an empty requirements superblob; see `emptyRequirements`.
   const requirement = emptyRequirements()
 
-  const blobsFor = (cms: Bytes | null, bytes: Bytes, codeLimit: number) => buildSignatureBlobs({
+  const blobsFor = (cms: Bytes | null, bytes: Bytes, codeLimit: number, slots: CodeSlots) => buildSignatureBlobs({
     identifier: options.identifier,
     entitlements: options.entitlements,
     derEntitlements: isExecutable,
@@ -626,6 +659,7 @@ function signThinMachO(file: Bytes, options: SignExecutableOptions): { file: Byt
     flags: 0,
     ...(options.teamId != null ? { teamId: options.teamId } : {}),
     file: bytes,
+    codeSlots: slots,
     infoPlist: options.infoPlist,
     codeResources: options.codeResources,
   })
@@ -649,7 +683,8 @@ function signThinMachO(file: Bytes, options: SignExecutableOptions): { file: Byt
     const region = reserveSignatureRegion(file, planned)
     planCodeLimit = region.codeLimit
 
-    const provisional = blobsFor(null, region.file, region.codeLimit)
+    const slots = codeSlotsFor(region.file, region.codeLimit, 0, DEFAULT_PAGE_SIZE_LOG2)
+    const provisional = blobsFor(null, region.file, region.codeLimit, slots)
     const cms = buildCmsSignature({
       // Both CodeDirectories, so the Apple attributes can name a SHA-1 and a SHA-256 digest of the
       // same binary. Neither depends on the CMS, which is why the provisional build's two are the
@@ -668,7 +703,7 @@ function signThinMachO(file: Bytes, options: SignExecutableOptions): { file: Byt
       continue
     }
 
-    const blobs = blobsFor(cms.cms, region.file, region.codeLimit)
+    const blobs = blobsFor(cms.cms, region.file, region.codeLimit, slots)
     if (!equal(blobs.primaryCodeDirectory, provisional.primaryCodeDirectory)
       || !equal(blobs.alternateCodeDirectory, provisional.alternateCodeDirectory)) {
       throw new BundleError("the CMS changed the CodeDirectory it signs, so the signature would not verify")

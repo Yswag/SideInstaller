@@ -20,7 +20,7 @@ import {
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
-import { MachOTooLargeError, signBundle, inspectBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
+import { BundleWalker, MachOTooLargeError, signBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type ProvisioningProfile } from "./sign"
 import {
   RateMeter, installFraction, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
@@ -2855,9 +2855,9 @@ function machOTooLarge(error: unknown, appPath: string): unknown {
   })
 }
 
-function countBundles(bundlePath: string): number {
-  return 1 + inspectBundle(bundlePath).nested
-    .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`), 0)
+function countBundles(bundlePath: string, walker: BundleWalker): number {
+  return 1 + walker.inspect(bundlePath).nested
+    .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`, walker), 0)
 }
 
 interface ProvisionRequest {
@@ -3034,7 +3034,8 @@ async function runInstall(ctx: EngineContext): Promise<void> {
         },
       })
       ctx.say("install.deliveryAfc")
-      delivery.stage(untouchedBySigning(unpacked.appPath))
+      const walker = new BundleWalker()
+      delivery.stage(untouchedBySigning(unpacked.appPath, walker))
       reportTransfer()
 
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
@@ -3047,7 +3048,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
       const chain = profile.developerCertificates.filter(certificate =>
         !sameBytes(certificate, identity.certificateDer))
       ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
-      const bundleTotal = countBundles(unpacked.appPath)
+      const bundleTotal = countBundles(unpacked.appPath, walker)
       let bundlesSigned = 0
       const reportSigning = () => {
         foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
@@ -3066,6 +3067,7 @@ async function runInstall(ctx: EngineContext): Promise<void> {
         privateKey: key,
         identifier,
         altAppGroups,
+        walker,
         onBundle: async (path, bundleIdentifier) => {
           ctx.say("install.signedBundle", {
             path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
