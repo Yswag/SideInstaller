@@ -41,6 +41,8 @@ export {
 export type {
   BundleLayout, BundleSource, InspectedBundle, SignBundleOptions, SignExecutableOptions, SignedBundle,
 } from "./bundle"
+export { ArchiveSource, ArchiveSourceUnsupportedError } from "./archive-source"
+export type { ArchiveSourceStats } from "./archive-source"
 export type { ResourceEntry } from "./coderesources"
 
 // --- verification ---------------------------------------------------------------------------

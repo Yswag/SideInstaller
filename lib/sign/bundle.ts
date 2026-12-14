@@ -34,7 +34,7 @@ import {
  * full of resources is not one, whatever it is named: Apple seals its files with the host's
  * envelope, and there is nothing inside it to sign anyway.
  */
-const CODE_BUNDLE_PARENTS = ["PlugIns", "Frameworks"]
+export const CODE_BUNDLE_PARENTS = ["PlugIns", "Frameworks"]
 
 export class BundleError extends Error {
   constructor(message: string) {
@@ -133,7 +133,7 @@ export interface BundleResources {
   sizes: Map<string, number>
 }
 
-function comparePaths(a: string, b: string): number {
+export function comparePaths(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
