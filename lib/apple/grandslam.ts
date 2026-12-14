@@ -697,6 +697,25 @@ function serviceErrorOf(text: string): { code: number, said: string } | null {
   return { code: Number(first.code), said }
 }
 
+/**
+ * What the person answered to the question of where the code should go: `text:3` or `call:3`,
+ * naming a number the account has. Anything else is not a way.
+ */
+export function readWayAnswer(
+  answer: string, numbers: CodeWay[],
+): { id: number, shown: string, callsOnly: boolean } | null {
+  const at = answer.indexOf(":")
+  if (at === -1) return null
+  const kind = answer.slice(0, at)
+  const rest = answer.slice(at + 1)
+  if ((kind !== "text" && kind !== "call") || !/^\d+$/.test(rest)) return null
+  const id = Number(rest)
+  const number = numbers.find(entry => entry.id === id)
+  if (number === undefined) return null
+  if (kind === "text" && number.callsOnly) return null
+  return { id, shown: number.shown, callsOnly: kind === "call" }
+}
+
 export function readPhoneAnswer(status: number, text: string): PhoneAnswer {
   if (status >= 200 && status < 300) return { kind: "sent" }
   const error = serviceErrorOf(text)
@@ -886,6 +905,17 @@ export interface TrustedPhoneNumber {
 export interface CodePrompt {
   attempt: number
   reason: string
+  /** Where a code can go when there is a choice; the answer is `text:<id>` or `call:<id>`. */
+  ways?: CodeWay[]
+  /** The number the code went to, when it is known. */
+  sentTo?: string
+}
+
+/** One of the account's numbers, as `GET /auth` named it. */
+export interface CodeWay {
+  id: number
+  shown: string
+  callsOnly: boolean
 }
 
 export type AskCode = (prompt: CodePrompt) => Promise<string>
@@ -998,10 +1028,12 @@ export class AppleAccount {
    * to `CODE_ATTEMPTS`; a locked account, an expired sign-in or a refused request ends it at once,
    * because another code cannot change any of those.
    */
-  private async askCodeUntilAccepted(askCode: AskCode, submit: (code: string) => Promise<void>, first = ""): Promise<void> {
+  private async askCodeUntilAccepted(
+    askCode: AskCode, submit: (code: string) => Promise<void>, first = "", sentTo?: string,
+  ): Promise<void> {
     let reason = first
     for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-      const code = await askCode({ attempt, reason })
+      const code = await askCode({ attempt, reason, sentTo })
       try {
         await submit(code)
         return
@@ -1039,32 +1071,39 @@ export class AppleAccount {
   }
 
   /**
-   * Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979.
+   * Asks Apple for one code and then asks for it; asking again would only get Apple's -22979.
    *
-   * With the account's numbers in hand (from `accountWays`) the code goes to the first that takes a
-   * text, by `PUT /verify/phone`, and Apple's 412 names the number to use when ours is not the one
-   * it has. Without them the bag's `secondaryAuth` page still works, from phone 1.
+   * With the account's numbers in hand (from `accountWays`) the code goes to one of them by
+   * `PUT /verify/phone`, and Apple's 412 names the number to use when ours is not the one it has.
+   * With two numbers — or one that only takes a call — the person is asked which way before
+   * anything is sent. Without a list the bag's `secondaryAuth` page still works, from phone 1.
    */
   private async clearSmsSecondFactor(
     session: SignInSession, askCode: AskCode, first = "", ways: AccountWays | null = null,
   ): Promise<void> {
-    const number = ways === null ? undefined : (ways.numbers.find(entry => !entry.callsOnly) ?? ways.numbers[0])
-    let reason = first
-    let submit: (code: string) => Promise<void>
-    if (number === undefined) {
+    if (ways === null || ways.numbers.length === 0) {
       const answer = await this.grandSlam.requestSmsCode(session)
       if (answer.kind === "locked") throw new AccountLockedError(answer.reason)
       if (answer.kind === "not sent") throw new SmsNotSentError(answer.reason)
-      if (answer.kind === "last code") reason = [first, answer.reason].filter(part => part !== "").join(" ")
-      submit = code => this.grandSlam.submitSmsCode(session, code)
-    } else {
-      const asked = await this.grandSlam.requestPhoneCode(session, number.id, number.callsOnly)
-      if (asked.answer.kind === "locked") throw new AccountLockedError(asked.answer.reason)
-      if (asked.answer.kind === "not sent") throw new SmsNotSentError(asked.answer.reason)
-      if (asked.answer.kind === "last code") reason = [first, asked.answer.reason].filter(part => part !== "").join(" ")
-      submit = code => this.grandSlam.submitSmsCode(session, code, asked.id, asked.callsOnly)
+      const reason = [first, answer.kind === "last code" ? answer.reason : ""].filter(part => part !== "").join(" ")
+      await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code), reason)
+      return
     }
-    await this.askCodeUntilAccepted(askCode, submit, reason)
+    let number: { id: number, shown: string, callsOnly: boolean } =
+      ways.numbers.find(entry => !entry.callsOnly) ?? ways.numbers[0]
+    if (ways.numbers.length > 1 || number.callsOnly) {
+      const chosen = readWayAnswer(await askCode({ attempt: 0, reason: first, ways: ways.numbers }), ways.numbers)
+      if (chosen !== null) number = { ...number, ...chosen }
+    }
+    const asked = await this.grandSlam.requestPhoneCode(session, number.id, number.callsOnly)
+    if (asked.answer.kind === "locked") throw new AccountLockedError(asked.answer.reason)
+    if (asked.answer.kind === "not sent") throw new SmsNotSentError(asked.answer.reason)
+    const reason = [first, asked.answer.kind === "last code" ? asked.answer.reason : ""]
+      .filter(part => part !== "").join(" ")
+    await this.askCodeUntilAccepted(
+      askCode, code => this.grandSlam.submitSmsCode(session, code, asked.id, asked.callsOnly),
+      reason, number.shown,
+    )
   }
 }
 

@@ -1504,9 +1504,11 @@ async function ask(
   titleKey: TranslationKey,
   defaultValue: string,
   obscure: boolean,
+  detail?: string,
 ): Promise<string | null> {
   const result = await (globalThis as any).Dialog.prompt({
     title: ctx.t(titleKey),
+    message: detail === undefined ? undefined : ctx.t("signin.code.sentTo", { number: detail }),
     defaultValue,
     obscureText: obscure,
     selectAll: true,
@@ -2297,8 +2299,20 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     const candidates = [...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers), ...localAnisetteCandidates()]
     const refusals = new AppleRefusals(servers)
     const askCode = async (prompt: CodePrompt): Promise<string> => {
+      if (prompt.ways !== undefined && prompt.ways.length > 0) {
+        const entries: { answer: string, label: string }[] = []
+        for (const way of prompt.ways) {
+          if (!way.callsOnly) {
+            entries.push({ answer: `text:${way.id}`, label: ctx.t("signin.code.textTo", { number: way.shown }) })
+          }
+          entries.push({ answer: `call:${way.id}`, label: ctx.t("signin.code.callTo", { number: way.shown }) })
+        }
+        const picked = await choose(ctx.t("signin.code.where"), prompt.reason, entries)
+        if (picked === null) throw new StepError("signin.cancelled")
+        return entries[picked].answer
+      }
       if (prompt.attempt > 0) ctx.say("signin.codeRetry", { reason: prompt.reason }, "warn")
-      const code = await ask(ctx, "signin.code.title", "", false)
+      const code = await ask(ctx, "signin.code.title", "", false, prompt.sentTo)
       if (code === null) throw new StepError("signin.cancelled")
       return code.trim()
     }
