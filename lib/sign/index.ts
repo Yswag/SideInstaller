@@ -36,10 +36,10 @@ export type { ProvisioningProfile } from "./provisioning"
 // --- signing --------------------------------------------------------------------------------
 
 export {
-  BundleError, BundleWalker, MachOTooLargeError, MACHO_READ_LIMIT, inspectBundle, signBundle, signExecutable, untouchedBySigning,
+  BundleError, DirectorySource, MachOTooLargeError, MACHO_READ_LIMIT, inspectBundle, signBundle, signExecutable, untouchedBySigning,
 } from "./bundle"
 export type {
-  BundleLayout, InspectedBundle, SignBundleOptions, SignExecutableOptions, SignedBundle,
+  BundleLayout, BundleSource, InspectedBundle, SignBundleOptions, SignExecutableOptions, SignedBundle,
 } from "./bundle"
 export type { ResourceEntry } from "./coderesources"
 

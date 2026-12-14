@@ -229,8 +229,8 @@ export function collectResources(bundlePath: string, executableName: string): Bu
 }
 
 /** What a bundle contains right now: the executable name plus everything `collectResources` finds. */
-export function inspectBundle(bundlePath: string, walker?: BundleWalker): BundleLayout {
-  const seen = (walker ?? new BundleWalker()).inspect(bundlePath)
+export function inspectBundle(bundlePath: string, source?: BundleSource): BundleLayout {
+  const seen = (source ?? new DirectorySource()).inspect(bundlePath)
   return {
     executableName: seen.executableName, resources: seen.resources, nested: seen.nested, libraries: seen.libraries,
   }
@@ -241,16 +241,26 @@ export interface InspectedBundle extends BundleResources {
   executableName: string
 }
 
+export interface BundleSource {
+  inspect(bundlePath: string): InspectedBundle
+  digest(bundlePath: string, relative: string, rewritten: boolean): Promise<FileDigests>
+}
+
 /**
- * One run's view of the bundles in an archive.
+ * A bundle unpacked on disk: listed by walking it, every resource hashed from its file.
  *
  * An install asks for the same listings three times — which bundles there are, which files signing
  * leaves alone, and then signing itself — and a listing is a recursive walk with a `stat` per entry,
  * which for a framework is hundreds of calls. The cache belongs to a single install (the engine makes
  * one and hands it along), so a bundle that changes under it is still read again on the next run.
  */
-export class BundleWalker {
+export class DirectorySource implements BundleSource {
   private readonly seen = new Map<string, InspectedBundle>()
+
+  digest(bundlePath: string, relative: string, rewritten: boolean): Promise<FileDigests> {
+    const size = rewritten ? undefined : this.inspect(bundlePath).sizes.get(relative)
+    return digestFile(`${bundlePath}/${relative}`, size)
+  }
 
   inspect(bundlePath: string): InspectedBundle {
     const held = this.seen.get(bundlePath)
@@ -266,8 +276,8 @@ export class BundleWalker {
   }
 }
 
-export function untouchedBySigning(bundlePath: string, walker?: BundleWalker): (relative: string) => boolean {
-  const bundles = walker ?? new BundleWalker()
+export function untouchedBySigning(bundlePath: string, source?: BundleSource): (relative: string) => boolean {
+  const bundles = source ?? new DirectorySource()
   const roots = new Map<string, string>()
   const visit = (relative: string) => {
     const absolute = relative === "" ? bundlePath : `${bundlePath}/${relative}`
@@ -291,13 +301,14 @@ export function untouchedBySigning(bundlePath: string, walker?: BundleWalker): (
 }
 
 async function digestResources(
+  source: BundleSource,
   bundlePath: string,
   paths: string[],
-  sizeOf: (path: string) => number | undefined,
+  rewritten: Set<string>,
 ): Promise<ResourceEntry[]> {
   const entries: ResourceEntry[] = []
   for (const path of paths) {
-    entries.push({ path, digests: await digestFile(`${bundlePath}/${path}`, sizeOf(path)) })
+    entries.push({ path, digests: await source.digest(bundlePath, path, rewritten.has(path)) })
   }
   return entries
 }
@@ -325,8 +336,8 @@ export interface SignBundleOptions {
   altAppGroups?: string[]
   /** Called after each bundle is signed, for progress. */
   onBundle?: (path: string, identifier: string) => void | Promise<void>
-  /** Listings already taken this run; the engine hands over the one it built while describing the app. */
-  walker?: BundleWalker
+  /** Listings and digests for this run; the engine hands over the one it built while describing the app. */
+  source?: BundleSource
 }
 
 export interface SignedBundle {
@@ -392,7 +403,8 @@ async function signOne(
   if (wasIdentifier === undefined) {
     throw new BundleError(`${bundlePath}/Info.plist has no CFBundleIdentifier`)
   }
-  const layoutBefore = (options.walker ?? new BundleWalker()).inspect(bundlePath)
+  const source = options.source ?? new DirectorySource()
+  const layoutBefore = source.inspect(bundlePath)
   const nestedBefore = layoutBefore.nested
 
   // An extension's identifier follows its host's; a framework keeps its own.
@@ -428,7 +440,7 @@ async function signOne(
   // host was before this run, which is what it derives its own identifier from.
   const childResults: SignedBundleResult[] = []
   for (const relative of nestedBefore) {
-    childResults.push(await signOne(`${bundlePath}/${relative}`, options, {
+    childResults.push(await signOne(`${bundlePath}/${relative}`, { ...options, source }, {
       identifierBefore: wasIdentifier, profile,
     }))
   }
@@ -457,8 +469,7 @@ async function signOne(
     ? [...layoutBefore.resources, "embedded.mobileprovision"].sort(comparePaths)
     : layoutBefore.resources
   const rewritten = new Set(["Info.plist", "embedded.mobileprovision", ...layoutBefore.libraries])
-  const resources = await digestResources(bundlePath, resourcePaths,
-    path => rewritten.has(path) ? undefined : layoutBefore.sizes.get(path))
+  const resources = await digestResources(source, bundlePath, resourcePaths, rewritten)
   // A nested bundle's files are sealed one by one, re-rooted under this bundle, and so are its
   // executable and its own envelope. The reference signer's `merge_sub_bundle_resources` does
   // exactly this; leaving them out was this project's own guess, and it was wrong.
