@@ -133,6 +133,7 @@ export const en = {
   "signin.appleRefused": "Apple's sign-in server turned the request away (HTTP 503). That is not the password and not the anisette server, so another server will not help — it clears by itself, so try again in a moment. ({message})",
   "signin.connectingAnisette": "Anisette: {server}",
   "signin.anisetteFailed": "Anisette server did not work out: {server} ({message})",
+  "signin.attemptFailed": "Signing in through {server} didn't work: {message}",
   "signin.anisetteLocalFailed": "The anisette server on this device would not start ({message}); using a community server instead.",
   "signin.noAnisette": "No anisette server could be reached. {message}",
   "signin.anisetteList": "Anisette servers: {count} from the community list.",

@@ -2351,7 +2351,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
             throw new StepError("signin.rejected", { message: error.message })
           }
           lastSignInError = error
-          ctx.say("signin.anisetteFailed", { server: url }, "warn")
+          ctx.say("signin.attemptFailed", { server: url, message: textOf(error) }, "warn")
           if (isAppleRateLimit(error)) throw new StepError("signin.rateLimited")
           if (error instanceof AppleHttpError && error.status === 503) {
             refusals.record(url)

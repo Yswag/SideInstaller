@@ -131,6 +131,7 @@ export const zhHans: Catalog = {
   "signin.appleRefused": "Apple 登录服务器拒收了本次请求（HTTP 503）。这既不是密码问题也不是 anisette 服务器的问题，更换服务器没有帮助；通常稍等片刻便会自动恢复，请稍后再试。（{message}）",
   "signin.connectingAnisette": "Anisette：{server}",
   "signin.anisetteFailed": "此 anisette 服务器不可用：{server}（{message}）",
+  "signin.attemptFailed": "通过 {server} 登录没有成功：{message}",
   "signin.anisetteLocalFailed": "本机 anisette 启动不了（{message}），改用社群服务器。",
   "signin.noAnisette": "连不上任何 anisette 服务器。{message}",
   "signin.anisetteList": "Anisette 服务器：社群列表共 {count} 台。",
