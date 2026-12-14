@@ -6,7 +6,8 @@
  * `listDirectory` do not exist in this runtime), and the path helpers are properties, not calls.
  */
 import { fromBase64 } from "./bytes"
-import { rangesLength, type FileRange } from "./file"
+import { crc32Files, fileSize, type FileRange } from "./file"
+import { readZipDirectory, type ZipEntry } from "./zip-index"
 import { asDict, parsePlist, str, type PlistDict } from "./plist"
 import { pythonHeld, pythonHosted, runPython, type PythonRunner } from "./python"
 
@@ -235,12 +236,20 @@ export async function unpackIpa(ipaPath: string, workDir: string): Promise<Unpac
   }
 }
 
-export type ArchiveRecord = [name: string, method: number, crc: number, compressed: number, size: number, offset: number]
+export interface ArchiveRecord {
+  name: string
+  method: number
+  crc: number
+  compressedSize: number
+  size: number
+  offset: number
+}
 
 export interface ArchiveHeadOptions {
   source: string
   bundleName: string
   kept: string[]
+  entries?: ZipEntry[]
 }
 
 export interface ArchiveHead {
@@ -253,7 +262,7 @@ export interface ArchiveTailOptions {
   appPath: string
   bundleName: string
   head: ArchiveHead
-  fresh: string[] | null
+  fresh: string[]
   glue: string
 }
 
@@ -264,250 +273,143 @@ export interface ArchiveTail {
   glue: string
 }
 
-export interface ArchivePlanOptions {
-  source: string
-  appPath: string
-  bundleName: string
-  kept: string[]
-  glue: string
-}
-
-export interface ArchivePlan {
-  ranges: FileRange[]
-  bytes: number
-  copied: number
-  written: number
-  glue: string
-}
-
-const HEAD_MARK = "@head "
-const TAIL_MARK = "@tail "
 const ZIP_LIMIT = 0xFFFFFFFF
+const LOCAL_SIGNATURE = 0x04034b50
+const CENTRAL_SIGNATURE = 0x02014b50
+const END_SIGNATURE = 0x06054b50
+const DOS_EPOCH_DATE = 0x21
+const REGULAR_FILE_ATTRIBUTES = (0o100644 << 16) >>> 0
 
 function prefixOf(bundleName: string): string {
   return `Payload/${bundleName}/`
 }
 
-export function archiveHeadScript(options: ArchiveHeadOptions): string {
-  return `import json, struct
-
-SOURCE = ${JSON.stringify(options.source)}
-PREFIX = ${JSON.stringify(prefixOf(options.bundleName))}
-KEPT = set(json.loads(${JSON.stringify(JSON.stringify(options.kept))}))
-LOCAL = b"PK\\x03\\x04"
-CENTRAL = b"PK\\x01\\x02"
-EOCD = b"PK\\x05\\x06"
-LIMIT = ${ZIP_LIMIT}
-
-
-def u16(buffer, at):
-    return struct.unpack_from("<H", buffer, at)[0]
-
-
-def read_directory(handle):
-    handle.seek(0, 2)
-    size = handle.tell()
-    handle.seek(max(0, size - 65557))
-    tail = handle.read()
-    at = tail.rfind(EOCD)
-    if at < 0:
-        raise ValueError("no end of central directory")
-    count = u16(tail, at + 10)
-    length = struct.unpack_from("<I", tail, at + 12)[0]
-    offset = struct.unpack_from("<I", tail, at + 16)[0]
-    if count == 0xFFFF or length == LIMIT or offset == LIMIT:
-        raise ValueError("zip64 archives are not handled")
-    handle.seek(offset)
-    directory = handle.read(length)
-    entries = []
-    at = 0
-    for _ in range(count):
-        if directory[at:at + 4] != CENTRAL:
-            raise ValueError("malformed central directory")
-        method = u16(directory, at + 10)
-        crc, csize, usize = struct.unpack_from("<III", directory, at + 16)
-        nlen = u16(directory, at + 28)
-        elen = u16(directory, at + 30)
-        clen = u16(directory, at + 32)
-        local = struct.unpack_from("<I", directory, at + 42)[0]
-        name = directory[at + 46:at + 46 + nlen].decode("utf-8")
-        entries.append((name, method, crc, csize, usize, local))
-        at += 46 + nlen + elen + clen
-    return entries
-
-
-parts = []
-records = []
-position = 0
-with open(SOURCE, "rb") as source:
-    for name, method, crc, csize, usize, local in read_directory(source):
-        if name.endswith("/") or not name.startswith(PREFIX) or name[len(PREFIX):] not in KEPT:
-            continue
-        source.seek(local)
-        header = source.read(30)
-        if header[:4] != LOCAL:
-            raise ValueError("no local header for " + name)
-        span = 30 + u16(header, 26) + u16(header, 28) + csize
-        records.append([name, method, crc, csize, usize, position])
-        last = parts[-1] if parts else None
-        if last is not None and last["offset"] + last["length"] == local:
-            last["length"] += span
-        else:
-            parts.append({"path": SOURCE, "offset": local, "length": span})
-        position += span
-
-print(${JSON.stringify(HEAD_MARK)} + json.dumps({"ranges": parts, "records": records, "bytes": position}))
-`
+function appendRange(ranges: FileRange[], path: string, offset: number, length: number): void {
+  if (length === 0) return
+  const last = ranges[ranges.length - 1]
+  if (last !== undefined && last.path === path && last.offset + last.length === offset) last.length += length
+  else ranges.push({ path, offset, length })
 }
 
-export function archiveTailScript(options: ArchiveTailOptions): string {
-  return `import json, os, struct, zlib
-
-GLUE = ${JSON.stringify(options.glue)}
-APP = ${JSON.stringify(options.appPath)}
-PREFIX = ${JSON.stringify(prefixOf(options.bundleName))}
-RECORDS = json.loads(${JSON.stringify(JSON.stringify(options.head.records))})
-FRESH = json.loads(${JSON.stringify(JSON.stringify(options.fresh))})
-POSITION = ${options.head.bytes}
-LOCAL = b"PK\\x03\\x04"
-CENTRAL = b"PK\\x01\\x02"
-EOCD = b"PK\\x05\\x06"
-LIMIT = ${ZIP_LIMIT}
-
-parts = []
-
-
-def add(path, offset, length):
-    if length == 0:
-        return
-    last = parts[-1] if parts else None
-    if last is not None and last["path"] == path and last["offset"] + last["length"] == offset:
-        last["length"] += length
-    else:
-        parts.append({"path": path, "offset": offset, "length": length})
-
-
-records = [tuple(record) for record in RECORDS]
-copied = set(record[0][len(PREFIX):] for record in records)
-if FRESH is None:
-    FRESH = []
-    for root, _, files in os.walk(APP):
-        for leaf in files:
-            relative = os.path.relpath(os.path.join(root, leaf), APP).replace(os.sep, "/")
-            if relative not in copied:
-                FRESH.append(relative)
-position = POSITION
-with open(GLUE, "wb") as glue:
-    for relative in sorted(FRESH):
-        if relative in copied:
-            raise ValueError(relative + " is both copied and written")
-        full = os.path.join(APP, relative)
-        size = os.path.getsize(full)
-        crc = 0
-        with open(full, "rb") as handle:
-            for chunk in iter(lambda: handle.read(16 << 20), b""):
-                crc = zlib.crc32(chunk, crc)
-        crc &= LIMIT
-        encoded = (PREFIX + relative).encode("utf-8")
-        head = LOCAL + struct.pack("<HHHHHIIIHH", 20, 0, 0, 0, 0x21, crc, size, size, len(encoded), 0) + encoded
-        add(GLUE, glue.tell(), len(head))
-        glue.write(head)
-        add(full, 0, size)
-        records.append((PREFIX + relative, 0, crc, size, size, position))
-        position += len(head) + size
-
-    if position > LIMIT:
-        raise ValueError("the archive would need zip64")
-    directory_start = position
-    tail = glue.tell()
-    for name, method, crc, csize, usize, offset in records:
-        encoded = name.encode("utf-8")
-        glue.write(CENTRAL + struct.pack(
-            "<HHHHHHIIIHHHHHII", 20, 20, 0, method, 0, 0x21, crc, csize, usize,
-            len(encoded), 0, 0, 0, 0, 0o100644 << 16, offset,
-        ))
-        glue.write(encoded)
-    directory_size = glue.tell() - tail
-    glue.write(EOCD + struct.pack(
-        "<HHHHIIH", 0, 0, len(records), len(records), directory_size, directory_start, 0,
-    ))
-    add(GLUE, tail, glue.tell() - tail)
-    position += glue.tell() - tail
-
-print(${JSON.stringify(TAIL_MARK)} + json.dumps({
-    "ranges": parts,
-    "bytes": position,
-    "written": len(FRESH),
-}))
-`
+export function planIpaHead(options: ArchiveHeadOptions): ArchiveHead {
+  const prefix = prefixOf(options.bundleName)
+  const kept = new Set(options.kept)
+  const ranges: FileRange[] = []
+  const records: ArchiveRecord[] = []
+  let position = 0
+  for (const entry of options.entries ?? readZipDirectory(options.source)) {
+    if (entry.type === "directory" || !entry.path.startsWith(prefix) || !kept.has(entry.path.slice(prefix.length))) continue
+    const span = entry.dataOffset - entry.headerOffset + entry.compressedSize
+    records.push({
+      name: entry.path, method: entry.method, crc: entry.crc,
+      compressedSize: entry.compressedSize, size: entry.size, offset: position,
+    })
+    appendRange(ranges, options.source, entry.headerOffset, span)
+    position += span
+  }
+  return { ranges, records, bytes: position }
 }
 
-function markedJson(output: string, mark: string): any {
-  const line = output.split("\n").reverse().find(candidate => candidate.startsWith(mark))
-  if (line === undefined) return null
-  try {
-    return JSON.parse(line.slice(mark.length))
-  } catch {
-    return null
+class GlueWriter {
+  private readonly chunks: Uint8Array[] = []
+  length = 0
+
+  write(bytes: Uint8Array): number {
+    const at = this.length
+    this.chunks.push(bytes)
+    this.length += bytes.length
+    return at
+  }
+
+  bytes(): Uint8Array {
+    const out = new Uint8Array(this.length)
+    let at = 0
+    for (const chunk of this.chunks) {
+      out.set(chunk, at)
+      at += chunk.length
+    }
+    return out
   }
 }
 
-export function parseArchiveHeadOutput(output: string): ArchiveHead | null {
-  const parsed = markedJson(output, HEAD_MARK)
-  if (!Array.isArray(parsed?.ranges) || !Array.isArray(parsed?.records) || typeof parsed?.bytes !== "number") return null
-  const ranges: FileRange[] = parsed.ranges
-  if (rangesLength(ranges) !== parsed.bytes) return null
-  return { ranges, records: parsed.records, bytes: parsed.bytes }
+const encoder = new TextEncoder()
+
+function localHeader(name: Uint8Array, crc: number, size: number): Uint8Array {
+  const out = new Uint8Array(30 + name.length)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, LOCAL_SIGNATURE, true)
+  view.setUint16(4, 20, true)
+  view.setUint16(12, DOS_EPOCH_DATE, true)
+  view.setUint32(14, crc, true)
+  view.setUint32(18, size, true)
+  view.setUint32(22, size, true)
+  view.setUint16(26, name.length, true)
+  out.set(name, 30)
+  return out
 }
 
-export function parseArchiveTailOutput(output: string, head: ArchiveHead, glue: string): ArchiveTail | null {
-  const parsed = markedJson(output, TAIL_MARK)
-  if (!Array.isArray(parsed?.ranges) || typeof parsed?.bytes !== "number") return null
-  const ranges: FileRange[] = parsed.ranges
-  if (head.bytes + rangesLength(ranges) !== parsed.bytes) return null
-  return { ranges, bytes: parsed.bytes, written: Number(parsed.written ?? 0), glue }
+function centralHeader(name: Uint8Array, record: ArchiveRecord): Uint8Array {
+  const out = new Uint8Array(46 + name.length)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, CENTRAL_SIGNATURE, true)
+  view.setUint16(4, 20, true)
+  view.setUint16(6, 20, true)
+  view.setUint16(10, record.method, true)
+  view.setUint16(14, DOS_EPOCH_DATE, true)
+  view.setUint32(16, record.crc, true)
+  view.setUint32(20, record.compressedSize, true)
+  view.setUint32(24, record.size, true)
+  view.setUint16(28, name.length, true)
+  view.setUint32(38, REGULAR_FILE_ATTRIBUTES, true)
+  view.setUint32(42, record.offset, true)
+  out.set(name, 46)
+  return out
 }
 
-function defaultRunner(): PythonRunner | null {
-  return pythonHosted() || typeof (globalThis as any).Python?.run === "function" ? runPython : null
+function endRecord(count: number, directorySize: number, directoryStart: number): Uint8Array {
+  const out = new Uint8Array(22)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, END_SIGNATURE, true)
+  view.setUint16(8, count, true)
+  view.setUint16(10, count, true)
+  view.setUint32(12, directorySize, true)
+  view.setUint32(16, directoryStart, true)
+  return out
 }
 
-export function archivePlanningAvailable(): boolean {
-  return defaultRunner() !== null && !(pythonHeld() && !pythonHosted())
-}
-
-async function runPlanning<T>(
-  what: string, script: string, parse: (output: string) => T | null, run: PythonRunner | null,
-): Promise<T> {
-  if (run === null || (pythonHeld() && !pythonHosted())) {
-    throw new Error(`ipa: planning the archive's ${what} needs Python, which this run does not have free`)
+export async function planIpaTail(options: ArchiveTailOptions): Promise<ArchiveTail> {
+  const prefix = prefixOf(options.bundleName)
+  const copied = new Set(options.head.records.map(record => record.name.slice(prefix.length)))
+  const fresh = [...options.fresh].sort()
+  for (const relative of fresh) {
+    if (copied.has(relative)) throw new Error(`ipa: ${relative} is both copied and written`)
   }
-  const result = await run(script)
-  const parsed = result.exitCode === 0 ? parse(result.output) : null
-  if (parsed === null) {
-    const reason = result.cancelled === true ? "cancelled" : result.timedOut === true ? "timed out" : `exit ${result.exitCode}`
-    throw new Error(`ipa: planning the archive's ${what} failed (${reason}): ${result.output.trim().slice(-400)}`)
-  }
-  return parsed
-}
+  const paths = fresh.map(relative => `${options.appPath}/${relative}`)
+  const crcs = await crc32Files(paths)
 
-export function planIpaHead(options: ArchiveHeadOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchiveHead> {
-  return runPlanning("head", archiveHeadScript(options), parseArchiveHeadOutput, run)
-}
+  const glue = new GlueWriter()
+  const ranges: FileRange[] = []
+  const records = [...options.head.records]
+  let position = options.head.bytes
+  fresh.forEach((relative, index) => {
+    const path = paths[index]
+    const size = fileSize(path)
+    const crc = crcs.get(path)! >>> 0
+    const header = localHeader(encoder.encode(prefix + relative), crc, size)
+    appendRange(ranges, options.glue, glue.write(header), header.length)
+    appendRange(ranges, path, 0, size)
+    records.push({ name: prefix + relative, method: 0, crc, compressedSize: size, size, offset: position })
+    position += header.length + size
+  })
+  if (position > ZIP_LIMIT || records.length > 0xffff) throw new Error("ipa: the archive would need zip64")
 
-export function planIpaTail(options: ArchiveTailOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchiveTail> {
-  return runPlanning("tail", archiveTailScript(options), output => parseArchiveTailOutput(output, options.head, options.glue), run)
-}
+  const directoryStart = position
+  const tail = glue.length
+  for (const record of records) glue.write(centralHeader(encoder.encode(record.name), record))
+  glue.write(endRecord(records.length, glue.length - tail, directoryStart))
+  appendRange(ranges, options.glue, tail, glue.length - tail)
+  position += glue.length - tail
 
-export async function planIpa(options: ArchivePlanOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchivePlan> {
-  const head = await planIpaHead({ source: options.source, bundleName: options.bundleName, kept: options.kept }, run)
-  const tail = await planIpaTail({ appPath: options.appPath, bundleName: options.bundleName, head, fresh: null, glue: options.glue }, run)
-  return {
-    ranges: [...head.ranges, ...tail.ranges],
-    bytes: tail.bytes,
-    copied: head.records.length,
-    written: tail.written,
-    glue: options.glue,
-  }
+  fm().writeAsBytesSync(options.glue, glue.bytes())
+  return { ranges, bytes: position, written: fresh.length, glue: options.glue }
 }
-

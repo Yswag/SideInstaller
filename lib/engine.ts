@@ -50,7 +50,7 @@ import { extractIpaIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import { deliverAsFolder, deliverSigned, prepareBundle, type Delivered, type PreparedBundle } from "./install-delivery"
 import {
-  archivePlanningAvailable, asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str,
+  asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str,
   unpackDirectory, yieldToRuntime, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
@@ -2983,7 +2983,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     // all at once: the portal needs only what the archive calls itself, the device link needs nothing
     // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
-    const preparing = prepareBundle(ipaPath, unpackDirectory(), archivePlanningAvailable() ? "archive" : "tree")
+    const preparing = prepareBundle(ipaPath, unpackDirectory(), "archive")
     ctx.say("install.connecting", { address })
     const linking = openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })

@@ -2,7 +2,7 @@ import { deliverArchive, openDelivery, type ArchiveStage, type DeviceLink, type 
 import {
   ArchiveSource, ArchiveSourceUnsupportedError, DirectorySource, untouchedBySigning, type BundleSource,
 } from "./sign"
-import { listZip, planIpaHead, planIpaTail, unpackIpa } from "./util"
+import { planIpaHead, planIpaTail, readZipDirectory, unpackIpa } from "./util"
 
 export type PreparedKind = "archive" | "tree"
 
@@ -72,13 +72,14 @@ export async function deliverSigned(
   ipaPath: string, prepared: PreparedBundle, device: DeviceLink, glue: string, handlers: DeliveryHandlers,
 ): Promise<Delivered> {
   const prefix = `Payload/${prepared.bundleName}/`
-  const archived = listZip(ipaPath)
+  const entries = prepared.source instanceof ArchiveSource ? prepared.source.entries : readZipDirectory(ipaPath)
+  const archived = entries
     .filter(entry => entry.type === "file" && entry.path.startsWith(prefix))
     .map(entry => entry.path.slice(prefix.length))
   const untouched = untouchedBySigning(prepared.appPath, prepared.source)
   const kept = archived.filter(untouched)
   const keptSet = new Set(kept)
-  const head = await planIpaHead({ source: ipaPath, bundleName: prepared.bundleName, kept })
+  const head = planIpaHead({ source: ipaPath, bundleName: prepared.bundleName, kept, entries })
 
   let written = 0
   const tail = (async () => {

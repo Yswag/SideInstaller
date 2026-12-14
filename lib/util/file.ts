@@ -40,6 +40,31 @@ export function* readFileChunks(path: string, chunkBytes: number = FILE_CHUNK_BY
   }
 }
 
+export class RandomAccessFile {
+  private readonly entity: any
+
+  constructor(readonly path: string) {
+    this.entity = runtime("FileEntity").openForReading(path)
+  }
+
+  read(offset: number, length: number): Bytes {
+    if (!this.entity.seek(offset)) throw new Error(`file: cannot seek ${this.path} to ${offset}`)
+    const out = new Uint8Array(length)
+    let filled = 0
+    while (filled < length) {
+      const data: any = this.entity.read(length - filled)
+      if (data == null || data.length === 0) throw new Error(`file: ${this.path} ended ${length - filled} bytes before ${offset + length}`)
+      out.set(dataBytes(data), filled)
+      filled += data.length
+    }
+    return out
+  }
+
+  close(): void {
+    this.entity.close()
+  }
+}
+
 export interface FileRange {
   path: string
   offset: number

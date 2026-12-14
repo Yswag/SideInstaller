@@ -1,4 +1,4 @@
-import { digestFile, extractZipEntries, listZip, str, type FileDigests, type PlistDict, type ZipEntry } from "../util"
+import { digestFile, extractZipEntries, readZipDirectory, str, type FileDigests, type PlistDict, type ZipEntry } from "../util"
 import {
   BundleError, CODE_BUNDLE_PARENTS, comparePaths, readPlistFile, type BundleSource, type InspectedBundle,
 } from "./bundle"
@@ -86,12 +86,13 @@ export class ArchiveSource implements BundleSource {
     readonly appPath: string,
     readonly bundleName: string,
     readonly extracted: string[],
+    readonly entries: ZipEntry[],
     readonly stats: ArchiveSourceStats,
     private readonly bundles: Map<string, ArchiveBundle>,
   ) { }
 
   static async open(ipaPath: string, workDir: string): Promise<ArchiveSource> {
-    const entries = listZip(ipaPath)
+    const entries = readZipDirectory(ipaPath)
     const apps = entries.filter(entry => entry.type === "file" && /^Payload\/[^/]+\.app\/Info\.plist$/.test(entry.path))
     if (apps.length !== 1) {
       throw new BundleError(`${ipaPath} has ${apps.length} application bundles in Payload/, not one`)
@@ -191,7 +192,7 @@ export class ArchiveSource implements BundleSource {
         stats.extractedBytes += files.get(path)?.size ?? 0
       }
     }
-    return new ArchiveSource(workDir, appPath, bundleName, extracted, stats, bundles)
+    return new ArchiveSource(workDir, appPath, bundleName, extracted, entries, stats, bundles)
   }
 
   inspect(bundlePath: string): InspectedBundle {
