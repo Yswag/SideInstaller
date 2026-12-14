@@ -2,7 +2,12 @@
 //
 // The device finds us by browsing `_remotepairing-pairable-host._tcp`, matching on the
 // `identifier` and validating the `authTag` — which is why both must be stable across runs.
+//
+// `Bonjour.publish` only accepts the types this build declares in `NSBonjourServices`, and
+// mDNSResponder refuses the rest even below the API, so an undeclared type goes out through
+// `./mdns` — which the device does dial, provided the SRV target is its own Bonjour name.
 import { authTag } from "./siphash"
+import { localHostName, localNetworkAddresses, publishMdnsService } from "./mdns"
 
 export const PAIRABLE_HOST_TYPE = "_remotepairing-pairable-host._tcp"
 export const REMOTE_PAIRING_TYPE = "_remotepairing._tcp"
@@ -67,22 +72,49 @@ export interface PublishOptions {
  * guarantee: two of our own runs cannot both advertise the same instance.
  */
 export async function publishPairableHost(options: PublishOptions): Promise<PublishedHost> {
-  const Bonjour: any = (globalThis as any).Bonjour
-  if (Bonjour === undefined) throw new Error("bonjour: this build of Scripting has no Bonjour API")
+  const api: any = (globalThis as any).Bonjour
+  const declared: unknown = api?.supportedServiceTypes
+  const declaredTypes = Array.isArray(declared) ? declared.map(entry => String(entry).replace(/\.+$/, "")) : []
 
-  const txtRecord = pairableHostTxt(options.info)
-  const publication = await Bonjour.publish({
+  if (api !== undefined && declaredTypes.includes(PAIRABLE_HOST_TYPE)) {
+    try {
+      const txtRecord = pairableHostTxt(options.info)
+      const publication = await api.publish({
+        name: options.info.identifier,
+        type: PAIRABLE_HOST_TYPE,
+        port: options.port,
+        txtRecord,
+        includePeerToPeer: options.includePeerToPeer ?? false,
+      })
+      return {
+        name: publication.name ?? options.info.identifier,
+        type: PAIRABLE_HOST_TYPE,
+        port: publication.port ?? options.port,
+        stop: () => { publication.stop() },
+      }
+    } catch {
+      // An undeclared type is refused by the API and by the daemon behind it alike; the
+      // responder below is the path that does not go through either.
+    }
+  }
+
+  const hostName = await localHostName()
+  if (hostName.length === 0) {
+    throw new Error("bonjour: the device's Bonjour name is unavailable, so nothing can be advertised")
+  }
+  const publication = await publishMdnsService({
     name: options.info.identifier,
     type: PAIRABLE_HOST_TYPE,
     port: options.port,
-    txtRecord,
-    includePeerToPeer: options.includePeerToPeer ?? false,
+    txtRecord: pairableHostTxt(options.info),
+    hostName,
+    addresses: [],
+    unicast: await localNetworkAddresses(),
   })
-
   return {
-    name: publication.name ?? options.info.identifier,
+    name: publication.name,
     type: PAIRABLE_HOST_TYPE,
-    port: publication.port ?? options.port,
+    port: publication.port,
     stop: () => { publication.stop() },
   }
 }
@@ -91,12 +123,14 @@ export async function publishPairableHost(options: PublishOptions): Promise<Publ
  * Looks for our own advertisement, and says whether it answered.
  *
  * `publish` resolving only means the system took the registration — not that anything can find it.
- * Browsing for the same instance is the cheapest way to tell "this advertisement is a no-op" from
- * "the device ignores it", and those two need completely different fixes.
+ * Browsing is a native-path check only: the responder advertises a type this app may not browse.
  */
 export async function seesOwnPairableHost(identifier: string, timeoutMs = 3000): Promise<boolean> {
-  const Bonjour: any = (globalThis as any).Bonjour
-  if (Bonjour === undefined) return false
+  const api: any = (globalThis as any).Bonjour
+  if (api === undefined) return false
+  const declared: unknown = api?.supportedServiceTypes
+  const declaredTypes = Array.isArray(declared) ? declared.map(entry => String(entry).replace(/\.+$/, "")) : []
+  if (!declaredTypes.includes(PAIRABLE_HOST_TYPE)) return true
 
   return await new Promise<boolean>(resolve => {
     let settled = false
@@ -111,7 +145,7 @@ export async function seesOwnPairableHost(identifier: string, timeoutMs = 3000):
     // is rejected by the runtime (see `scripting-websocket-no-timers`).
     setTimeout(() => settle(false), timeoutMs)
     try {
-      browser = Bonjour.browse({
+      browser = api.browse({
         type: PAIRABLE_HOST_TYPE,
         includePeerToPeer: true,
         onFound: (service: any) => { if (service?.name === identifier) settle(true) },

@@ -172,7 +172,7 @@ export const en = {
     "Enter this iPhone’s passcode if it asks for it.\n" +
     "Type the six digits shown here (or in the Dynamic Island) into the prompt in Settings.",
   "step.pair.loading_identity": "Loading pairing identity…",
-  "step.pair.already_paired": "Found an old pairing file, removed it.",
+  "step.pair.already_paired": "Already paired with this iPhone; reusing the saved pairing file.",
   "step.pair.publishing": "Publishing pairing host…",
   "step.pair.published": "Pairing host published on port {port}.",
   "step.pair.browsing": "Checking that the advertisement answers a browse…",

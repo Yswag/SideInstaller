@@ -170,7 +170,7 @@ export const zhHant: Catalog = {
     "如果它要密碼，輸入這台 iPhone 的密碼。\n" +
     "把這裡（或動態島上）顯示的六位數密碼輸入「設定」的提示中。",
   "step.pair.loading_identity": "正在載入配對身分…",
-  "step.pair.already_paired": "發現舊的配對檔案，已清除。",
+  "step.pair.already_paired": "已經和這台 iPhone 配對過，沿用存下來的配對檔。",
   "step.pair.publishing": "正在發布配對主機…",
   "step.pair.published": "配對主機已在 port {port} 上發布。",
   "step.pair.browsing": "正在確認這則廣播是否真的能被搜尋到…",

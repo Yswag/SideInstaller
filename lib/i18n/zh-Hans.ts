@@ -170,7 +170,7 @@ export const zhHans: Catalog = {
     "若提示输入密码，请输入这台 iPhone 的锁屏密码。\n" +
     "将此处（或灵动岛上）显示的六位数验证码填入“设置”弹出的提示框中。",
   "step.pair.loading_identity": "正在加载配对身份…",
-  "step.pair.already_paired": "发现旧配对文件，已清理。",
+  "step.pair.already_paired": "已经和这台 iPhone 配对过，沿用存下来的配对档。",
   "step.pair.publishing": "正在发布配对服务…",
   "step.pair.published": "配对服务已在端口 {port} 发布。",
   "step.pair.browsing": "正在确认该广播能否在本地被发现…",

@@ -2417,8 +2417,8 @@ export const identityStep: StepDefinition = {
 async function holdOpenWhileInSettings(ctx: EngineContext): Promise<BackgroundHold> {
   const hold = await holdBackground()
   if (hold.held) ctx.say("step.pair.keepAlive", undefined, "ok")
-  else if (hold.failure === null) ctx.say("step.pair.keepAliveMissing", undefined, "warn")
-  else ctx.say("step.pair.keepAliveFailed", { reason: hold.failure }, "warn")
+  else if (hold.detail === null) ctx.say("step.pair.keepAliveMissing", undefined, "warn")
+  else ctx.say("step.pair.keepAliveFailed", { reason: hold.detail }, "warn")
   return hold
 }
 
