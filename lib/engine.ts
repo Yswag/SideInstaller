@@ -1609,7 +1609,10 @@ async function bringUpAnisette(
 
   for (const url of candidates) {
     try {
-      return await connectAnisette(ctx, bag, provisioning, url, url === preferred ? identityKey : "")
+      return await connectAnisette(
+        ctx, bag, provisioning, url, url === preferred ? identityKey : "",
+        rememberedClaim(url) ?? "advertised",
+      )
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
       ctx.say("signin.anisetteFailed", { server: url, message: lastError }, "warn")
@@ -2365,7 +2368,13 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
             ctx.say(error instanceof AnisetteNotProvisionedError ? "signin.anisetteRepick" : "signin.anisetteReset",
               { server: url, code: outcomeOf(error) }, "warn")
             recordSignIn("anisette reset", outcomeOf(error), url)
-            await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
+            try {
+              await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
+            } catch (resetError) {
+              lastAnisetteError = textOf(resetError)
+              recordSignIn("anisette", outcomeOf(resetError), url)
+              break
+            }
             continue
           }
           // What Apple says about the account itself is the same through every server, so the

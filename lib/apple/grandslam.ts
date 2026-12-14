@@ -459,7 +459,7 @@ export class GrandSlam {
     if (sim !== null) {
       anisetteHeaders = await this.anisette.headersAfterResync(sim)
       cpd = clientProvidedData(anisetteHeaders, this.anisette.shape)
-      response = await send2(cpd, frozenAnisetteHeaders)
+      response = await send2(cpd, frozenAnisetteHeaders === undefined ? undefined : anisetteHeaders)
     }
     return { response: checkGrandSlamStatus(response), cpd, anisetteHeaders }
   }
@@ -603,21 +603,22 @@ export class GrandSlam {
   async requestPhoneCode(session: SignInSession, id: number, callsOnly: boolean): Promise<PhoneCodeAsked> {
     const url = `${GSA_2FA_ROOT}/verify/phone`
     let number = id
+    let call = callsOnly
     for (let retried = false; ; retried = true) {
       const res = await this.authRequest("PUT", url, this.identityHeaders(session), {
-        json: { phoneNumber: { id: number }, mode: callsOnly ? "voice" : "sms" },
+        json: { phoneNumber: { id: number }, mode: call ? "voice" : "sms" },
         retry: false,
       })
       const answer = readPhoneAnswer(res.status, fromUtf8(res.body))
       if (answer.kind === "other number" && !retried && answer.id !== number) {
         number = answer.id
+        call = answer.callsOnly
         continue
       }
-      return {
-        answer: answer.kind === "other number" ? { kind: "sent" } : answer,
-        id: number,
-        callsOnly,
-      }
+      const settled: SmsSent = answer.kind === "other number"
+        ? { kind: "not sent", reason: `Apple keeps naming a different number (${answer.id}) for this code.` }
+        : answer
+      return { answer: settled, id: number, callsOnly: call }
     }
   }
 
@@ -679,7 +680,7 @@ export interface PhoneCodeAsked {
  * Apple's answer to `PUT /verify/phone`: a code on its way, why it isn't — or, on a 412, the number
  * Apple has instead, which the caller retries once with.
  */
-export type PhoneAnswer = SmsSent | { kind: "other number", id: number }
+export type PhoneAnswer = SmsSent | { kind: "other number", id: number, callsOnly: boolean }
 
 /** Apple's first `serviceErrors` entry, as (code, words). */
 function serviceErrorOf(text: string): { code: number, said: string } | null {
@@ -729,9 +730,14 @@ export function readPhoneAnswer(status: number, text: string): PhoneAnswer {
     }
   }
   if (status === 412) {
-    // "Not that number": the body lists the one Apple has. With none named, the code went out.
+    // "Not that number": the body lists the one Apple has. With none named, the code went out,
+    // unless Apple also said why it would not send one.
     const theirs = readAccountWays(text)?.numbers[0]
-    return theirs === undefined ? { kind: "sent" } : { kind: "other number", id: theirs.id }
+    if (theirs !== undefined) return { kind: "other number", id: theirs.id, callsOnly: theirs.callsOnly }
+    if (error !== null) {
+      return { kind: "not sent", reason: error.said === "" ? `Apple answered HTTP ${status}` : error.said }
+    }
+    return { kind: "sent" }
   }
   if (error !== null) {
     return { kind: "not sent", reason: error.said === "" ? `Apple answered HTTP ${status}` : error.said }
@@ -1100,9 +1106,10 @@ export class AppleAccount {
     if (asked.answer.kind === "not sent") throw new SmsNotSentError(asked.answer.reason)
     const reason = [first, asked.answer.kind === "last code" ? asked.answer.reason : ""]
       .filter(part => part !== "").join(" ")
+    const settled = ways.numbers.find(entry => entry.id === asked.id)
     await this.askCodeUntilAccepted(
       askCode, code => this.grandSlam.submitSmsCode(session, code, asked.id, asked.callsOnly),
-      reason, number.shown,
+      reason, settled?.shown ?? number.shown,
     )
   }
 }

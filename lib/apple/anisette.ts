@@ -196,7 +196,7 @@ export function anisetteCandidates(preferred: string, servers: AnisetteServerEnt
       out.push(address.trim())
     }
   }
-  add(preferred)
+  add(retiredAnisette(preferred) ? "" : preferred)
   const addresses = servers.map(entry => entry.address)
   const pickLibrary = adiLibraryOf(preferred, servers)
   if (pickLibrary !== "android") addresses.filter(url => adiLibraryOf(url, servers) === pickLibrary).forEach(add)
@@ -473,7 +473,10 @@ export class AnisetteServer implements HeaderSource {
   /** Headers minted within the last minute, which one sign-in's several requests are answered from. */
   private cachedHeaders: HeaderMap | null = null
   private cachedAt = 0
+  /** The identity the cached headers were minted for: another identity never gets them back. */
+  private cachedIdentity: AnisetteIdentity | null = null
   private minting: Promise<HeaderMap> | null = null
+  private mintingIdentity: AnisetteIdentity | null = null
 
   private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity, shape: SignInShape, claim: AnisetteClaim) {
     this.url = url.replace(/\/+$/, "")
@@ -579,10 +582,11 @@ export class AnisetteServer implements HeaderSource {
    * a sign-in makes several requests, and the server is not asked again for each of them.
    */
   async headers(): Promise<HeaderMap> {
-    if (this.cachedHeaders !== null && Math.floor(Date.now() / 1000) - this.cachedAt <= ANISETTE_HEADERS_TTL_SECONDS) {
+    if (this.cachedHeaders !== null && this.cachedIdentity === this.identity
+      && Math.floor(Date.now() / 1000) - this.cachedAt <= ANISETTE_HEADERS_TTL_SECONDS) {
       return this.cachedHeaders
     }
-    if (this.minting !== null) return this.minting
+    if (this.minting !== null && this.mintingIdentity === this.identity) return this.minting
     const { identifier, adiPb } = this.identity
     if (adiPb.length === 0) throw new Error("anisette: this identity has not been provisioned")
     const minting = this.requestHeaders({
@@ -590,12 +594,16 @@ export class AnisetteServer implements HeaderSource {
       adi_pb: toBase64(adiPb),
     })
     this.minting = minting
+    this.mintingIdentity = this.identity
     try {
       const headers = await minting
       this.cacheHeaders(headers)
       return headers
     } finally {
-      if (this.minting === minting) this.minting = null
+      if (this.minting === minting) {
+        this.minting = null
+        this.mintingIdentity = null
+      }
     }
   }
 
@@ -620,6 +628,7 @@ export class AnisetteServer implements HeaderSource {
   private cacheHeaders(headers: HeaderMap): void {
     this.cachedHeaders = headers
     this.cachedAt = Math.floor(Date.now() / 1000)
+    this.cachedIdentity = this.identity
   }
 
   private async requestHeaders(payload: Record<string, string>): Promise<HeaderMap> {
@@ -702,9 +711,14 @@ export function claimOfRoute(route: string): string {
   return at === -1 ? "" : route.slice(at + 1)
 }
 
-/** The identity recorded for a route, falling back to the older per-server index. */
+/**
+ * The identity recorded for a route. The older per-server index is only read while there are no
+ * routes yet: once a second route exists on a host, its identity must not stand in for the first.
+ */
 function recordedIdentity(slots: AnisetteSlotTable, server: string, route: string): string | undefined {
-  return slots.routes[route] ?? slots.servers[server]
+  const recorded = slots.routes[route]
+  if (recorded !== undefined) return recorded
+  return Object.keys(slots.routes).length === 0 ? slots.servers[server] : undefined
 }
 
 /** Identity keys recorded under the same claim through other servers, most recently used first. */
@@ -867,6 +881,7 @@ export async function selectIdentity(
         return { server: server.url, identityKey: remembered }
       } catch (error) {
         if (!(error instanceof AnisetteNotProvisionedError)) throw error
+        skip.add(remembered)
       }
     }
   }
