@@ -137,6 +137,7 @@ export const en = {
   "signin.anisetteList": "Anisette servers: {count} from the community list.",
   "signin.anisetteListFallback": "Couldn't fetch the anisette server list; using the {count} servers the app bundles.",
   "signin.anisetteRepick": "Anisette {server} doesn't take the identity in use (-45061); picking another one there.",
+  "signin.anisetteReset": "Apple says this computer's anisette identity is stale (-22410); giving {server} a new one and signing in again.",
   "signin.locked": "Apple has locked this Apple Account for security reasons (error -20209), so every sign-in fails until it's unlocked. Reset its password at iforgot.apple.com, then sign in again with the new password.",
   "signin.underage": "Apple won't let this Apple Account use developer services because of its owner's age (error 1102). Sign in with an adult's Apple Account instead.",
   "signin.emailUnverified": "Apple won't let this Apple Account use developer services until its email address is verified (error 2160). Verify it at account.apple.com, then try again.",

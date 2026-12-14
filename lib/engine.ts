@@ -1632,6 +1632,17 @@ function isAccountLocked(error: unknown): boolean {
   return message.includes("-20209") || message.includes("locked for security reasons") || message.includes("iforgot")
 }
 
+/**
+ * Apple's two answers that mean the machine identity itself has gone bad: -22410 ("could not be
+ * completed") and -45061 (this identity was provisioned with another ADI library). A new identity
+ * through the same server is the fix for both, and more codes or another password are not.
+ */
+export function isStaleAnisette(error: unknown): boolean {
+  if (error instanceof AnisetteNotProvisionedError) return true
+  if (error instanceof GrandSlamError) return error.code === -22410 || error.code === -45061
+  return false
+}
+
 /** Apple developer error 1102: the account's owner is too young for developer services. */
 function isUnderageError(error: unknown): boolean {
   if (error instanceof PortalError && error.code === 1102) return true
@@ -2322,8 +2333,9 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           // A cancelled prompt is not the server's fault.
           if (error instanceof StepError) throw error
           recordSignIn("attempt", outcomeOf(error), url)
-          if (error instanceof AnisetteNotProvisionedError && pick === 1) {
-            ctx.say("signin.anisetteRepick", { server: url }, "warn")
+          if (isStaleAnisette(error) && pick === 1) {
+            ctx.say(error instanceof AnisetteNotProvisionedError ? "signin.anisetteRepick" : "signin.anisetteReset", { server: url }, "warn")
+            recordSignIn("anisette reset", outcomeOf(error), url)
             await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
             continue
           }

@@ -135,6 +135,7 @@ export const zhHant: Catalog = {
   "signin.anisetteList": "Anisette 伺服器：社群清單共 {count} 台。",
   "signin.anisetteListFallback": "抓不到 anisette 伺服器清單；改用 App 內建的 {count} 台。",
   "signin.anisetteRepick": "Anisette {server} 不接受目前的身分（-45061）；在同一台再挑一個身分。",
+  "signin.anisetteReset": "Apple 表示這台電腦的 anisette 身分已失效（-22410）；正在請 {server} 換一個身分並重新登入。",
   "signin.locked": "Apple 因安全理由鎖住了這個 Apple 帳號（錯誤 -20209），解鎖前每次登入都會失敗。請到 iforgot.apple.com 重設密碼，再用新密碼登入。",
   "signin.underage": "由於帳號所有人的年齡，Apple 不讓這個 Apple 帳號使用開發者服務（錯誤 1102）。請改用成年人的 Apple 帳號登入。",
   "signin.emailUnverified": "在電子郵件地址驗證完成前，Apple 不讓這個 Apple 帳號使用開發者服務（錯誤 2160）。請到 account.apple.com 驗證後再試一次。",
