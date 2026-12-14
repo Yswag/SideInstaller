@@ -125,6 +125,7 @@ export const en = {
   "signin.codeRetry": "Apple didn't accept that code: {reason}",
   "signin.expired": "The sign-in has expired, so Apple stopped accepting codes. Sign in again to get a new one.",
   "signin.codeAttempts": "Apple refused the code eight times in a row, so the sign-in stopped. Check the code on the device showing it, then sign in again.",
+  "signin.smsNotSent": "Apple didn't send the text: {message}",
   "signin.cancelled": "Sign-in was cancelled.",
   "signin.reusing": "A saved session for {email} is still valid — checking it with Apple…",
   "signin.staleSession": "The saved session was refused ({message}); signing in again.",

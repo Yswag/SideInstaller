@@ -5,7 +5,7 @@ import { AnisetteNotProvisionedError } from "./anisette"
 import { AppleHttpError, PortalError } from "./http"
 import {
   AccountLockedError, CodeAttemptsExhaustedError, CodeRefusedError, GrandSlamError, SignInExpiredError,
-  WrongVerificationCodeError,
+  SmsNotSentError, WrongVerificationCodeError,
 } from "./grandslam"
 
 /** `ok`, `reused`, `expired`, `locked`, `code refused`, `apple <code>`, `http <status>`… */
@@ -37,6 +37,7 @@ export function outcomeOf(error: unknown): SignInOutcome {
   if (error instanceof GrandSlamError || error instanceof PortalError) return `apple ${error.code}`
   if (error instanceof AppleHttpError) return `http ${error.status}`
   if (error instanceof AnisetteNotProvisionedError) return "anisette -45061"
+  if (error instanceof SmsNotSentError) return "sms not sent"
   if (error instanceof WrongVerificationCodeError || error instanceof CodeRefusedError) return "code refused"
   return "error"
 }

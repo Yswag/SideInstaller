@@ -16,7 +16,7 @@ import {
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   signInForDeveloperToken, verdictFor, outcomeOf, recordSignIn,
-  AccountLockedError, CodeAttemptsExhaustedError, SignInExpiredError,
+  AccountLockedError, CodeAttemptsExhaustedError, SignInExpiredError, SmsNotSentError,
   type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
@@ -2344,6 +2344,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           if (isAccountLocked(error)) throw new StepError("signin.locked")
           if (error instanceof SignInExpiredError) throw new StepError("signin.expired")
           if (error instanceof CodeAttemptsExhaustedError) throw new StepError("signin.codeAttempts")
+          if (error instanceof SmsNotSentError) throw new StepError("signin.smsNotSent", { message: error.message })
           if (isUnderageError(error)) throw new StepError("signin.underage")
           if (isEmailUnverifiedError(error)) throw new StepError("signin.emailUnverified")
           if (error instanceof GrandSlamError && isCredentialRejection(error.code)) {

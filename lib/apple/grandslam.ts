@@ -591,14 +591,13 @@ export class GrandSlam {
    *
    * The page is the bag's `secondaryAuth` — the URL Apple hands out for exactly this — and it names
    * no number: that flow starts from phone 1 (see the reference's note on `secondaryAuth`). It is a
-   * GET, and `plist: false` because this page answers neither plist nor JSON.
+   * GET, and `plist: false` because this page answers neither plist nor JSON. The answer is read
+   * with `readSmsAnswer`: Apple often says 412 while the text is on its way.
    */
-  async requestSmsCode(session: SignInSession): Promise<void> {
+  async requestSmsCode(session: SignInSession): Promise<SmsSent> {
     const url = this.url("secondaryAuth")
     const res = await this.authRequest("GET", url, this.identityHeaders(session), { plist: false, retry: false })
-    if (res.status >= 400) {
-      throw new AppleHttpError(res.status, url, `${authFailureDetail(res.body)} ${this.identitySummary(session)}`)
-    }
+    return readSmsAnswer(res.status, fromUtf8(res.body))
   }
 
   /** Hand the SMS code back. Phone 1, mode sms — the shape both references post. */
@@ -625,6 +624,59 @@ export class CodeAttemptsExhaustedError extends Error {}
 
 const WRONG_CODE = -21669
 const ACCOUNT_LOCKED = -20209
+/** Apple would not send another text, but the last one it sent still works. */
+const SMS_TOO_MANY = [-22979, -22981]
+
+export class SmsNotSentError extends Error {}
+
+/** What asking Apple for a text came to. */
+export type SmsSent =
+  | { kind: "sent" }
+  | { kind: "last code", reason: string }
+  | { kind: "not sent", reason: string }
+  | { kind: "locked", reason: string }
+
+/**
+ * What Apple's answer to a text request means. A 412 with an open `sms` / `verification` challenge
+ * is a text that went out — the page is what Apple shows while it is on its way — so treating it as
+ * a failure is how a client ends up saying "couldn't send the code" to someone holding the phone
+ * that just buzzed.
+ */
+export function readSmsAnswer(status: number, text: string): SmsSent {
+  let answer: any
+  try {
+    answer = JSON.parse(text)
+  } catch {
+    answer = undefined
+  }
+  const first = answer?.serviceErrors?.[0]
+  const code = Number(first?.code)
+  const appleSaid = [first?.title, first?.message]
+    .filter((part: unknown) => typeof part === "string" && part !== "")
+    .join(" — ")
+  if (code === ACCOUNT_LOCKED) {
+    return { kind: "locked", reason: appleSaid === "" ? `Apple locked this Apple Account (${ACCOUNT_LOCKED})` : appleSaid }
+  }
+  if (SMS_TOO_MANY.includes(code)) {
+    return {
+      kind: "last code",
+      reason: appleSaid === "" ? "Apple won't send another code just now; the last one it sent still works." : appleSaid,
+    }
+  }
+  if (first !== undefined) {
+    return { kind: "not sent", reason: appleSaid === "" ? `Apple answered HTTP ${status}` : appleSaid }
+  }
+  const security = answer?.securityCode
+  if (security?.securityCodeLocked || security?.securityCodeCooldown || security?.tooManyCodesValidated) {
+    return { kind: "not sent", reason: "Apple has paused codes for this account after too many tries." }
+  }
+  if (security?.tooManyCodesSent) {
+    return { kind: "last code", reason: "Apple won't send more codes for now; type the last one you received." }
+  }
+  if (status >= 200 && status < 300) return { kind: "sent" }
+  if (status === 412 && answer?.mode === "sms" && answer?.type === "verification") return { kind: "sent" }
+  return { kind: "not sent", reason: `Apple didn't send the text (HTTP ${status}).` }
+}
 
 export function twoFactorError(status: number, res: { body: Bytes }, what: string, url: string): Error {
   if (status === 401 || status === 403) return new SignInExpiredError(`the sign-in has expired (HTTP ${status})`)
@@ -806,8 +858,8 @@ export class AppleAccount {
    * to `CODE_ATTEMPTS`; a locked account, an expired sign-in or a refused request ends it at once,
    * because another code cannot change any of those.
    */
-  private async askCodeUntilAccepted(askCode: AskCode, submit: (code: string) => Promise<void>): Promise<void> {
-    let reason = ""
+  private async askCodeUntilAccepted(askCode: AskCode, submit: (code: string) => Promise<void>, first = ""): Promise<void> {
+    let reason = first
     for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
       const code = await askCode({ attempt, reason })
       try {
@@ -834,8 +886,10 @@ export class AppleAccount {
 
   /** Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979. */
   private async clearSmsSecondFactor(session: SignInSession, askCode: AskCode): Promise<void> {
-    await this.grandSlam.requestSmsCode(session)
-    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code))
+    const answer = await this.grandSlam.requestSmsCode(session)
+    if (answer.kind === "locked") throw new AccountLockedError(answer.reason)
+    if (answer.kind === "not sent") throw new SmsNotSentError(answer.reason)
+    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code), answer.kind === "last code" ? answer.reason : "")
   }
 }
 

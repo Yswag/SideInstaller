@@ -123,6 +123,7 @@ export const zhHant: Catalog = {
   "signin.codeRetry": "Apple 不接受這組驗證碼：{reason}",
   "signin.expired": "這次登入已經過期，Apple 不再接受驗證碼。請重新登入以取得新的驗證碼。",
   "signin.codeAttempts": "Apple 連續拒絕了八次驗證碼，登入已停止。請確認顯示驗證碼的裝置，再重新登入。",
+  "signin.smsNotSent": "Apple 沒有送出簡訊：{message}",
   "signin.cancelled": "已取消登入。",
   "signin.reusing": "{email} 的工作階段還有效——正在向 Apple 確認…",
   "signin.staleSession": "已儲存的工作階段被拒（{message}），重新登入。",
