@@ -837,7 +837,10 @@ export class AppleAccount {
       for (let round = 0; round < 10; round++) {
         if (attempt.step === "ok") return attempt
         if (attempt.step === "device-2fa" || attempt.step === "device-2fa-sent") {
-          await this.clearDeviceSecondFactor(attempt.session, attempt.step === "device-2fa", askCode)
+          const pushed = await this.clearDeviceSecondFactor(attempt.session, attempt.step === "device-2fa", askCode)
+          // The push didn't go out: a text to one of the account's numbers may still get through,
+          // and the person is better served by a code box than by "couldn't send the code".
+          if (pushed !== null) await this.clearSmsSecondFactor(attempt.session, askCode, pushed)
         } else if (attempt.step === "sms-2fa") {
           await this.clearSmsSecondFactor(attempt.session, askCode)
         } else if (attempt.session.pet !== null) {
@@ -879,17 +882,32 @@ export class AppleAccount {
     throw new CodeAttemptsExhaustedError(`Apple refused ${CODE_ATTEMPTS} codes in a row`)
   }
 
-  private async clearDeviceSecondFactor(session: SignInSession, sendCode: boolean, askCode: AskCode): Promise<void> {
-    if (sendCode) await this.grandSlam.requestDeviceCode(session)
+  /**
+   * The code pushed to the account's devices, or — when Apple wouldn't push it — the reason, so the
+   * caller can offer a text instead. A locked account or an expired sign-in stops the sign-in here.
+   */
+  private async clearDeviceSecondFactor(session: SignInSession, sendCode: boolean, askCode: AskCode): Promise<string | null> {
+    if (sendCode) {
+      try {
+        await this.grandSlam.requestDeviceCode(session)
+      } catch (error) {
+        const failure = classifyCodeFailure(error)
+        if (failure.kind === "locked") throw new AccountLockedError(failure.reason)
+        if (failure.kind === "expired") throw new SignInExpiredError("the sign-in has expired")
+        return failure.kind === "refused" ? failure.reason : `Apple couldn't send the code to this account's devices (${failure.error.message}).`
+      }
+    }
     await this.askCodeUntilAccepted(askCode, code => this.grandSlam.validateDeviceCode(session, code))
+    return null
   }
 
   /** Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979. */
-  private async clearSmsSecondFactor(session: SignInSession, askCode: AskCode): Promise<void> {
+  private async clearSmsSecondFactor(session: SignInSession, askCode: AskCode, first = ""): Promise<void> {
     const answer = await this.grandSlam.requestSmsCode(session)
     if (answer.kind === "locked") throw new AccountLockedError(answer.reason)
     if (answer.kind === "not sent") throw new SmsNotSentError(answer.reason)
-    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code), answer.kind === "last code" ? answer.reason : "")
+    const reason = [first, answer.kind === "last code" ? answer.reason : ""].filter(part => part !== "").join(" ")
+    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code), reason)
   }
 }
 
