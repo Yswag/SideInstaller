@@ -43,6 +43,6 @@ export {
 
 // Deploy & install
 export { BundleStager, describeBundle, type StagedBundle } from "./deploy"
-export { afcUploader, openBundleUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
+export { afcUploader, openBundleUploader, openNativeAfcUploader, type BundleUploader, type TreeFile, type UploadTree, type UploadedTree } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath, type InstallProgress } from "./installation"
 export { openDelivery, deliverArchive, type ArchiveDeliveryOptions, type ArchiveParts, type ArchiveStage, type BundleDelivery, type DeliveredBundle, type DeliveryOptions } from "./delivery"

@@ -1,5 +1,5 @@
 const TEMPLATE = String.raw`
-import collections, contextlib, ctypes, errno, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback
+import collections, contextlib, ctypes, errno, hashlib, hmac, io, json, os, select, socket, ssl, struct, sys, threading, time, traceback, zlib
 
 CONTROL_PORT = __CONTROL_PORT__
 stop = threading.Event()
@@ -748,29 +748,79 @@ AFC_REMOVE_ALL = 0x22
 AFC_WRITE_ONLY = 3
 AFC_APPEND = 5
 
+LEND_INFLATE_CHUNK = 1 << 18
+LEND_OPEN_AHEAD = 8
+
 class PartReader:
     def __init__(self, parts):
         self.parts = collections.deque(parts)
         self.handle = None
         self.left = 0
+        self.part = None
+        self.inflater = None
+        self.produced = 0
+        self.crc = 0
+        self.buffer = b""
+        self.at = 0
+
+    def begin(self):
+        self.part = self.parts.popleft()
+        self.handle = open(self.part["path"], "rb")
+        self.handle.seek(self.part["offset"])
+        self.left = self.part["length"]
+        self.inflater = zlib.decompressobj(-15) if self.part.get("inflate") is not None else None
+        self.produced = 0
+        self.crc = 0
+
+    def finish(self):
+        expected = self.part.get("inflate")
+        tail = b""
+        if self.inflater is not None:
+            tail = self.inflater.flush()
+            if not self.inflater.eof:
+                raise ValueError("%s at %d does not end where its deflate stream ends" % (self.part["path"], self.part["offset"]))
+        self.produced += len(tail)
+        self.crc = zlib.crc32(tail, self.crc)
+        if expected is not None and (self.produced != expected["size"] or self.crc != expected["crc"]):
+            raise ValueError("%s at %d inflates to %d bytes with crc %08x, not %d with %08x" % (
+                self.part["path"], self.part["offset"], self.produced, self.crc, expected["size"], expected["crc"]))
+        self.handle.close()
+        self.handle = None
+        self.part = None
+        self.inflater = None
+        return tail
 
     def read(self, size):
-        while self.left == 0:
-            if self.handle is not None:
-                self.handle.close()
-                self.handle = None
-            if not self.parts:
-                return b""
-            part = self.parts.popleft()
-            self.handle = open(part["path"], "rb")
-            self.handle.seek(part["offset"])
-            self.left = part["length"]
-        data = self.handle.read(min(size, self.left))
-        self.left -= len(data)
-        if not data:
-            self.left = 0
-            self.parts.clear()
-        return data
+        while True:
+            if self.at < len(self.buffer):
+                data = self.buffer[self.at:self.at + size]
+                self.at += len(data)
+                return data
+            if self.part is None:
+                if not self.parts:
+                    return b""
+                self.begin()
+            if self.left == 0:
+                self.buffer, self.at = self.finish(), 0
+                continue
+            if self.inflater is None:
+                data = self.handle.read(min(size, self.left))
+                if not data:
+                    raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
+                self.left -= len(data)
+                return data
+            block = self.handle.read(min(LEND_INFLATE_CHUNK, self.left))
+            if not block:
+                raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
+            self.left -= len(block)
+            out = self.inflater.decompress(block)
+            self.produced += len(out)
+            self.crc = zlib.crc32(out, self.crc)
+            self.buffer, self.at = out, 0
+
+    def end(self):
+        if self.read(1):
+            raise ValueError("the parts hold more than the size they were sent as")
 
     def close(self):
         if self.handle is not None:
@@ -844,8 +894,20 @@ class LentSession:
             self.touched = time.monotonic()
         self.awaiting.append((operation, kind, len(body)))
 
+    def open_ahead(self):
+        paths = set()
+        for operation in self.operations[:LEND_OPEN_AHEAD]:
+            if operation.kind != "upload" or operation.path in paths:
+                return
+            paths.add(operation.path)
+            if operation.handle is None and not operation.opening and operation.error is None:
+                operation.opening = True
+                mode = AFC_APPEND if operation.append else AFC_WRITE_ONLY
+                self.request(AFC_OPEN, struct.pack("<Q", mode) + operation.path, b"", operation, "open")
+
     def emit(self):
         while self.operations and self.pending_bytes < LEND_FLIGHT:
+            self.open_ahead()
             operation = self.operations[0]
             if operation.kind == "mkdir":
                 self.request(AFC_MAKE_DIR, operation.path, b"", operation, "mkdir")
@@ -858,16 +920,17 @@ class LentSession:
                     if operation.error is not None:
                         self.operations.pop(0)
                         continue
-                    if not operation.opening:
-                        operation.opening = True
-                        mode = AFC_APPEND if operation.append else AFC_WRITE_ONLY
-                        self.request(AFC_OPEN, struct.pack("<Q", mode) + operation.path, b"", operation, "open")
                     return
                 handle = struct.pack("<Q", operation.handle)
                 if operation.remaining > 0 and operation.error is None:
                     if operation.file is None:
                         operation.file = PartReader(operation.parts) if operation.parts is not None else open(operation.local, "rb")
-                    data = operation.file.read(min(LEND_CHUNK, operation.remaining))
+                    try:
+                        data = operation.file.read(min(LEND_CHUNK, operation.remaining))
+                    except (OSError, ValueError, zlib.error) as problem:
+                        operation.error = "lend: %s" % problem
+                        operation.remaining = 0
+                        continue
                     if not data:
                         operation.error = "lend: %s is shorter than %d bytes" % (operation.local or "the parts", operation.size)
                         operation.remaining = 0
@@ -875,6 +938,11 @@ class LentSession:
                     operation.remaining -= len(data)
                     self.request(AFC_WRITE, handle, data, operation, "write")
                     continue
+                if operation.error is None and isinstance(operation.file, PartReader):
+                    try:
+                        operation.file.end()
+                    except (OSError, ValueError, zlib.error) as problem:
+                        operation.error = "lend: %s" % problem
                 operation.close()
                 self.request(AFC_CLOSE, handle, b"", operation, "close")
             else:

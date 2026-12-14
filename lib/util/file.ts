@@ -69,13 +69,23 @@ export interface FileRange {
   path: string
   offset: number
   length: number
+  inflate?: { size: number, crc: number }
+}
+
+export function deliveredLength(range: FileRange): number {
+  return range.inflate?.size ?? range.length
 }
 
 export function rangesLength(ranges: FileRange[]): number {
-  return ranges.reduce((sum, range) => sum + range.length, 0)
+  return ranges.reduce((sum, range) => sum + deliveredLength(range), 0)
+}
+
+export function rangesInflate(ranges: FileRange[]): boolean {
+  return ranges.some(range => range.inflate !== undefined)
 }
 
 function* rangeData(ranges: FileRange[], chunkBytes: number): Generator<any> {
+  if (rangesInflate(ranges)) throw new Error("file: ranges that inflate can only be sent through a lent connection")
   for (const range of ranges) {
     if (range.length === 0) continue
     const entity: any = runtime("FileEntity").openForReading(range.path)

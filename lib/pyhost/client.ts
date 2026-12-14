@@ -45,6 +45,7 @@ export interface LendPart {
   path: string
   offset: number
   length: number
+  inflate?: { size: number, crc: number }
 }
 
 export interface LendOperationResult {
