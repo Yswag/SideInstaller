@@ -29,16 +29,36 @@ const EXTRA_ANISETTE_SERVERS: AnisetteServerEntry[] = [
   { name: "StikStore (Windows ADI)", address: "https://ani2.stikstore.app" },
 ]
 
+/**
+ * Servers that answer nothing, or answer 502: asking one costs a timeout before the next try.
+ * `win.ani.sidestore.io` has been 502 since 2026-11-30 (BariStore issue 40);
+ * `new.ani.sidestore.io` has not answered a sign-in. They stay out of the list even when the
+ * community list still hands them over.
+ */
+export const RETIRED_ANISETTE_SERVERS = ["new.ani.sidestore.io", "win.ani.sidestore.io"]
+
+/**
+ * The order tried first, from BariStore's 2026-12-10 measurement: these four answered every
+ * sign-in check in about 4 s, while `ani.jkcoxson.com` took up to 26 s and `mac-ani.jkcoxson.com`
+ * timed out or answered 502. The rest keep the order the community list gives them.
+ */
+const FAST_ANISETTE_HOSTS = [
+  "ani3.stikstore.app", "ani2.stikstore.app", "ani2.iloader.app", "anisette.lillq.me",
+]
+
 /** Snapshot of the community list, used when the live one can't be fetched. */
 export const DEFAULT_ANISETTE_SERVERS: AnisetteServerEntry[] = [
+  { name: "StikStore (3)", address: "https://ani3.stikstore.app" },
+  { name: "StikStore (Windows ADI, 2)", address: "https://ani2.stikstore.app" },
+  { name: "iLoader (2)", address: "https://ani2.iloader.app" },
+  { name: "lillq", address: "https://anisette.lillq.me" },
   { name: "SideStore", address: "https://ani.sidestore.io" },
   { name: "SideStore (.app)", address: "https://ani.sidestore.app" },
   { name: "SideStore (.zip)", address: "https://ani.sidestore.zip" },
   { name: "SideStore (.xyz)", address: "https://ani.846969.xyz" },
-  { name: "SideStore (New)", address: "https://new.ani.sidestore.io" },
-  { name: "SideStore (Windows ADI)", address: "https://win.ani.sidestore.io" },
-  { name: "jkcoxson", address: "https://mac-ani.jkcoxson.com" },
   { name: "jkcoxson (Windows ADI)", address: "https://ani.jkcoxson.com" },
+  { name: "jkcoxson", address: "https://mac-ani.jkcoxson.com" },
+  { name: "iLoader", address: "https://ani.iloader.app" },
   { name: "nythepegasus", address: "https://ani.npeg.us" },
   { name: "Macley", address: "http://5.249.163.88:6969" },
   { name: "WE. Studio", address: "https://anisette.wedotstud.io" },
@@ -50,7 +70,6 @@ export const DEFAULT_ANISETTE_SERVERS: AnisetteServerEntry[] = [
   { name: "Jayden's Server", address: "https://ani.jaydenha.uk" },
   { name: "crystall1nedev's server", address: "https://anisette.crystall1ne.dev" },
   { name: "ethxn's omnisette server :3", address: "https://omni.ethxn.xyz" },
-  ...EXTRA_ANISETTE_SERVERS,
 ]
 
 /** The default server for a first sign-in, and the fallback when a saved one can't be honoured. */
@@ -80,10 +99,24 @@ export async function fetchAnisetteServers(): Promise<{ servers: AnisetteServerE
     if (listed.length === 0) throw new Error("the anisette server list was empty")
     const have = new Set(listed.map(entry => normalizedAddress(entry.address)))
     const extras = EXTRA_ANISETTE_SERVERS.filter(extra => !have.has(normalizedAddress(extra.address)))
-    return { servers: [...listed, ...extras], live: true }
+    return { servers: knownOrder([...listed, ...extras]), live: true }
   } catch {
     return { servers: DEFAULT_ANISETTE_SERVERS, live: false }
   }
+}
+
+/** Whether an address is one of the servers that stopped answering. */
+export function retiredAnisette(address: string): boolean {
+  return RETIRED_ANISETTE_SERVERS.includes(hostOf(address))
+}
+
+/** The measured-fast hosts first, the rest in the order they came; retired ones dropped. */
+function knownOrder(entries: AnisetteServerEntry[]): AnisetteServerEntry[] {
+  const rank = (entry: AnisetteServerEntry): number => {
+    const index = FAST_ANISETTE_HOSTS.indexOf(hostOf(entry.address))
+    return index === -1 ? FAST_ANISETTE_HOSTS.length : index
+  }
+  return entries.filter(entry => !retiredAnisette(entry.address)).sort((a, b) => rank(a) - rank(b))
 }
 
 /** An address as the app compares them: no surrounding space, no trailing slash, lower case. */

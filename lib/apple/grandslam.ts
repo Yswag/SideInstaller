@@ -426,16 +426,18 @@ export class GrandSlam {
    */
   postPlist = async (url: string, body: PlistDict, extraHeaders: HeaderMap): Promise<PlistDict> => {
     const headers = this.baseHeaders()
-    Object.assign(headers, extraHeaders)
-    const res = await send({ method: "POST", url, headers, body: xmlBytes(body), timeoutSeconds: 60, label: "gsa provisioning" })
+    Object.assign(headers, extraHeaders, { Connection: "close" })
+    const res = await this.authSender({
+      method: "POST", url, headers, body: xmlBytes(body), timeoutSeconds: 60, label: "gsa provisioning",
+    })
     if (res.status !== 200) throw new AppleHttpError(res.status, url, bodyExcerpt(res.body))
     return checkGrandSlamStatus(grandSlamResponse(parseBarePlist(res.body)))
   }
 
   async plist(url: string, body: PlistDict, extraHeaders?: HeaderMap, frozenAnisetteHeaders?: HeaderMap): Promise<PlistDict> {
     const headers = this.baseHeaders()
-    Object.assign(headers, extraHeaders ?? {}, frozenAnisetteHeaders ?? {})
-    const res = await send({
+    Object.assign(headers, extraHeaders ?? {}, frozenAnisetteHeaders ?? {}, { Connection: "close" })
+    const res = await this.authSender({
       method: "POST",
       url,
       headers,
