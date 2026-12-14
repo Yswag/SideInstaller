@@ -37,7 +37,7 @@ import {
   type ArchiveStage, type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
-  PairSetupHost, PairStore, SocketPeer,
+  PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
   type PairingFile, type PairingExportFormat,
 } from "./rpp"
@@ -2494,9 +2494,10 @@ export const pairStep: StepDefinition = {
     })
     const port: number = (server as any).address().port
 
-    // Made here rather than when the device dials in: the code has to be readable before the person
-    // leaves for Settings, and it is the same six digits the device will ask for.
-    const pin = Math.floor(100000 + Math.random() * 900000).toString()
+    // The device pairs without asking for a code: the handshake says so and the SRP password is the
+    // value the protocol fixes for that case. Nothing is shown, so nothing is stored either.
+    const pinless = true
+    const pin = pinless ? PINLESS_PIN : String(Math.floor(100000 + Math.random() * 900000))
 
     // From here on the person is in Settings, so the script has to outlive the app going away.
     const held = await holdOpenWhileInSettings(ctx)
@@ -2525,9 +2526,10 @@ export const pairStep: StepDefinition = {
       const visible = await seesOwnPairableHost(identity.identifier)
       ctx.say(visible ? "step.pair.browseFound" : "step.pair.browseMissing", undefined, visible ? "ok" : "warn")
 
-      const noCard = await ctx.surface?.start(pin) ?? null
+      const noCard = await ctx.surface?.start(pinless ? "" : pin) ?? null
       if (noCard !== null) ctx.say(noCard.key, { message: noCard.message ?? "" }, "warn")
-      ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
+      if (pinless) ctx.say("step.pair.waiting_device_pinless", { identifier: identity.identifier })
+      else ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
 
       const connected = new Promise<any>((resolve, reject) => {
         // The device dials the advertisement on its own loopback, so the only peer that belongs here
@@ -2552,18 +2554,21 @@ export const pairStep: StepDefinition = {
       stopWaitingForDevice = null
       ctx.say("step.pair.device_connected")
 
-      // The device is at its code prompt now: the moment worth drawing attention to a card the person
-      // is not looking at, and the moment the page gets the code to show as well.
-      Storage.set("pair.pin", pin)
-      await ctx.surface?.prompt(pin)
+      // The device is at its prompt now: the moment worth drawing attention to a card the person is
+      // not looking at, and the moment the page gets the code to show as well.
+      if (pinless) Storage.remove("pair.pin")
+      else Storage.set("pair.pin", pin)
+      await ctx.surface?.prompt(pinless ? "" : pin)
       ctx.say("step.pair.running_setup")
       const peer = new SocketPeer(socket)
       const host = new PairSetupHost({
         identity,
         signingKey,
         pin,
+        pinless,
         onPin: displayedPin => {
-          ctx.say("step.pair.pin_displayed", { pin: displayedPin })
+          if (pinless) ctx.say("step.pair.pinless_ready")
+          else ctx.say("step.pair.pin_displayed", { pin: displayedPin })
         },
         verifyDeviceSignature: true,
       })

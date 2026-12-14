@@ -1,7 +1,7 @@
 // RemotePairing protocol: pair-setup (SRP6a + Ed25519), pair-verify (X25519 ECDH), streaming
 // channel, and Bonjour discovery. Internal encoding (TLV/OPACK/ChaCha20-Poly1305/XPC) is hidden.
 
-export { PairSetupHost, type RPPeer, SocketPeer } from "./pairsetup"
+export { PairSetupHost, PINLESS_PIN, type RPPeer, SocketPeer } from "./pairsetup"
 export { PairVerifyClient } from "./pairverify"
 export {
   PairStore, pairingFileToXml, pairingFileFromXml, parsePairingRecord, exportPairingRecord,

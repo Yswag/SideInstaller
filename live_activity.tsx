@@ -1,9 +1,10 @@
-// The pairing code, drawn where a person who is in Settings can still read it.
+// The pairing card, drawn where a person who is in Settings can still read it.
 //
-// Pairing this iPhone means typing a code this app shows into a prompt in Settings, with the app
-// behind it — so a card inside the app arrives at exactly the wrong moment. A Live Activity is drawn
-// by the system from the registration below and survives this app being suspended, which is the same
-// reason the original app shows its code this way.
+// Pairing this iPhone means confirming a prompt in Settings with the app behind it, so a card inside
+// the app arrives at exactly the wrong moment. A Live Activity is drawn by the system from the
+// registration below and survives this app being suspended, which is the same reason the original
+// app shows its code this way. Pairing now asks for no code, so the card carries the instruction
+// instead — and still tells the code if a build falls back to one.
 //
 // The name and place are not a choice: `live_activity.tsx` at the project root is the capability file
 // the Scripting App loads to render one, so this file is also evaluated by the extension — where
@@ -36,10 +37,18 @@ function CodeView({ state, size }: { state: PairingCodeState, size: number }) {
   return (
     <VStack spacing={2} frame={{ maxWidth: "infinity" }}>
       <Text font="caption2" foregroundStyle="secondaryLabel">{state.title}</Text>
-      <Text font={{ name: "Menlo", size }} foregroundStyle={TINT[state.tone]}>{state.pin}</Text>
+      {state.pin.length > 0
+        ? <Text font={{ name: "Menlo", size }} foregroundStyle={TINT[state.tone]}>{state.pin}</Text>
+        : null}
       <Text font="caption2" foregroundStyle="secondaryLabel">{state.hint}</Text>
     </VStack>
   )
+}
+
+/** One half of the code, or nothing when this pairing asks for no code at all. */
+function Half({ state, from, size }: { state: PairingCodeState, from: number, size: number }) {
+  if (state.pin.length === 0) return null
+  return <Text font={{ name: "Menlo", size }}>{state.pin.slice(from)}</Text>
 }
 
 /**
@@ -50,9 +59,11 @@ function CodeView({ state, size }: { state: PairingCodeState, size: number }) {
 const builder: LiveActivityUIBuilder<PairingCodeState> = state => (
   <LiveActivityUI
     content={<CodeView state={state} size={34} />}
-    compactLeading={<Text font={{ name: "Menlo", size: 15 }}>{state.pin.slice(0, 3)}</Text>}
-    compactTrailing={<Text font={{ name: "Menlo", size: 15 }}>{state.pin.slice(3)}</Text>}
-    minimal={<Text font={{ name: "Menlo", size: 13 }}>{state.pin.slice(0, 3)}</Text>}>
+    compactLeading={<Half state={state} from={0} size={15} />}
+    compactTrailing={<Half state={state} from={3} size={15} />}
+    minimal={state.pin.length > 0
+      ? <Text font={{ name: "Menlo", size: 13 }}>{state.pin.slice(0, 3)}</Text>
+      : <Image systemName="lock.shield.fill" font={13} foregroundStyle={TINT[state.tone]} />}>
     <LiveActivityUIExpandedCenter>
       <CodeView state={state} size={26} />
     </LiveActivityUIExpandedCenter>
@@ -317,10 +328,11 @@ export function createPairingSurface(): PairingCodeSurface {
   return {
     async start(code): Promise<PairingCardProblem | null> {
       pin = code
+      const title: TranslationKey = pin.length > 0 ? "activity.pair.title" : "activity.pair.pinless.title"
       try {
         if (!await LiveActivity.areActivitiesEnabled()) return { key: "activity.pair.disabled" }
         const instance = PairingActivity()
-        if (await instance.start(card("activity.pair.title", "activity.pair.where", "waiting"))) {
+        if (await instance.start(card(title, "activity.pair.where", "waiting"))) {
           activity = instance
           return null
         }
@@ -339,9 +351,17 @@ export function createPairingSurface(): PairingCodeSurface {
 
     async prompt(code) {
       if (code.length > 0) pin = code
+      const haveCode = pin.length > 0
       await draw(
-        card("activity.pair.enter", "activity.pair.where", "waiting"),
-        { title: t("activity.pair.alert.title"), body: t("activity.pair.alert.body") },
+        card(
+          haveCode ? "activity.pair.enter" : "activity.pair.pinless.title",
+          haveCode ? "activity.pair.where" : "activity.pair.pinless.hint",
+          "waiting",
+        ),
+        {
+          title: t("activity.pair.alert.title"),
+          body: t(haveCode ? "activity.pair.alert.body" : "activity.pair.pinless.alert"),
+        },
       )
     },
 

@@ -178,8 +178,11 @@ export function parseHandshakeRequest(value: unknown): HandshakeResult {
   }
 }
 
+/** What the device uses as the SRP password when no code is asked for. */
+export const PINLESS_PIN = "000000"
+
 /** `allowsPairSetup: true` is what makes the device offer pair-setup to us. */
-export function handshakeResponse(info: HostDeviceInfo): unknown {
+export function handshakeResponse(info: HostDeviceInfo, pinless = false): unknown {
   return {
     response: {
       forRequestIdentifier: 0,
@@ -190,7 +193,7 @@ export function handshakeResponse(info: HostDeviceInfo): unknown {
             minimumSupportedWireProtocolVersion: 8,
             deviceOptions: {
               allowsPairSetup: true,
-              allowsPinlessPairing: false,
+              allowsPinlessPairing: pinless,
               allowsIncomingTunnelConnections: false,
               allowsUpgradeOfLockdownPairings: false,
               allowsSharingSensitiveInfo: false,
@@ -220,7 +223,13 @@ export interface PairSetupOptions {
   deviceInfo?: HostDeviceInfo
   /** Deterministic salt/PIN for tests; random by default. */
   salt?: Bytes
+  /** Show a code on the device and use it as the SRP password. */
   pin?: string
+  /**
+   * Announce that no code is needed. The device still runs SRP, with `PINLESS_PIN` as the password,
+   * so the two sides only agree when the handshake says so and the password says the same.
+   */
+  pinless?: boolean
   /** Verify the device's M5 signature rather than only parsing it. */
   verifyDeviceSignature?: boolean
 }
@@ -256,7 +265,7 @@ export class PairSetupHost {
         "pair-setup: the device asked for pair-verify; only device-initiated pair-setup is supported",
       )
     }
-    await frames.send(handshakeResponse(this.info))
+    await frames.send(handshakeResponse(this.info, this.options.pinless === true))
 
     // --- M1: the device opens the SRP exchange --------------------------------------
     const m1 = pairingDataFrom(await frames.receive())
@@ -265,7 +274,8 @@ export class PairSetupHost {
 
     // --- M2: our salt and public ephemeral ------------------------------------------
     const salt = this.options.salt ?? randomBytes(16)
-    const pin = this.options.pin ?? String(Math.floor(Math.random() * 1_000_000)).padStart(6, "0")
+    const pin = this.options.pin
+      ?? (this.options.pinless === true ? PINLESS_PIN : String(Math.floor(Math.random() * 1_000_000)).padStart(6, "0"))
     const pinBytes = utf8(pin)
     // The PIN is the SRP password and nothing else. It is never sent; the proof stands in for it.
     await this.options.onPin(pin)
