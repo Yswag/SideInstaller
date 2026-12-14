@@ -234,6 +234,7 @@ export function mdnsTypeMatch(type: string): Uint8Array {
 
 function responderScript(options: {
   announcement: Uint8Array
+  goodbye: Uint8Array
   addresses: Uint8Array
   match: Uint8Array
   hostMatch: Uint8Array
@@ -246,6 +247,7 @@ function responderScript(options: {
 import base64, json, os, socket, struct, time
 
 ANNOUNCE = base64.b64decode("${toBase64(options.announcement)}")
+GOODBYE = base64.b64decode("${toBase64(options.goodbye)}")
 ADDRESS = base64.b64decode("${toBase64(options.addresses)}")
 MATCH = base64.b64decode("${toBase64(options.match)}")
 HOST_MATCH = base64.b64decode("${toBase64(options.hostMatch)}")
@@ -281,6 +283,7 @@ sock.settimeout(0.2)
 queries = 0
 answers = 0
 last_announce = 0.0
+last_report = 0.0
 deadline = time.time() + LIFETIME
 
 def send(packet):
@@ -302,14 +305,19 @@ def publish():
     send(ANNOUNCE)
     return send(ADDRESS)
 
-def report():
+def report(force=False):
+    global last_report
+    now = time.time()
+    if not force and now - last_report < 0.5:
+        return
+    last_report = now
     try:
         with open(STATUS, "w") as handle:
             json.dump({"bound": True, "queries": queries, "answers": answers}, handle)
     except OSError:
         pass
 
-report()
+report(True)
 
 while time.time() < deadline and not os.path.exists(STOP):
     now = time.time()
@@ -337,7 +345,10 @@ while time.time() < deadline and not os.path.exists(STOP):
             answers += 1
         report()
 
-report()
+for _ in range(3):
+    send(GOODBYE)
+    time.sleep(0.15)
+report(True)
 sock.close()
 `
 }
@@ -352,6 +363,21 @@ function manager(): any {
   const value: any = (globalThis as any).FileManager
   if (value === undefined) throw new Error("mdns: this build has no FileManager")
   return value
+}
+
+/** A responder from an earlier run still holds 5353 until its lifetime ends; tell it to go. */
+function stopStaleResponders(store: any, directory: string): void {
+  let names: string[] = []
+  try {
+    names = (store.readDirectorySync(directory) as string[]) ?? []
+  } catch {
+    return
+  }
+  for (const name of names) {
+    if (!/^mdns-.*\.status\.json$/.test(name)) continue
+    const stem = name.replace(/\.status\.json$/, "")
+    try { store.writeAsStringSync(`${directory}/${stem}.stop`, "stop") } catch { /* gone already */ }
+  }
 }
 
 const ADDRESSES_SCRIPT = `
@@ -434,14 +460,16 @@ export async function localNetworkAddresses(run: PythonRunner | null = defaultRu
 }
 
 /**
- * Starts the advertisement. The Python side runs until `stop()` (or its lifetime), announcing every
- * two seconds and answering every query for the type.
+ * Binds the advertisement. The Python side runs until `stop()` (or its lifetime), announcing every
+ * two seconds, answering every query for the type, and withdrawing the records (TTL 0) before it
+ * exits — otherwise the next attempt inherits a cached SRV that points at a dead port.
  */
 export async function publishMdnsService(
-  service: MdnsService, run: PythonRunner | null = defaultRunner(), lifetimeMs = 15 * 60_000,
+  service: MdnsService, run: PythonRunner | null = defaultRunner(), lifetimeMs = 3 * 60_000,
 ): Promise<MdnsPublication> {
   if (run === null) throw new Error("mdns: advertising needs Python, which this run does not have free")
   const announcement = mdnsAnnouncement(service)
+  const goodbye = mdnsAnnouncement(service, 0)
   const addresses = mdnsAddressAnswer(service)
   const match = mdnsTypeMatch(service.type)
   const hostMatch = mdnsHostMatch(service)
@@ -449,12 +477,13 @@ export async function publishMdnsService(
   const store = manager()
   const directory = `${store.temporaryDirectory}/sideinstaller`
   if (store.existsSync(directory) !== true) store.createDirectorySync(directory, true)
+  stopStaleResponders(store, directory)
   const stem = `${directory}/mdns-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
   const stopPath = `${stem}.stop`
   const statusPath = `${stem}.status.json`
 
   const finished = run(responderScript({
-    announcement, addresses, match, hostMatch, unicast: service.unicast ?? [],
+    announcement, goodbye, addresses, match, hostMatch, unicast: service.unicast ?? [],
     stopPath, statusPath, lifetimeMs,
   }))
     .catch(() => null)
@@ -470,14 +499,14 @@ export async function publishMdnsService(
         }
       } catch {
       }
-      if (Date.now() - started > 2000) { resolve(false); return }
+      if (Date.now() - started > 5000) { resolve(false); return }
       setTimeout(poll, 100)
     }
     poll()
   })
   if (!bound) {
     try { store.writeAsStringSync(stopPath, "stop") } catch { /* nothing to stop */ }
-    throw new Error("mdns: cannot listen on port 5353 — another responder holds it")
+    throw new Error("mdns: cannot listen on port 5353 — another responder still holds it")
   }
   let stopped = false
 

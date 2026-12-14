@@ -2530,7 +2530,19 @@ export const pairStep: StepDefinition = {
       ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
 
       const connected = new Promise<any>((resolve, reject) => {
-        server.once("connection", (incoming: any) => resolve(incoming))
+        // The device dials the advertisement on its own loopback, so the only peer that belongs here
+        // is 127.0.0.1. A connection from the network is somebody else's and is dropped unread, which
+        // also keeps a stranger from taking the one slot this step waits for.
+        const accept = (incoming: any) => {
+          const remote = String(incoming?.remoteAddress ?? "")
+          if (remote !== "127.0.0.1" && remote !== "::1" && remote !== "::ffff:127.0.0.1") {
+            try { incoming?.destroy() } catch { /* already gone */ }
+            return
+          }
+          server.removeListener("connection", accept)
+          resolve(incoming)
+        }
+        server.on("connection", accept)
         server.once("error", reject)
         // What a cancel does: the listener goes, and this wait goes with it.
         server.once("close", () => reject(new StepError("step.pair.cancelled")))
