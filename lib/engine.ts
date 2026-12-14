@@ -1565,10 +1565,11 @@ async function connectAnisette(
   bag: Record<string, string>,
   provisioning: ProvisioningUrls,
   url: string,
+  identityKey = "",
 ): Promise<AnisetteServer> {
   ctx.say("signin.connectingAnisette", { server: url })
   const server = await AnisetteServer.connect(url)
-  await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist)
+  await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, false, identityKey)
   return server
 }
 
@@ -1586,6 +1587,8 @@ async function bringUpAnisette(
   bag: Record<string, string>,
   provisioning: ProvisioningUrls,
   preferred: string,
+  /** The identity the saved token was issued to, which the table is not allowed to overrule. */
+  identityKey = "",
 ): Promise<AnisetteServer> {
   const servers = await loadAnisetteServers(ctx)
   // A saved token belongs to the machine it was issued to, so a call that names a server keeps
@@ -1602,7 +1605,7 @@ async function bringUpAnisette(
 
   for (const url of candidates) {
     try {
-      return await connectAnisette(ctx, bag, provisioning, url)
+      return await connectAnisette(ctx, bag, provisioning, url, url === preferred ? identityKey : "")
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
       ctx.say("signin.anisetteFailed", { server: url, message: lastError }, "warn")
@@ -1702,7 +1705,7 @@ export async function openSavedSession(
 ): Promise<PortalClient | null> {
   const saved = loadSession(email)
   if (saved === null || !isSessionUsable(saved)) return null
-  const anisette = await bringUpAnisette({ say }, bag, provisioning, saved.anisette.server)
+  const anisette = await bringUpAnisette({ say }, bag, provisioning, saved.anisette.server, saved.anisette.identityKey)
   return new PortalClient(anisette, saved.token, saved.adsid)
 }
 

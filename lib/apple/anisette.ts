@@ -693,6 +693,11 @@ export function saveAnisettePick(url: string): void {
  * With `rejected`, the server has just refused the identity in use as not provisioned with it
  * (-45061), and that one is left out of the pick: the same server is asked once more with
  * another of the stored identities, or with a new one.
+ *
+ * `preferred` is an identity a saved session says the token belongs to. It is tried first: the
+ * table is only a hint about which identity a server takes, while the session knows. When it is
+ * taken, the table is pointed back at it, which also repairs a table that drifted (a `-45061`
+ * repick used to leave the server pointing at another identity than the saved tokens').
  */
 export async function selectIdentity(
   server: AnisetteServer,
@@ -700,6 +705,7 @@ export async function selectIdentity(
   post: PlistPoster,
   store = AnisetteStore,
   rejected = false,
+  preferred = "",
 ): Promise<AnisetteIdentityRef> {
   const slots = store.loadSlots()
   const skip = new Set<string>()
@@ -712,6 +718,21 @@ export async function selectIdentity(
     server.identity = { identifier: randomBytes(16), adiPb: new Uint8Array(0) }
   }
   const remembered = skip.has(slots.servers[server.url] ?? "") ? undefined : slots.servers[server.url]
+  if (preferred !== "" && !skip.has(preferred)) {
+    const identity = store.loadIdentity(preferred)
+    if (identity !== null) {
+      server.identity = identity
+      try {
+        await server.headers()
+        store.remember(slots, server.url, preferred)
+        server.slotKey = preferred
+        return { server: server.url, identityKey: preferred }
+      } catch (error) {
+        if (!(error instanceof AnisetteNotProvisionedError)) throw error
+        skip.add(preferred)
+      }
+    }
+  }
   if (remembered !== undefined) {
     const identity = store.loadIdentity(remembered)
     if (identity !== null) {
