@@ -533,7 +533,7 @@ export class GrandSlam {
    */
   async authRequest(
     method: string, url: string, extraHeaders: HeaderMap,
-    options: { json?: unknown, plist?: boolean, retry?: boolean } = {},
+    options: { json?: unknown, plist?: boolean, retry?: boolean, jsonHeaders?: boolean } = {},
   ): Promise<{ status: number, body: Bytes }> {
     for (;;) {
       const headers = this.baseHeaders(options.plist ?? true)
@@ -541,6 +541,8 @@ export class GrandSlam {
       Object.assign(headers, extraHeaders)
       if (options.json !== undefined) {
         headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/javascript, */*; q=0.01"
+      } else if (options.jsonHeaders === true) {
         headers["Accept"] = "application/json, text/javascript, */*; q=0.01"
       }
       const res = await this.authSender({
@@ -576,6 +578,21 @@ export class GrandSlam {
       throw new AppleHttpError(res.status, url, `${authFailureDetail(res.body)} ${this.identitySummary(session)}`)
     }
     checkGrandSlamStatus(parseBarePlist(res.body))
+  }
+
+  /**
+   * Where a code for this account can go: `GET /auth` lists the trusted numbers and says whether the
+   * account has a trusted device at all. Read-only, so not being able to read it is not a failed
+   * sign-in — null means Apple didn't say and the caller carries on as before.
+   */
+  async accountWays(session: SignInSession): Promise<AccountWays | null> {
+    try {
+      const res = await this.authRequest("GET", GSA_2FA_ROOT, this.identityHeaders(session),
+        { jsonHeaders: true, retry: false })
+      return readAccountWays(fromUtf8(res.body))
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -620,6 +637,40 @@ const ACCOUNT_LOCKED = -20209
 const SMS_TOO_MANY = [-22979, -22981]
 
 export class SmsNotSentError extends Error {}
+
+/** Apple says a code cannot arrive anywhere: no trusted number and no trusted device. */
+export class NoCodeError extends Error {}
+
+/** Where a code for an account can go, as `GET /auth` describes it. */
+export interface AccountWays {
+  numbers: { id: number, shown: string, callsOnly: boolean }[]
+  noTrustedDevices: boolean
+}
+
+/**
+ * `GET /auth` as an answer: the trusted numbers Apple would text, and whether it says the account
+ * has no trusted device. Anything that isn't the JSON object Apple sends is null, which callers read
+ * as "Apple didn't say" rather than "there is nowhere to send a code".
+ */
+export function readAccountWays(text: string): AccountWays | null {
+  let reply: any
+  try {
+    reply = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return null
+  const listed = Array.isArray(reply.trustedPhoneNumbers) ? reply.trustedPhoneNumbers : []
+  const numbers = listed
+    .filter((number: any) => number !== null && typeof number === "object"
+      && Number.isInteger(number.id) && number.id >= 0)
+    .map((number: any) => ({
+      id: Number(number.id),
+      shown: typeof number.numberWithDialCode === "string" ? number.numberWithDialCode : "your trusted number",
+      callsOnly: number.pushMode === "voice",
+    }))
+  return { numbers, noTrustedDevices: reply.noTrustedDevices === true }
+}
 
 /** What asking Apple for a text came to. */
 export type SmsSent =
@@ -828,13 +879,25 @@ export class AppleAccount {
       let attempt = await this.signInOnce(email, password)
       for (let round = 0; round < 10; round++) {
         if (attempt.step === "ok") return attempt
-        if (attempt.step === "device-2fa" || attempt.step === "device-2fa-sent") {
-          const pushed = await this.clearDeviceSecondFactor(attempt.session, attempt.step === "device-2fa", askCode)
-          // The push didn't go out: a text to one of the account's numbers may still get through,
-          // and the person is better served by a code box than by "couldn't send the code".
-          if (pushed !== null) await this.clearSmsSecondFactor(attempt.session, askCode, pushed)
-        } else if (attempt.step === "sms-2fa") {
-          await this.clearSmsSecondFactor(attempt.session, askCode)
+        if (attempt.step === "device-2fa" || attempt.step === "device-2fa-sent" || attempt.step === "sms-2fa") {
+          const ways = await this.grandSlam.accountWays(attempt.session)
+          // Apple's own answer: no number and no device means a code cannot arrive anywhere, so
+          // another code box, another round or another attempt cannot help.
+          if (ways !== null && ways.numbers.length === 0 && ways.noTrustedDevices) {
+            throw new NoCodeError("this Apple ID has no trusted phone number and no Apple device to send a code to")
+          }
+          if (attempt.step === "sms-2fa") {
+            await this.clearSmsSecondFactor(attempt.session, askCode)
+          } else if (ways?.noTrustedDevices === true) {
+            // Apple says the account has no trusted device, so the push it just asked for cannot
+            // go anywhere. Asking for it anyway only buys a round trip and a failed push.
+            await this.clearSmsSecondFactor(attempt.session, askCode, "Apple says this account has no trusted device.")
+          } else {
+            const pushed = await this.clearDeviceSecondFactor(attempt.session, attempt.step === "device-2fa", askCode)
+            // The push didn't go out: a text to one of the account's numbers may still get through,
+            // and the person is better served by a code box than by "couldn't send the code".
+            if (pushed !== null) await this.clearSmsSecondFactor(attempt.session, askCode, pushed)
+          }
         } else if (attempt.session.pet !== null) {
           return attempt
         } else {

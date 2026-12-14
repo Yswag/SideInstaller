@@ -124,6 +124,7 @@ export const zhHant: Catalog = {
   "signin.expired": "這次登入已經過期，Apple 不再接受驗證碼。請重新登入以取得新的驗證碼。",
   "signin.codeAttempts": "Apple 連續拒絕了八次驗證碼，登入已停止。請確認顯示驗證碼的裝置，再重新登入。",
   "signin.smsNotSent": "Apple 沒有送出簡訊：{message}",
+  "signin.noCode": "這個 Apple ID 沒有可收簡訊的號碼，也沒有已信任的 Apple 裝置，驗證碼無處可送。請先在 appleid.apple.com 或另一台裝置加一個，再回來試。",
   "signin.cancelled": "已取消登入。",
   "signin.reusing": "{email} 的工作階段還有效——正在向 Apple 確認…",
   "signin.staleSession": "已儲存的工作階段被拒（{message}），重新登入。",

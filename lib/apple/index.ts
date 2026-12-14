@@ -37,10 +37,10 @@ export { signInShape } from "./anisette"
 
 export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken } from "./grandslam"
 export {
-  AccountLockedError, CodeAttemptsExhaustedError, CodeRefusedError, SignInExpiredError, SmsNotSentError,
-  WrongVerificationCodeError, classifyCodeFailure, readSmsAnswer,
+  AccountLockedError, CodeAttemptsExhaustedError, CodeRefusedError, NoCodeError, SignInExpiredError,
+  SmsNotSentError, WrongVerificationCodeError, classifyCodeFailure, readAccountWays, readSmsAnswer,
 } from "./grandslam"
-export type { AppToken, AskCode, CodeFailure, CodePrompt, SmsSent } from "./grandslam"
+export type { AccountWays, AppToken, AskCode, CodeFailure, CodePrompt, SmsSent } from "./grandslam"
 
 // --- the developer portal, opened with a token --------------------------------------------------
 
