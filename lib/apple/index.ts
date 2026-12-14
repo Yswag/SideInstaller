@@ -20,10 +20,11 @@ export { AppleHttpError, GrandSlamError, PortalError } from "./http"
 // --- anisette: the device-attestation identity, and the headers built from it -------------------
 
 export {
-  AnisetteNotProvisionedError, AnisetteServer, AppleRefusals, anisetteCandidates, fetchAnisetteServers,
-  GSA_CLIENT_INFO, GSA_USER_AGENT, saveAnisettePick, savedAnisettePick, selectIdentity,
+  AnisetteNotProvisionedError, AnisetteServer, AppleRefusals, anisetteCandidates, claimFits, fetchAnisetteServers,
+  GSA_CLIENT_INFO, GSA_MAC_CLIENT_INFO, GSA_MAC_USER_AGENT, GSA_USER_AGENT, rememberedClaim, saveAnisettePick,
+  saveClaim, savedAnisettePick, selectIdentity,
 } from "./anisette"
-export type { AnisetteIdentity, AnisetteServerEntry, ProvisioningUrls, SignInShape } from "./anisette"
+export type { AnisetteClaim, AnisetteIdentity, AnisetteServerEntry, ProvisioningUrls, SignInShape } from "./anisette"
 
 // --- the server that runs on this device, and the shape a sign-in through it takes --------------
 

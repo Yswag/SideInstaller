@@ -1,7 +1,7 @@
 // Anisette remote v3: the device-attestation identity and the per-request headers Apple
 // checks. The ADI library behind it is a closed Apple component, so a volunteer server
 // runs it and this side only ever handles base64, SHA-256 and JSON.
-import { Bytes, fromBase64, fromUtf8, randomBytes, toBase64, toHex } from "../util"
+import { Bytes, fromBase64, fromUtf8, randomBytes, toBase64, toHex, utf8 } from "../util"
 import { canAskPageDirectly, isLocalAnisette, mintLocalHeaders, LOCAL_ROUTING_INFO } from "./local-anisette"
 import { PlistDict, asDict, parsePlist } from "../util"
 import { hashWith } from "../util"
@@ -245,6 +245,10 @@ export class AppleRefusals {
 export const GSA_CLIENT_INFO = "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.iTunes/12.12.4.1)>"
 export const GSA_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"
 
+/** The Mac a sign-in can say it is, for the servers Apple refuses the Windows client through. */
+export const GSA_MAC_CLIENT_INFO = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+export const GSA_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 27.0) (com.apple.akd/1.0)"
+
 /** The device-and-OS line of the stock client infos anisette-v3-server and omnisette hand out. */
 const STOCK_CLIENTS = ["<MacBookPro13,2> <macOS;13.1;22C65>", "<MacBookPro15,1> <Mac OS X;10.15.2;19C57>"]
 
@@ -319,6 +323,35 @@ export function clientInfoToUse(advertised: AnisetteClientInfo, shape: SignInSha
   }
   const userAgent = (advertised.userAgent ?? "").trim()
   return { clientInfo: client, userAgent: userAgent === "" ? GSA_USER_AGENT : userAgent }
+}
+
+/**
+ * What a sign-in tells Apple it is, when the server's own description is not what Apple takes.
+ *
+ * `advertised` is what the server hands out (through `clientInfoToUse`); `current-mac` says a Mac
+ * instead. BariStore keeps exactly these two and moves the one that worked to the front. The two
+ * are not interchangeable: an identity is provisioned under the description it signs in with, so
+ * the claim also decides which identity (`routeKeyOf`) is used.
+ */
+export type AnisetteClaim = "advertised" | "current-mac"
+
+export const ANISETTE_CLAIMS: AnisetteClaim[] = ["advertised", "current-mac"]
+
+/**
+ * Whether a Mac claim is even possible through this server: its own description has to be a Mac's,
+ * because the identity behind it was provisioned as the machine that server runs. The TestFlight
+ * shape is this device's own Android machine and never claims to be a Mac.
+ */
+export function claimFits(advertised: AnisetteClientInfo, claim: AnisetteClaim, shape: SignInShape = "xcode"): boolean {
+  if (claim === "advertised") return true
+  return shape === "xcode" && /<Mac OS X;|<macOS;/.test(advertised.clientInfo)
+}
+
+/** The client info a claim sends. */
+export function claimClientInfo(advertised: AnisetteClientInfo, claim: AnisetteClaim): AnisetteClientInfo {
+  return claim === "current-mac"
+    ? { clientInfo: GSA_MAC_CLIENT_INFO, userAgent: GSA_MAC_USER_AGENT }
+    : advertised
 }
 
 // MARK: - the shape of a sign-in
@@ -430,6 +463,8 @@ export class AnisetteServer implements HeaderSource {
   readonly clientInfo: AnisetteClientInfo
   /** Which shape a sign-in through this server takes; see `SignInShape`. */
   readonly shape: SignInShape
+  /** The claim this server is signing in as, after `claimFits` had its say. */
+  readonly claim: AnisetteClaim
   /** Kept because the 2FA pages are the only ones that send `X-Apple-I-MD-RINFO`. */
   routingInfo = "0"
   /** The slot `selectIdentity` chose this server's identity under, for a session to record. */
@@ -440,18 +475,19 @@ export class AnisetteServer implements HeaderSource {
   private cachedAt = 0
   private minting: Promise<HeaderMap> | null = null
 
-  private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity, shape: SignInShape) {
+  private constructor(url: string, clientInfo: AnisetteClientInfo, identity: AnisetteIdentity, shape: SignInShape, claim: AnisetteClaim) {
     this.url = url.replace(/\/+$/, "")
     this.clientInfo = clientInfo
     this.identity = identity
     this.shape = shape
+    this.claim = claim
   }
 
   /**
    * Detect the protocol and prepare an identity. v3 answers `/v3/client_info`; a v1 server
    * answers `/` with headers instead, which this port does not implement.
    */
-  static async connect(server: string, identity?: AnisetteIdentity): Promise<AnisetteServer> {
+  static async connect(server: string, identity?: AnisetteIdentity, claim: AnisetteClaim = "advertised"): Promise<AnisetteServer> {
     const url = server.replace(/\/+$/, "")
     const res = await send({ method: "GET", url: `${url}/v3/client_info`, timeoutSeconds: 15, label: "anisette client_info" })
     if (res.status !== 200) throw new AppleHttpError(res.status, `${url}/v3/client_info`)
@@ -462,7 +498,11 @@ export class AnisetteServer implements HeaderSource {
     }
     const shape = signInShape(url)
     const advertised = clientInfoToUse({ clientInfo: payload.client_info, userAgent: payload.user_agent }, shape)
-    return new AnisetteServer(url, advertised, identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) }, shape)
+    // A claim only applies where it fits: a Mac cannot be claimed through a server whose own
+    // description is a Windows PC, since the identity behind it was made on another library.
+    const wanted = claimFits(advertised, claim, shape) ? claim : "advertised"
+    const info = claimClientInfo(advertised, wanted)
+    return new AnisetteServer(url, info, identity ?? { identifier: randomBytes(16), adiPb: new Uint8Array(0) }, shape, wanted)
   }
 
   get deviceId(): string {
@@ -627,13 +667,54 @@ export class AnisetteServer implements HeaderSource {
  * keeps, so a later sign-in does not re-provision. The identities themselves live under
  * their own keys as XML plists of `keychain_identifier` + `adi_pb`.
  */
+/**
+ * The identities stored on this device, by route.
+ *
+ * A route is one server and one claim (`host|claim`), because an identity is provisioned under the
+ * description it signs in with: a server that starts advertising something else is a different
+ * route, and needs an identity made for it rather than one Apple will answer -45061 about.
+ */
 export interface AnisetteSlotTable {
-  servers: Record<string, string>
+  /** `host|claim` → the identity that answered for it. */
+  routes: Record<string, string>
+  /** `host|claim` → the host that last answered for it (BariStore's `via`). */
+  via: Record<string, string>
   used: Record<string, number>
+  /** The older index, server URL → identity. Read for an install that predates routes. */
+  servers: Record<string, string>
 }
 
 export const ANISETTE_LEGACY_IDENTITY_KEY = "anisette_state"
 export const ANISETTE_SLOTS_KEY = "anisette_slots.json"
+export const ANISETTE_CLAIMS_KEY = "anisette_claims.json"
+
+/**
+ * One server and the claim it signs in as, as a key: the host and the first 8 hex of the claim's
+ * SHA-256 (BariStore names its files the same way).
+ */
+export function routeKeyOf(server: string, clientInfo: string): string {
+  return `${hostOf(server)}|${toHex(sha256(utf8(clientInfo))).slice(0, 8)}`
+}
+
+/** The claim half of a route key. */
+export function claimOfRoute(route: string): string {
+  const at = route.lastIndexOf("|")
+  return at === -1 ? "" : route.slice(at + 1)
+}
+
+/** The identity recorded for a route, falling back to the older per-server index. */
+function recordedIdentity(slots: AnisetteSlotTable, server: string, route: string): string | undefined {
+  return slots.routes[route] ?? slots.servers[server]
+}
+
+/** Identity keys recorded under the same claim through other servers, most recently used first. */
+function sameClaimKeys(slots: AnisetteSlotTable, route: string): string[] {
+  const claim = claimOfRoute(route)
+  return Object.keys(slots.routes)
+    .filter(other => claimOfRoute(other) === claim && other !== route)
+    .sort((a, b) => (slots.used[slots.routes[b]] ?? 0) - (slots.used[slots.routes[a]] ?? 0))
+    .map(other => slots.routes[other])
+}
 
 /** Where a sign-in gets its headers from, plus the identity the resulting token belongs to. */
 export interface AnisetteIdentityRef {
@@ -668,10 +749,12 @@ export class AnisetteStore {
 
   static loadSlots(): AnisetteSlotTable {
     const saved = Storage.get<AnisetteSlotTable>(ANISETTE_SLOTS_KEY)
-    if (saved === null || typeof saved !== "object") return { servers: {}, used: {} }
+    if (saved === null || typeof saved !== "object") return { routes: {}, via: {}, used: {}, servers: {} }
     return {
-      servers: { ...(saved.servers ?? {}) },
+      routes: { ...(saved.routes ?? {}) },
+      via: { ...(saved.via ?? {}) },
       used: { ...(saved.used ?? {}) },
+      servers: { ...(saved.servers ?? {}) },
     }
   }
 
@@ -687,7 +770,11 @@ export class AnisetteStore {
     }
   }
 
-  static remember(slots: AnisetteSlotTable, server: string, key: string): void {
+  static remember(slots: AnisetteSlotTable, server: string, key: string, route = ""): void {
+    if (route !== "") {
+      slots.routes[route] = key
+      slots.via[route] = hostOf(server)
+    }
     slots.servers[server] = key
     slots.used[key] = Math.floor(Date.now() / 1000)
     this.saveSlots(slots)
@@ -719,13 +806,15 @@ export function saveAnisettePick(url: string): void {
 }
 
 /**
- * Pick the identity a server should use: the one it took last time, else a stored one it
- * accepts, else a newly provisioned one — which is verified with `get_headers` before it is
- * kept, so a server that cannot use what it provisioned leaves nothing behind.
+ * Pick the identity a server should use for the claim it is signing in as: the one recorded for
+ * that route (`host|claim`), else one recorded under the same claim through another server — a
+ * server on the same ADI library answers for an identity another one provisioned — else a stored
+ * one it accepts, else a newly provisioned one. A new one is verified with `get_headers` before it
+ * is kept, so a server that cannot use what it provisioned leaves nothing behind.
  *
  * With `rejected`, the server has just refused the identity in use as not provisioned with it
- * (-45061), and that one is left out of the pick: the same server is asked once more with
- * another of the stored identities, or with a new one.
+ * (-45061) — or Apple refused it (-22410 and its relatives) — and that one is left out of the pick:
+ * the same server is asked once more with another stored identity, or with a new one.
  *
  * `preferred` is an identity a saved session says the token belongs to. It is tried first: the
  * table is only a hint about which identity a server takes, while the session knows. When it is
@@ -741,23 +830,25 @@ export async function selectIdentity(
   preferred = "",
 ): Promise<AnisetteIdentityRef> {
   const slots = store.loadSlots()
+  const route = routeKeyOf(server.url, server.clientInfo.clientInfo)
   const skip = new Set<string>()
   if (rejected) {
-    const refused = server.slotKey !== "" ? server.slotKey : slots.servers[server.url]
+    const refused = server.slotKey !== "" ? server.slotKey : recordedIdentity(slots, server.url, route)
     if (refused !== undefined) {
-      if (slots.servers[server.url] === refused) delete slots.servers[server.url]
+      if (slots.routes[route] === refused) delete slots.routes[route]
       skip.add(refused)
     }
     server.identity = { identifier: randomBytes(16), adiPb: new Uint8Array(0) }
   }
-  const remembered = skip.has(slots.servers[server.url] ?? "") ? undefined : slots.servers[server.url]
+  const current = recordedIdentity(slots, server.url, route)
+  const remembered = skip.has(current ?? "") ? undefined : current
   if (preferred !== "" && !skip.has(preferred)) {
     const identity = store.loadIdentity(preferred)
     if (identity !== null) {
       server.identity = identity
       try {
         await server.headers()
-        store.remember(slots, server.url, preferred)
+        store.remember(slots, server.url, preferred, route)
         server.slotKey = preferred
         return { server: server.url, identityKey: preferred }
       } catch (error) {
@@ -780,6 +871,24 @@ export async function selectIdentity(
     }
   }
 
+  // Identities made under this same claim through another server: the ones that work with the
+  // library this claim belongs to, tried before the rest of the pile.
+  for (const key of sameClaimKeys(slots, route)) {
+    if (skip.has(key)) continue
+    const identity = store.loadIdentity(key)
+    if (identity === null) continue
+    server.identity = identity
+    try {
+      await server.headers()
+      store.remember(slots, server.url, key, route)
+      server.slotKey = key
+      return { server: server.url, identityKey: key }
+    } catch (error) {
+      if (!(error instanceof AnisetteNotProvisionedError)) throw error
+      skip.add(key)
+    }
+  }
+
   const keys = Object.keys(slots.used).sort((a, b) => slots.used[b] - slots.used[a])
   if (keys.indexOf(ANISETTE_LEGACY_IDENTITY_KEY) === -1) keys.push(ANISETTE_LEGACY_IDENTITY_KEY)
   for (const key of keys) {
@@ -789,7 +898,7 @@ export async function selectIdentity(
     server.identity = identity
     try {
       await server.headers()
-      store.remember(slots, server.url, key)
+      store.remember(slots, server.url, key, route)
       server.slotKey = key
       return { server: server.url, identityKey: key }
     } catch (error) {
@@ -802,7 +911,25 @@ export async function selectIdentity(
   await server.headers()
   const key = store.nextIdentityKey(slots)
   store.saveIdentity(key, server.identity)
-  store.remember(slots, server.url, key)
+  store.remember(slots, server.url, key, route)
   server.slotKey = key
   return { server: server.url, identityKey: key }
+}
+
+/**
+ * The claim that signed in last through a host, which the next sign-in tries first (BariStore saves
+ * the route and moves its claim to the front).
+ */
+export function rememberedClaim(server: string): AnisetteClaim | null {
+  const saved = Storage.get<Record<string, string>>(ANISETTE_CLAIMS_KEY)
+  if (saved === null || typeof saved !== "object") return null
+  const value = saved[hostOf(server)]
+  return value === "advertised" || value === "current-mac" ? value : null
+}
+
+export function saveClaim(server: string, claim: AnisetteClaim): void {
+  const saved = Storage.get<Record<string, string>>(ANISETTE_CLAIMS_KEY)
+  const table = saved !== null && typeof saved === "object" ? { ...saved } : {}
+  table[hostOf(server)] = claim
+  Storage.set(ANISETTE_CLAIMS_KEY, table)
 }

@@ -8,16 +8,17 @@ import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
   AnisetteNotProvisionedError, AnisetteServer, AppleHttpError, AppleRefusals, GSA_CLIENT_INFO, GSA_USER_AGENT,
-  GrandSlam, GrandSlamError, PortalClient, PortalError, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, clearSession,
+  GrandSlam, GrandSlamError, PortalClient, PortalError, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, claimFits, clearSession,
   ensureSigningIdentity, fetchAnisetteServers, fetchUrlBag, isCredentialRejection, isSessionUsable,
-  importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, saveAnisettePick, saveSession, savedAnisettePick,
+  importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, rememberedClaim, saveAnisettePick, saveClaim,
+  saveSession, savedAnisettePick,
   selectIdentity, sideconfBytes,
   localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   signInForDeveloperToken, verdictFor, outcomeOf, recordSignIn,
   AccountLockedError, CodeAttemptsExhaustedError, NoCodeError, SignInExpiredError, SmsNotSentError,
-  type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
+  type AnisetteClaim, type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
@@ -1559,16 +1560,17 @@ function localAnisetteCandidates(): string[] {
   return localAnisetteIsRunning() ? [localAnisetteUrl()] : []
 }
 
-/** Connect to one anisette server, and bring up an identity it accepts. */
+/** Connect to one anisette server, and bring up an identity it accepts for `claim`. */
 async function connectAnisette(
   ctx: { say: EngineContext["say"] },
   bag: Record<string, string>,
   provisioning: ProvisioningUrls,
   url: string,
   identityKey = "",
+  claim: AnisetteClaim = "advertised",
 ): Promise<AnisetteServer> {
   ctx.say("signin.connectingAnisette", { server: url })
-  const server = await AnisetteServer.connect(url)
+  const server = await AnisetteServer.connect(url, undefined, claim)
   await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, false, identityKey)
   return server
 }
@@ -2314,15 +2316,20 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     for (const [index, url] of candidates.entries()) {
       if (refusals.rulesOut(url)) continue
 
+      // The claim that worked through this host last time goes first (BariStore saves the route),
+      // and the server itself ignores it when it does not fit.
+      let claim: AnisetteClaim = rememberedClaim(url) ?? "advertised"
+      let switchedClaim = false
       let server: AnisetteServer
       try {
-        server = await connectAnisette(ctx, bag, provisioning, url)
+        server = await connectAnisette(ctx, bag, provisioning, url, "", claim)
       } catch (error) {
         lastAnisetteError = textOf(error)
         ctx.say("signin.anisetteFailed", { server: url, message: lastAnisetteError }, "warn")
         recordSignIn("anisette", outcomeOf(error), url)
         continue
       }
+      claim = server.claim
 
       ctx.say("signin.signingIn")
       // The identity in use is picked once more when the server refuses it as not provisioned with
@@ -2334,6 +2341,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           // dialog's small print, and the title is what the person is reading anyway.
           token = await signInForDeveloperToken(email, password, askCode, server, bag)
           anisette = server
+          saveClaim(url, claim)
           break
         } catch (error) {
           // A cancelled prompt is not the server's fault.
@@ -2362,6 +2370,25 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           ctx.say("signin.attemptFailed", { server: url, message: textOf(error) }, "warn")
           if (isAppleRateLimit(error)) throw new StepError("signin.rateLimited")
           if (error instanceof AppleHttpError && error.status === 503) {
+            // A 503 is Apple's edge refusing the client claimed, not the server: the same server is
+            // asked once more as the other claim, which is what BariStore's two claims are for.
+            const other: AnisetteClaim = claim === "advertised" ? "current-mac" : "advertised"
+            if (!switchedClaim && claimFits(server.clientInfo, other, server.shape)) {
+              switchedClaim = true
+              try {
+                const swapped = await connectAnisette(ctx, bag, provisioning, url, "", other)
+                if (swapped.claim === other) {
+                  ctx.say("signin.claimSwitch", { server: url })
+                  server = swapped
+                  claim = other
+                  pick = 0
+                  continue
+                }
+              } catch (switchError) {
+                lastAnisetteError = textOf(switchError)
+                recordSignIn("anisette", outcomeOf(switchError), url)
+              }
+            }
             refusals.record(url)
             if (refusals.endsSignIn(candidates.slice(index + 1))) {
               throw new StepError("signin.appleRefused", { message: error.message })

@@ -2,7 +2,7 @@
 import { Bytes, concat, fromUtf8, toBase64, utf8 } from "../util"
 import { PlistDict, PlistValue, str } from "../util"
 import { SRPClient, SRP_GROUP_2048, applePasswordKey, hashWith } from "../util"
-import { AnisetteServer, type SignInShape } from "./anisette"
+import { AnisetteServer, GSA_MAC_CLIENT_INFO, type SignInShape } from "./anisette"
 import {
   AppleHttpError, AppleRequest, AppleResponse, GrandSlamError, HeaderMap, HeaderSource,
   bodyExcerpt, checkGrandSlamStatus, dictField, grandSlamResponse, intField, bytesField, parseBarePlist,
@@ -17,9 +17,6 @@ export const GSA_2FA_ROOT = "https://gsa.apple.com/auth"
 export const XCODE_VERSION = "14.2 (14C18)"
 export const APP_INFO = "com.apple.gs.xcode.auth"
 export const XCODE_AUTH_APP = "com.apple.gs.xcode.auth"
-/** What the URL-bag lookup and the /auth pages fall back to. The system must read `Mac OS X`:
- *  written `macOS`, Apple's edge answers every request with 503, whatever the version (2026-12-15). */
-export const GSA_MAC_CLIENT_INFO = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 
 /** The app the TestFlight shape signs in as; see `SignInShape`. */
 const TESTFLIGHT_APP_NAME = "TestFlight"
@@ -1086,4 +1083,4 @@ export async function signInForDeveloperToken(
   return withStage("while exchanging the developer token", () => grandSlam.appTokens(result.session, XCODE_AUTH_APP))
 }
 
-export { GrandSlamError, xmlBytes }
+export { GrandSlamError, GSA_MAC_CLIENT_INFO, xmlBytes }
