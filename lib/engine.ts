@@ -1635,13 +1635,17 @@ function isAccountLocked(error: unknown): boolean {
 }
 
 /**
- * Apple's two answers that mean the machine identity itself has gone bad: -22410 ("could not be
- * completed") and -45061 (this identity was provisioned with another ADI library). A new identity
- * through the same server is the fix for both, and more codes or another password are not.
+ * Apple's answers that mean the machine identity itself is the problem: -22410 ("could not be
+ * completed"), -45061 (provisioned with another ADI library), -80045 / -80046 (an Android-library
+ * identity, which Apple refuses at the token request), and -23782 (the old Mac a macOS-library
+ * server names). A new identity through the same server is the fix; more codes, another password
+ * or another server are not.
  */
+const STALE_IDENTITY_CODES = [-22410, -45061, -80045, -80046, -23782]
+
 export function isStaleAnisette(error: unknown): boolean {
   if (error instanceof AnisetteNotProvisionedError) return true
-  if (error instanceof GrandSlamError) return error.code === -22410 || error.code === -45061
+  if (error instanceof GrandSlamError) return STALE_IDENTITY_CODES.includes(error.code)
   return false
 }
 
@@ -2336,7 +2340,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           if (error instanceof StepError) throw error
           recordSignIn("attempt", outcomeOf(error), url)
           if (isStaleAnisette(error) && pick === 1) {
-            ctx.say(error instanceof AnisetteNotProvisionedError ? "signin.anisetteRepick" : "signin.anisetteReset", { server: url }, "warn")
+            ctx.say(error instanceof AnisetteNotProvisionedError ? "signin.anisetteRepick" : "signin.anisetteReset",
+              { server: url, code: outcomeOf(error) }, "warn")
             recordSignIn("anisette reset", outcomeOf(error), url)
             await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
             continue
