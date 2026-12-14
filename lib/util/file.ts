@@ -72,7 +72,7 @@ export interface FileRange {
   inflate?: { size: number, crc: number }
 }
 
-export function deliveredLength(range: FileRange): number {
+function deliveredLength(range: FileRange): number {
   return range.inflate?.size ?? range.length
 }
 
@@ -80,7 +80,7 @@ export function rangesLength(ranges: FileRange[]): number {
   return ranges.reduce((sum, range) => sum + deliveredLength(range), 0)
 }
 
-export function rangesInflate(ranges: FileRange[]): boolean {
+function rangesInflate(ranges: FileRange[]): boolean {
   return ranges.some(range => range.inflate !== undefined)
 }
 

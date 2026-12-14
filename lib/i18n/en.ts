@@ -467,7 +467,7 @@ export const en = {
   "install.phase.uploadRate": "Uploading {done} / {total} MB · {speed} MB/s · {eta} left",
   "install.phase.withUpload": "{task} · {done} / {total} MB up",
   "install.phase.device": "Installing on the device · {percent}%",
-  "install.phase.staging": "The device is unpacking the archive…",
+  "install.phase.staging": "The device is preparing the app…",
   "duration.seconds": "{seconds}s",
   "duration.minutes": "{minutes}m {seconds}s",
 

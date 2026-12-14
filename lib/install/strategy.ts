@@ -2,7 +2,7 @@ import type { ContentsShape } from "./contents"
 
 export type DeliveryKind = "archive" | "folder"
 
-export const FOLDER_FILES_PER_GB = 1500
+const FOLDER_FILES_PER_GB = 1500
 
 const GB = 1e9
 

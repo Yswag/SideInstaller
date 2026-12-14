@@ -6,4 +6,4 @@ export {
   deliverApp, prepareBundle,
   type Delivered, type DeliveryHandlers, type DeliveryOptions, type DeliveryRetry, type PreparedBundle, type PreparedKind,
 } from "./deliver"
-export { chooseDelivery, FOLDER_FILES_PER_GB, type DeliveryKind } from "./strategy"
+export { chooseDelivery, type DeliveryKind } from "./strategy"

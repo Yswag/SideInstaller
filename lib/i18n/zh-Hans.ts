@@ -440,7 +440,7 @@ export const zhHans: Catalog = {
   "install.phase.uploadRate": "上传 {done} / {total} MB · {speed} MB/s · 约 {eta}",
   "install.phase.withUpload": "{task} · 已上传 {done} / {total} MB",
   "install.phase.device": "设备端安装 · {percent}%",
-  "install.phase.staging": "设备正在解开安装包…",
+  "install.phase.staging": "手机正在准备安装…",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",
 

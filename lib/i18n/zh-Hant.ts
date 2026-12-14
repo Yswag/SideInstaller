@@ -440,7 +440,7 @@ export const zhHant: Catalog = {
   "install.phase.uploadRate": "上傳 {done} / {total} MB · {speed} MB/s · 約 {eta}",
   "install.phase.withUpload": "{task} · 已上傳 {done} / {total} MB",
   "install.phase.device": "手機端安裝 · {percent}%",
-  "install.phase.staging": "手機正在解開安裝檔…",
+  "install.phase.staging": "手機正在準備安裝…",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",
 

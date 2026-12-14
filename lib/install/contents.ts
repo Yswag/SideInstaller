@@ -35,7 +35,7 @@ function bundlePrefix(bundleName: string): string {
   return `Payload/${bundleName}/`
 }
 
-export function archivedPaths(entries: ZipEntry[], bundleName: string): ZipEntry[] {
+function archivedPaths(entries: ZipEntry[], bundleName: string): ZipEntry[] {
   const prefix = bundlePrefix(bundleName)
   return entries.filter(entry => entry.type === "file" && entry.path.startsWith(prefix))
 }
