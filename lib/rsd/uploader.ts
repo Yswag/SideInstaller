@@ -35,14 +35,14 @@ export interface BundleUploader {
   close(): Promise<void>
 }
 
-function treeTotal(tree: UploadTree): number {
+export function treeBytes(tree: UploadTree): number {
   return tree.files.reduce((sum, file) => sum + rangesLength(file.ranges), 0)
 }
 
 async function uploadTreeInOrder(
   uploader: Pick<BundleUploader, "makeDirectory" | "uploadRanges">, tree: UploadTree, onBytes: (sent: number, total: number) => void,
 ): Promise<UploadedTree> {
-  const total = treeTotal(tree)
+  const total = treeBytes(tree)
   for (const directory of tree.directories) await uploader.makeDirectory(directory)
   let done = 0
   for (const file of tree.files) {
@@ -147,7 +147,7 @@ export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleU
     }
   }
   const uploadTree = async (tree: UploadTree, onBytes: (sent: number, total: number) => void): Promise<UploadedTree> => {
-    const total = treeTotal(tree)
+    const total = treeBytes(tree)
     let finished = false
     let completed = 0
     let reported = 0
