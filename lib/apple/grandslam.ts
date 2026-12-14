@@ -596,6 +596,35 @@ export class GrandSlam {
   }
 
   /**
+   * Ask Apple to put a code on one of the account's numbers.
+   *
+   * `PUT /auth/verify/phone` with `{"phoneNumber":{"id":n},"mode":"sms"|"voice"}`; `voice` makes
+   * Apple call and read the code out. The id is not always 1 (xtool #424): a 412 names the number
+   * Apple has, so the request is made again once with that one. The id that took it comes back, so
+   * the code is checked against the same number it went to.
+   */
+  async requestPhoneCode(session: SignInSession, id: number, callsOnly: boolean): Promise<PhoneCodeAsked> {
+    const url = `${GSA_2FA_ROOT}/verify/phone`
+    let number = id
+    for (let retried = false; ; retried = true) {
+      const res = await this.authRequest("PUT", url, this.identityHeaders(session), {
+        json: { phoneNumber: { id: number }, mode: callsOnly ? "voice" : "sms" },
+        retry: false,
+      })
+      const answer = readPhoneAnswer(res.status, fromUtf8(res.body))
+      if (answer.kind === "other number" && !retried && answer.id !== number) {
+        number = answer.id
+        continue
+      }
+      return {
+        answer: answer.kind === "other number" ? { kind: "sent" } : answer,
+        id: number,
+        callsOnly,
+      }
+    }
+  }
+
+  /**
    * Ask Apple to send a code by SMS.
    *
    * The page is the bag's `secondaryAuth` — the URL Apple hands out for exactly this — and it names
@@ -609,12 +638,15 @@ export class GrandSlam {
     return readSmsAnswer(res.status, fromUtf8(res.body))
   }
 
-  /** Hand the SMS code back. Phone 1, mode sms — the shape both references post. */
-  async submitSmsCode(session: SignInSession, code: string): Promise<void> {
+  /** Hand the SMS code back for the number it went to. */
+  async submitSmsCode(session: SignInSession, code: string, id = 1, callsOnly = false): Promise<void> {
     const url = `${GSA_2FA_ROOT}/verify/phone/securitycode`
     const res = await this.authRequest(
       "POST", url, this.identityHeaders(session),
-      { json: { securityCode: { code }, phoneNumber: { id: 1 }, mode: "sms" }, plist: false },
+      {
+        json: { securityCode: { code }, phoneNumber: { id }, mode: callsOnly ? "voice" : "sms" },
+        plist: false,
+      },
     )
     if (res.status >= 400) throw twoFactorError(res.status, res, "Apple rejected the SMS code", url)
   }
@@ -637,6 +669,59 @@ const ACCOUNT_LOCKED = -20209
 const SMS_TOO_MANY = [-22979, -22981]
 
 export class SmsNotSentError extends Error {}
+
+/** What asking for a code on one of the account's numbers came to, and which number took it. */
+export interface PhoneCodeAsked {
+  answer: SmsSent
+  /** The id Apple accepted — not always the one asked for. */
+  id: number
+  callsOnly: boolean
+}
+
+/**
+ * Apple's answer to `PUT /verify/phone`: a code on its way, why it isn't — or, on a 412, the number
+ * Apple has instead, which the caller retries once with.
+ */
+export type PhoneAnswer = SmsSent | { kind: "other number", id: number }
+
+/** Apple's first `serviceErrors` entry, as (code, words). */
+function serviceErrorOf(text: string): { code: number, said: string } | null {
+  let answer: any
+  try {
+    answer = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const first = answer?.serviceErrors?.[0]
+  if (first === null || typeof first !== "object") return null
+  const said = [first.title, first.message]
+    .filter((part: unknown) => typeof part === "string" && part !== "")
+    .join(" — ")
+  return { code: Number(first.code), said }
+}
+
+export function readPhoneAnswer(status: number, text: string): PhoneAnswer {
+  if (status >= 200 && status < 300) return { kind: "sent" }
+  const error = serviceErrorOf(text)
+  if (error?.code === ACCOUNT_LOCKED) {
+    return { kind: "locked", reason: error.said === "" ? `Apple locked this Apple Account (${ACCOUNT_LOCKED})` : error.said }
+  }
+  if (error !== null && SMS_TOO_MANY.includes(error.code)) {
+    return {
+      kind: "last code",
+      reason: error.said === "" ? "Apple won't send another code just now; the last one it sent still works." : error.said,
+    }
+  }
+  if (status === 412) {
+    // "Not that number": the body lists the one Apple has. With none named, the code went out.
+    const theirs = readAccountWays(text)?.numbers[0]
+    return theirs === undefined ? { kind: "sent" } : { kind: "other number", id: theirs.id }
+  }
+  if (error !== null) {
+    return { kind: "not sent", reason: error.said === "" ? `Apple answered HTTP ${status}` : error.said }
+  }
+  return { kind: "not sent", reason: `Apple didn't send the code (HTTP ${status}).` }
+}
 
 /** Apple says a code cannot arrive anywhere: no trusted number and no trusted device. */
 export class NoCodeError extends Error {}
@@ -887,16 +972,16 @@ export class AppleAccount {
             throw new NoCodeError("this Apple ID has no trusted phone number and no Apple device to send a code to")
           }
           if (attempt.step === "sms-2fa") {
-            await this.clearSmsSecondFactor(attempt.session, askCode)
+            await this.clearSmsSecondFactor(attempt.session, askCode, "", ways)
           } else if (ways?.noTrustedDevices === true) {
             // Apple says the account has no trusted device, so the push it just asked for cannot
             // go anywhere. Asking for it anyway only buys a round trip and a failed push.
-            await this.clearSmsSecondFactor(attempt.session, askCode, "Apple says this account has no trusted device.")
+            await this.clearSmsSecondFactor(attempt.session, askCode, "Apple says this account has no trusted device.", ways)
           } else {
             const pushed = await this.clearDeviceSecondFactor(attempt.session, attempt.step === "device-2fa", askCode)
             // The push didn't go out: a text to one of the account's numbers may still get through,
             // and the person is better served by a code box than by "couldn't send the code".
-            if (pushed !== null) await this.clearSmsSecondFactor(attempt.session, askCode, pushed)
+            if (pushed !== null) await this.clearSmsSecondFactor(attempt.session, askCode, pushed, ways)
           }
         } else if (attempt.session.pet !== null) {
           return attempt
@@ -956,13 +1041,33 @@ export class AppleAccount {
     return null
   }
 
-  /** Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979. */
-  private async clearSmsSecondFactor(session: SignInSession, askCode: AskCode, first = ""): Promise<void> {
-    const answer = await this.grandSlam.requestSmsCode(session)
-    if (answer.kind === "locked") throw new AccountLockedError(answer.reason)
-    if (answer.kind === "not sent") throw new SmsNotSentError(answer.reason)
-    const reason = [first, answer.kind === "last code" ? answer.reason : ""].filter(part => part !== "").join(" ")
-    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code), reason)
+  /**
+   * Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979.
+   *
+   * With the account's numbers in hand (from `accountWays`) the code goes to the first that takes a
+   * text, by `PUT /verify/phone`, and Apple's 412 names the number to use when ours is not the one
+   * it has. Without them the bag's `secondaryAuth` page still works, from phone 1.
+   */
+  private async clearSmsSecondFactor(
+    session: SignInSession, askCode: AskCode, first = "", ways: AccountWays | null = null,
+  ): Promise<void> {
+    const number = ways === null ? undefined : (ways.numbers.find(entry => !entry.callsOnly) ?? ways.numbers[0])
+    let reason = first
+    let submit: (code: string) => Promise<void>
+    if (number === undefined) {
+      const answer = await this.grandSlam.requestSmsCode(session)
+      if (answer.kind === "locked") throw new AccountLockedError(answer.reason)
+      if (answer.kind === "not sent") throw new SmsNotSentError(answer.reason)
+      if (answer.kind === "last code") reason = [first, answer.reason].filter(part => part !== "").join(" ")
+      submit = code => this.grandSlam.submitSmsCode(session, code)
+    } else {
+      const asked = await this.grandSlam.requestPhoneCode(session, number.id, number.callsOnly)
+      if (asked.answer.kind === "locked") throw new AccountLockedError(asked.answer.reason)
+      if (asked.answer.kind === "not sent") throw new SmsNotSentError(asked.answer.reason)
+      if (asked.answer.kind === "last code") reason = [first, asked.answer.reason].filter(part => part !== "").join(" ")
+      submit = code => this.grandSlam.submitSmsCode(session, code, asked.id, asked.callsOnly)
+    }
+    await this.askCodeUntilAccepted(askCode, submit, reason)
   }
 }
 
