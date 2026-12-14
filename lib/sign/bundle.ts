@@ -27,14 +27,16 @@ import {
 } from "./provisioning"
 
 /**
- * The two directories whose children are nested code bundles.
+ * The directories whose children are nested code bundles.
  *
- * The rule is the reference implementation's (`isideload`'s `bundle.rs`): app extensions live under
- * `PlugIns/` and frameworks under `Frameworks/`, and nothing else is a nested bundle. A `.bundle`
- * full of resources is not one, whatever it is named: Apple seals its files with the host's
- * envelope, and there is nothing inside it to sign anyway.
+ * App extensions live under `PlugIns/`, ExtensionKit extensions under `Extensions/`, and frameworks
+ * under `Frameworks/`; nothing else is a nested bundle. The reference implementation (`isideload`'s
+ * `bundle.rs`) knows only the first and last, so an app shipping an ExtensionKit extension keeps that
+ * extension's original identifier and the device refuses the install. A `.bundle` full of resources
+ * is not one, whatever it is named: Apple seals its files with the host's envelope, and there is
+ * nothing inside it to sign anyway.
  */
-export const CODE_BUNDLE_PARENTS = ["PlugIns", "Frameworks"]
+export const CODE_BUNDLE_PARENTS = ["PlugIns", "Extensions", "Frameworks"]
 
 export class BundleError extends Error {
   constructor(message: string) {
@@ -90,9 +92,8 @@ export function rewriteBundleIdentifier(info: PlistDict, identifier: string): Pl
 /**
  * Whether a directory is a nested code bundle this signer descends into.
  *
- * `parent` names the directory holding it — only a direct child of `PlugIns/` or `Frameworks/`
- * qualifies — and it has to carry an `Info.plist` to be a bundle at all. Those are the reference
- * implementation's own two filters. Anything else is walked like an ordinary directory, so its files
+ * `parent` names the directory holding it — only a direct child of one of `CODE_BUNDLE_PARENTS`
+ * qualifies — and it has to carry an `Info.plist` to be a bundle at all. Anything else is walked like an ordinary directory, so its files
  * end up sealed by the host's envelope.
  */
 function isCodeBundle(parent: string, path: string): boolean {
@@ -122,8 +123,8 @@ export interface BundleLayout {
  * first and seals each of their files, re-rooted under this bundle, into this bundle's envelope, so
  * listing their files here as well would seal every one of them twice.
  *
- * Only the children of `PlugIns/` and `Frameworks/` count as nested — anything else is walked like
- * an ordinary directory, so its files are sealed by the host's envelope.
+ * Only the children of `CODE_BUNDLE_PARENTS` count as nested — anything else is walked like an
+ * ordinary directory, so its files are sealed by the host's envelope.
  */
 export interface BundleResources {
   resources: string[]
