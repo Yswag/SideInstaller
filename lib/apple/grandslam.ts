@@ -412,17 +412,7 @@ export class GrandSlam {
   url(key: string): string {
     const value = this.bag[key]
     if (value === undefined) throw new Error(`Apple's URL bag has no '${key}' entry`)
-    return this.endpoint(value)
-  }
-
-  /**
-   * Where a request actually goes. The bag hands out `gsa.apple.com`, which is the host the Xcode
-   * shape talks to; the TestFlight shape is answered on `gsd.apple.com` — the other host the
-   * desktop tool's own list allows — and `gsa` answers that shape with its 503 page.
-   */
-  private endpoint(url: string): string {
-    if (this.anisette.shape !== "testflight") return url
-    return url.replace("//gsa.apple.com/", "//gsd.apple.com/")
+    return value
   }
 
   baseHeaders(plist = true): HeaderMap {

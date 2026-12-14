@@ -1549,15 +1549,14 @@ async function loadAnisetteServers(ctx: { say: EngineContext["say"] }): Promise<
  * the only one that cannot be somebody else's to take down, and the machine it runs is the one
  * the working desktop tool provisions with. A failure here is not fatal — the list behind it is.
  */
-async function localAnisetteFirst(ctx: { say: EngineContext["say"] }): Promise<string[]> {
-  if (localAnisetteIsRunning()) return [localAnisetteUrl()]
-  try {
-    const url = await startLocalAnisette()
-    return [url]
-  } catch (error) {
-    ctx.say("signin.anisetteLocalFailed", { message: error instanceof Error ? error.message : String(error) }, "warn")
-    return []
-  }
+/**
+ * The machine on this device, but only if something already brought it up (a saved session that
+ * names it). It is never started for a sign-in and sits last: Apple refuses an Android client at
+ * the edge (503) and this machine's ADI library is Android's, so it cannot get past the first step.
+ * It stays in the list for the day Apple takes Android again.
+ */
+function localAnisetteCandidates(): string[] {
+  return localAnisetteIsRunning() ? [localAnisetteUrl()] : []
 }
 
 /** Connect to one anisette server, and bring up an identity it accepts. */
@@ -2286,7 +2285,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
 
   try {
     const servers = await loadAnisetteServers(ctx)
-    const candidates = [...await localAnisetteFirst(ctx), ...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)]
+    const candidates = [...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers), ...localAnisetteCandidates()]
     const refusals = new AppleRefusals(servers)
     const askCode = async (prompt: CodePrompt): Promise<string> => {
       if (prompt.attempt > 0) ctx.say("signin.codeRetry", { reason: prompt.reason }, "warn")
