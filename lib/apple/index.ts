@@ -51,6 +51,10 @@ export type { AppGroup, AppId, CapabilityResult, DeveloperCertificate, Team } fr
 
 export { ensureSigningIdentity, loadOrCreateSigningKey, MACHINE_NAME } from "./identity"
 
+// --- what the sign-in got from Apple, in a file that holds no personal data ---------------------
+
+export { logHost, outcomeOf, recentSignInLines, recordSignIn, signInLogPath, trimLog } from "./diagnostics"
+
 // --- the session between runs ------------------------------------------------------------------
 
 export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } from "./session"

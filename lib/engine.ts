@@ -15,7 +15,7 @@ import {
   localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
-  signInForDeveloperToken, verdictFor,
+  signInForDeveloperToken, verdictFor, outcomeOf, recordSignIn,
   AccountLockedError, CodeAttemptsExhaustedError, SignInExpiredError,
   type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
@@ -2248,6 +2248,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
       if (client === null) return false
       const teams = await teamsOf(ctx, client)
       ctx.say("signin.verified", { teams: teams.length }, "ok")
+      recordSignIn("session", "reused", saved.anisette.server)
       return true
     } catch (error) {
       ctx.say("signin.staleSession", { message: error instanceof Error ? error.message : String(error) }, "warn")
@@ -2255,6 +2256,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
       // pays for the same refusal. 1102 and 2160 are the account refusing outright, which
       // signing in again cannot change either — so that session is kept.
       if (verdictFor(error) === "expired") clearSession(email)
+      recordSignIn("session", verdictFor(error) === "expired" ? "expired" : outcomeOf(error), saved.anisette.server)
       return false
     }
   }
@@ -2301,6 +2303,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
       } catch (error) {
         lastAnisetteError = textOf(error)
         ctx.say("signin.anisetteFailed", { server: url, message: lastAnisetteError }, "warn")
+        recordSignIn("anisette", outcomeOf(error), url)
         continue
       }
 
@@ -2318,6 +2321,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
         } catch (error) {
           // A cancelled prompt is not the server's fault.
           if (error instanceof StepError) throw error
+          recordSignIn("attempt", outcomeOf(error), url)
           if (error instanceof AnisetteNotProvisionedError && pick === 1) {
             ctx.say("signin.anisetteRepick", { server: url }, "warn")
             await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, true)
@@ -2365,6 +2369,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     ctx.say("signin.gotToken", { seconds: secondsLeft }, "ok")
     // The server that worked is the one later sign-ins start with (`AnisetteServer.candidates`).
     saveAnisettePick(anisette.url)
+    recordSignIn("sign-in", "ok", anisette.url)
 
     // Prove the token works before storing it: listTeams is the cheapest authenticated call and
     // it separates "token works" from "token expired" cleanly.
