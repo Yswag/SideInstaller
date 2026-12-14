@@ -245,7 +245,6 @@ export const zhHans: Catalog = {
   "install.signed": "已完成签名：{bundles} 个 bundle、{libraries} 个 dylib。",
   "install.connecting": "正在建立设备连接（{address}）…",
   "install.progress": "{phase}：{percent}%",
-  "install.repacked": "安装包已备妥（{megabytes} MB）。",
   "install.archiveFailed": "准备安装包失败（{message}），改用文件夹上传。",
   "install.installed": "{bundle} 安装完成（已上传 {files} 个文件）。",
   "install.delivery.uploaded": "上传完成（交付开始后 {seconds} s）。",
@@ -435,7 +434,6 @@ export const zhHans: Catalog = {
   "install.phase.withUpload": "{task} · 已上传 {done} / {total} MB",
   "install.phase.device": "设备端安装 · {percent}%",
   "install.phase.staging": "设备正在解开安装包…",
-  "install.phase.repacking": "正在准备安装包…",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",
 

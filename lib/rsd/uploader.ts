@@ -13,7 +13,8 @@ export interface BundleUploader {
   removeTree(remotePath: string): Promise<void>
   makeDirectory(remotePath: string): Promise<void>
   uploadFile(localPath: string, remotePath: string, onBytes: (sent: number) => void): Promise<number>
-  uploadRanges(ranges: FileRange[], remotePath: string, onBytes: (sent: number) => void): Promise<number>
+  uploadRanges(ranges: FileRange[], remotePath: string, onBytes: (sent: number) => void, options?: { append?: boolean }): Promise<number>
+  readonly appends: boolean
   close(): Promise<void>
 }
 
@@ -29,8 +30,8 @@ interface NativeAfc {
 }
 
 export function afcUploader(client: AfcClient): BundleUploader {
-  const write = async (chunks: Iterable<Bytes>, remotePath: string, onBytes: (sent: number) => void): Promise<number> => {
-    const handle = await client.open(remotePath, AFC_MODE.WrOnly)
+  const write = async (chunks: Iterable<Bytes>, remotePath: string, onBytes: (sent: number) => void, append = false): Promise<number> => {
+    const handle = await client.open(remotePath, append ? AFC_MODE.Append : AFC_MODE.WrOnly)
     let sent = 0
     try {
       for (const chunk of chunks) {
@@ -53,7 +54,8 @@ export function afcUploader(client: AfcClient): BundleUploader {
     removeTree: remotePath => client.removePathAndContents(remotePath),
     makeDirectory: remotePath => client.makeDir(remotePath),
     uploadFile: (localPath, remotePath, onBytes) => write(readFileChunks(localPath), remotePath, onBytes),
-    uploadRanges: (ranges, remotePath, onBytes) => write(readFileRanges(ranges), remotePath, onBytes),
+    uploadRanges: (ranges, remotePath, onBytes, options) => write(readFileRanges(ranges), remotePath, onBytes, options?.append === true),
+    appends: true,
     close: () => client.disconnect(),
   }
 }
@@ -114,8 +116,9 @@ export function lentAfcUploader(client: AfcClient, session: AfcSession): BundleU
     },
     uploadFile: (localPath, remotePath, onBytes) =>
       upload({ kind: "upload", path: remotePath, local: localPath, size: fileSize(localPath) }, onBytes),
-    uploadRanges: (ranges, remotePath, onBytes) =>
-      upload({ kind: "upload", path: remotePath, parts: ranges, size: rangesLength(ranges) }, onBytes),
+    uploadRanges: (ranges, remotePath, onBytes, options) =>
+      upload({ kind: "upload", path: remotePath, parts: ranges, size: rangesLength(ranges), append: options?.append === true }, onBytes),
+    appends: true,
     close: async () => {
       try {
         client.continueFrom(await session.end())
@@ -182,7 +185,9 @@ function nativeAfcUploader(service: NativeServiceSession, afc: NativeAfc): Bundl
     removeTree,
     makeDirectory: remotePath => afc.makeDirectory(remotePath),
     uploadFile,
-    uploadRanges: async (ranges, remotePath, onBytes) => {
+    appends: false,
+    uploadRanges: async (ranges, remotePath, onBytes, options) => {
+      if (options?.append === true) throw new Error("afc: the native connection cannot append to a file")
       const joined = `${temporaryRoot()}/joined-${Date.now()}.bin`
       try {
         writeFileRanges(ranges, joined)

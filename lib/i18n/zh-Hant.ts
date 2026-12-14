@@ -245,7 +245,6 @@ export const zhHant: Catalog = {
   "install.signed": "已簽署 {bundles} 個 bundle、{libraries} 支 dylib。",
   "install.connecting": "正在開啟裝置連線（{address}）…",
   "install.progress": "{phase}：{percent}%",
-  "install.repacked": "安裝檔已備妥（{megabytes} MB）。",
   "install.archiveFailed": "準備安裝檔失敗（{message}），改用資料夾上傳。",
   "install.installed": "{bundle} 已安裝（上傳 {files} 個檔案）。",
   "install.delivery.uploaded": "上傳完成（交付開始後 {seconds} s）。",
@@ -435,7 +434,6 @@ export const zhHant: Catalog = {
   "install.phase.withUpload": "{task} · 已上傳 {done} / {total} MB",
   "install.phase.device": "手機端安裝 · {percent}%",
   "install.phase.staging": "手機正在解開安裝檔…",
-  "install.phase.repacking": "正在準備安裝檔…",
   "duration.seconds": "{seconds} 秒",
   "duration.minutes": "{minutes} 分 {seconds} 秒",
 

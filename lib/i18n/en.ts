@@ -260,7 +260,6 @@ export const en = {
   "install.signed": "Signed {bundles} bundle(s) and {libraries} dylib(s).",
   "install.connecting": "Opening the device link at {address}…",
   "install.progress": "{phase}: {percent}%",
-  "install.repacked": "Archive ready ({megabytes} MB).",
   "install.archiveFailed": "Could not prepare the archive ({message}); uploading the folder instead.",
   "install.installed": "{bundle} is installed ({files} files uploaded).",
   "install.delivery.uploaded": "Upload finished after {seconds} s.",
@@ -462,7 +461,6 @@ export const en = {
   "install.phase.withUpload": "{task} · {done} / {total} MB up",
   "install.phase.device": "Installing on the device · {percent}%",
   "install.phase.staging": "The device is unpacking the archive…",
-  "install.phase.repacking": "Preparing the archive…",
   "duration.seconds": "{seconds}s",
   "duration.minutes": "{minutes}m {seconds}s",
 

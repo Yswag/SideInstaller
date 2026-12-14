@@ -235,6 +235,35 @@ export async function unpackIpa(ipaPath: string, workDir: string): Promise<Unpac
   }
 }
 
+export type ArchiveRecord = [name: string, method: number, crc: number, compressed: number, size: number, offset: number]
+
+export interface ArchiveHeadOptions {
+  source: string
+  bundleName: string
+  kept: string[]
+}
+
+export interface ArchiveHead {
+  ranges: FileRange[]
+  records: ArchiveRecord[]
+  bytes: number
+}
+
+export interface ArchiveTailOptions {
+  appPath: string
+  bundleName: string
+  head: ArchiveHead
+  fresh: string[] | null
+  glue: string
+}
+
+export interface ArchiveTail {
+  ranges: FileRange[]
+  bytes: number
+  written: number
+  glue: string
+}
+
 export interface ArchivePlanOptions {
   source: string
   appPath: string
@@ -251,20 +280,24 @@ export interface ArchivePlan {
   glue: string
 }
 
-const PLAN_MARK = "@plan "
+const HEAD_MARK = "@head "
+const TAIL_MARK = "@tail "
+const ZIP_LIMIT = 0xFFFFFFFF
 
-export function archivePlanScript(options: ArchivePlanOptions): string {
-  return `import json, os, struct, zlib
+function prefixOf(bundleName: string): string {
+  return `Payload/${bundleName}/`
+}
+
+export function archiveHeadScript(options: ArchiveHeadOptions): string {
+  return `import json, struct
 
 SOURCE = ${JSON.stringify(options.source)}
-GLUE = ${JSON.stringify(options.glue)}
-APP = ${JSON.stringify(options.appPath)}
-PREFIX = ${JSON.stringify(`Payload/${options.bundleName}/`)}
+PREFIX = ${JSON.stringify(prefixOf(options.bundleName))}
 KEPT = set(json.loads(${JSON.stringify(JSON.stringify(options.kept))}))
 LOCAL = b"PK\\x03\\x04"
 CENTRAL = b"PK\\x01\\x02"
 EOCD = b"PK\\x05\\x06"
-LIMIT = 0xFFFFFFFF
+LIMIT = ${ZIP_LIMIT}
 
 
 def u16(buffer, at):
@@ -304,6 +337,44 @@ def read_directory(handle):
 
 
 parts = []
+records = []
+position = 0
+with open(SOURCE, "rb") as source:
+    for name, method, crc, csize, usize, local in read_directory(source):
+        if name.endswith("/") or not name.startswith(PREFIX) or name[len(PREFIX):] not in KEPT:
+            continue
+        source.seek(local)
+        header = source.read(30)
+        if header[:4] != LOCAL:
+            raise ValueError("no local header for " + name)
+        span = 30 + u16(header, 26) + u16(header, 28) + csize
+        records.append([name, method, crc, csize, usize, position])
+        last = parts[-1] if parts else None
+        if last is not None and last["offset"] + last["length"] == local:
+            last["length"] += span
+        else:
+            parts.append({"path": SOURCE, "offset": local, "length": span})
+        position += span
+
+print(${JSON.stringify(HEAD_MARK)} + json.dumps({"ranges": parts, "records": records, "bytes": position}))
+`
+}
+
+export function archiveTailScript(options: ArchiveTailOptions): string {
+  return `import json, os, struct, zlib
+
+GLUE = ${JSON.stringify(options.glue)}
+APP = ${JSON.stringify(options.appPath)}
+PREFIX = ${JSON.stringify(prefixOf(options.bundleName))}
+RECORDS = json.loads(${JSON.stringify(JSON.stringify(options.head.records))})
+FRESH = json.loads(${JSON.stringify(JSON.stringify(options.fresh))})
+POSITION = ${options.head.bytes}
+LOCAL = b"PK\\x03\\x04"
+CENTRAL = b"PK\\x01\\x02"
+EOCD = b"PK\\x05\\x06"
+LIMIT = ${ZIP_LIMIT}
+
+parts = []
 
 
 def add(path, offset, length):
@@ -316,35 +387,20 @@ def add(path, offset, length):
         parts.append({"path": path, "offset": offset, "length": length})
 
 
-records = []
-written = set()
-position = 0
-copied = 0
-with open(SOURCE, "rb") as source, open(GLUE, "wb") as glue:
-    for name, method, crc, csize, usize, local in read_directory(source):
-        if name.endswith("/") or not name.startswith(PREFIX):
-            continue
-        relative = name[len(PREFIX):]
-        if relative not in KEPT or not os.path.isfile(os.path.join(APP, relative)):
-            continue
-        source.seek(local)
-        header = source.read(30)
-        if header[:4] != LOCAL:
-            raise ValueError("no local header for " + name)
-        span = 30 + u16(header, 26) + u16(header, 28) + csize
-        records.append((name, method, crc, csize, usize, position))
-        add(SOURCE, local, span)
-        position += span
-        written.add(relative)
-        copied += 1
-
-    fresh = []
+records = [tuple(record) for record in RECORDS]
+copied = set(record[0][len(PREFIX):] for record in records)
+if FRESH is None:
+    FRESH = []
     for root, _, files in os.walk(APP):
         for leaf in files:
-            fresh.append(os.path.relpath(os.path.join(root, leaf), APP).replace(os.sep, "/"))
-    for relative in sorted(fresh):
-        if relative in written:
-            continue
+            relative = os.path.relpath(os.path.join(root, leaf), APP).replace(os.sep, "/")
+            if relative not in copied:
+                FRESH.append(relative)
+position = POSITION
+with open(GLUE, "wb") as glue:
+    for relative in sorted(FRESH):
+        if relative in copied:
+            raise ValueError(relative + " is both copied and written")
         full = os.path.join(APP, relative)
         size = os.path.getsize(full)
         crc = 0
@@ -378,42 +434,80 @@ with open(SOURCE, "rb") as source, open(GLUE, "wb") as glue:
     add(GLUE, tail, glue.tell() - tail)
     position += glue.tell() - tail
 
-print(${JSON.stringify(PLAN_MARK)} + json.dumps({
+print(${JSON.stringify(TAIL_MARK)} + json.dumps({
     "ranges": parts,
     "bytes": position,
-    "copied": copied,
-    "written": len(records) - copied,
+    "written": len(FRESH),
 }))
 `
 }
 
-export function parseArchivePlanOutput(output: string, glue: string): ArchivePlan | null {
-  const line = output.split("\n").reverse().find(candidate => candidate.startsWith(PLAN_MARK))
+function markedJson(output: string, mark: string): any {
+  const line = output.split("\n").reverse().find(candidate => candidate.startsWith(mark))
   if (line === undefined) return null
   try {
-    const parsed = JSON.parse(line.slice(PLAN_MARK.length))
-    if (!Array.isArray(parsed?.ranges) || typeof parsed?.bytes !== "number") return null
-    const ranges: FileRange[] = parsed.ranges
-    if (rangesLength(ranges) !== parsed.bytes) return null
-    return { ranges, bytes: parsed.bytes, copied: parsed.copied, written: parsed.written, glue }
+    return JSON.parse(line.slice(mark.length))
   } catch {
     return null
   }
 }
 
-export async function planIpa(
-  options: ArchivePlanOptions,
-  run: PythonRunner | null = pythonHosted() || typeof (globalThis as any).Python?.run === "function" ? runPython : null,
-): Promise<ArchivePlan> {
+export function parseArchiveHeadOutput(output: string): ArchiveHead | null {
+  const parsed = markedJson(output, HEAD_MARK)
+  if (!Array.isArray(parsed?.ranges) || !Array.isArray(parsed?.records) || typeof parsed?.bytes !== "number") return null
+  const ranges: FileRange[] = parsed.ranges
+  if (rangesLength(ranges) !== parsed.bytes) return null
+  return { ranges, records: parsed.records, bytes: parsed.bytes }
+}
+
+export function parseArchiveTailOutput(output: string, head: ArchiveHead, glue: string): ArchiveTail | null {
+  const parsed = markedJson(output, TAIL_MARK)
+  if (!Array.isArray(parsed?.ranges) || typeof parsed?.bytes !== "number") return null
+  const ranges: FileRange[] = parsed.ranges
+  if (head.bytes + rangesLength(ranges) !== parsed.bytes) return null
+  return { ranges, bytes: parsed.bytes, written: Number(parsed.written ?? 0), glue }
+}
+
+function defaultRunner(): PythonRunner | null {
+  return pythonHosted() || typeof (globalThis as any).Python?.run === "function" ? runPython : null
+}
+
+export function archivePlanningAvailable(): boolean {
+  return defaultRunner() !== null && !(pythonHeld() && !pythonHosted())
+}
+
+async function runPlanning<T>(
+  what: string, script: string, parse: (output: string) => T | null, run: PythonRunner | null,
+): Promise<T> {
   if (run === null || (pythonHeld() && !pythonHosted())) {
-    throw new Error("ipa: planning the archive needs Python, which this run does not have free")
+    throw new Error(`ipa: planning the archive's ${what} needs Python, which this run does not have free`)
   }
-  const result = await run(archivePlanScript(options))
-  const parsed = result.exitCode === 0 ? parseArchivePlanOutput(result.output, options.glue) : null
+  const result = await run(script)
+  const parsed = result.exitCode === 0 ? parse(result.output) : null
   if (parsed === null) {
     const reason = result.cancelled === true ? "cancelled" : result.timedOut === true ? "timed out" : `exit ${result.exitCode}`
-    throw new Error(`ipa: planning the archive failed (${reason}): ${result.output.trim().slice(-400)}`)
+    throw new Error(`ipa: planning the archive's ${what} failed (${reason}): ${result.output.trim().slice(-400)}`)
   }
   return parsed
+}
+
+export function planIpaHead(options: ArchiveHeadOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchiveHead> {
+  return runPlanning("head", archiveHeadScript(options), parseArchiveHeadOutput, run)
+}
+
+export function planIpaTail(options: ArchiveTailOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchiveTail> {
+  return runPlanning("tail", archiveTailScript(options), output => parseArchiveTailOutput(output, options.head, options.glue), run)
+}
+
+export async function planIpa(options: ArchivePlanOptions, run: PythonRunner | null = defaultRunner()): Promise<ArchivePlan> {
+  const head = await planIpaHead({ source: options.source, bundleName: options.bundleName, kept: options.kept }, run)
+  const tail = await planIpaTail({ appPath: options.appPath, bundleName: options.bundleName, head, fresh: null, glue: options.glue }, run)
+  return {
+    ranges: [...head.ranges, ...tail.ranges],
+    bytes: tail.bytes,
+    copied: head.records.length,
+    written: tail.written,
+    glue: options.glue,
+  }
 }
 

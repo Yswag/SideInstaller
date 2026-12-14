@@ -7,21 +7,17 @@ export interface StepProgress {
   params?: Record<string, string | number>
 }
 
-export type InstallPhase = "prepare" | "sign" | "repack" | "upload" | "device"
+export type InstallPhase = "prepare" | "transfer" | "device"
 
 export const INSTALL_PHASE_WEIGHTS: ReadonlyArray<readonly [InstallPhase, number]> = [
   ["prepare", 0.15],
-  ["sign", 0.25],
-  ["repack", 0.05],
-  ["upload", 0.1],
+  ["transfer", 0.4],
   ["device", 0.45],
 ]
 
 export const INSTALL_PHASE_EXPECTED_MS: Readonly<Record<InstallPhase, number>> = {
   prepare: 8000,
-  sign: 12_000,
-  repack: 3000,
-  upload: 3000,
+  transfer: 12_000,
   device: 24_000,
 }
 

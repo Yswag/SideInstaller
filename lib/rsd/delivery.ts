@@ -59,6 +59,12 @@ export async function openDelivery(device: DeviceLink, appPath: string, options:
   }
 }
 
+export interface ArchiveParts {
+  head: FileRange[]
+  tail: Promise<FileRange[]>
+  expectedBytes: number
+}
+
 export interface ArchiveDeliveryOptions {
   /** What the file is called in `/PublicStaging`, extension included. */
   archiveName: string
@@ -84,18 +90,42 @@ export type ArchiveStage = "uploaded" | "released" | "installRequested" | "insta
  * files. The device unpacks it into its own staging area, which it does for every IPA it installs.
  */
 export async function deliverArchive(
-  device: DeviceLink, ranges: FileRange[], options: ArchiveDeliveryOptions,
+  device: DeviceLink, parts: ArchiveParts, options: ArchiveDeliveryOptions,
 ): Promise<DeliveredBundle> {
   const remote = `/PublicStaging/${options.archiveName}`
-  const total = rangesLength(ranges)
+  parts.tail.catch(() => { })
+  let total = rangesLength(parts.head) + parts.expectedBytes
   const uploader = await openBundleUploader(device, "sideinstaller-archive")
+  let complete = false
+  let head: Promise<number> | null = null
   try {
     if (await uploader.exists(remote)) await uploader.removeTree(remote)
-    const sent = await uploader.uploadRanges(ranges, remote, bytes => options.onUpload?.(bytes, total))
+    let sent: number
+    if (uploader.appends) {
+      const headBytes = rangesLength(parts.head)
+      head = uploader.uploadRanges(parts.head, remote, bytes => options.onUpload?.(bytes, total))
+      head.catch(() => { })
+      const tail = await parts.tail
+      total = headBytes + rangesLength(tail)
+      const headSent = await head
+      if (headSent !== headBytes) throw new Error(`delivery: ${options.archiveName} went up as ${headSent} of ${headBytes} bytes before the signed part`)
+      sent = headSent + await uploader.uploadRanges(tail, remote, bytes => options.onUpload?.(headSent + bytes, total), { append: true })
+    } else {
+      const ranges = [...parts.head, ...await parts.tail]
+      total = rangesLength(ranges)
+      sent = await uploader.uploadRanges(ranges, remote, bytes => options.onUpload?.(bytes, total))
+    }
     if (sent !== total) throw new Error(`delivery: ${options.archiveName} went up as ${sent} of ${total} bytes`)
     options.onUpload?.(sent, total)
     options.onStage?.("uploaded")
+    complete = true
   } finally {
+    if (!complete) {
+      try {
+        if (head !== null) await head.catch(() => 0)
+        if (await uploader.exists(remote)) await uploader.removeTree(remote)
+      } catch { }
+    }
     // Released before the install: installd needs the file, not the connection that wrote it, and a
     // lent AFC session left open through a two-minute install is one more thing in the way.
     await uploader.close()

@@ -20,7 +20,7 @@ import {
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
-import { DirectorySource, MachOTooLargeError, signBundle, untouchedBySigning, parseProvisioningProfile, entitlementsFor, buildPkcs12, type BundleSource, type ProvisioningProfile } from "./sign"
+import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type BundleSource, type ProvisioningProfile } from "./sign"
 import {
   InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
@@ -32,8 +32,7 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, describeBundle, documentsPrefix,
-  deliverArchive, openDelivery, type BundleDelivery,
+  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, writeIntoDocuments,
   type ArchiveStage, type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -49,9 +48,10 @@ import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { extractIpaIcon } from "./icons"
 import { RunCache } from "./run-cache"
+import { deliverAsFolder, deliverSigned, prepareBundle, type Delivered, type PreparedBundle } from "./install-delivery"
 import {
-  asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, planIpa, str, unpackDirectory,
-  unpackIpa, yieldToRuntime, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
+  archivePlanningAvailable, asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str,
+  unpackDirectory, yieldToRuntime, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -2962,20 +2962,20 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const manifest = await readIpaManifest(ipaPath)
     const early = manifest === null ? null : appInfoFrom(manifest)
 
-    // 2. unpack it, open the device link, and start on the portal, all at once: the portal needs only
-    // what the archive calls itself, and the device link needs nothing from either.
+    // 2. read what needs signing out of the archive, open the device link, and start on the portal,
+    // all at once: the portal needs only what the archive calls itself, the device link needs nothing
+    // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
-    const unpacking = unpackIpa(ipaPath, unpackDirectory())
+    const preparing = prepareBundle(ipaPath, unpackDirectory(), archivePlanningAvailable() ? "archive" : "tree")
     ctx.say("install.connecting", { address })
     const linking = openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })
     let provisioning = early === null ? null : provisionApp(ctx, request(early))
-    for (const pending of [unpacking, linking, provisioning]) pending?.catch(() => {})
+    for (const pending of [preparing, linking, provisioning]) pending?.catch(() => {})
 
-    let delivery: BundleDelivery | null = null
     try {
-      const unpacked = await unpacking
-      const app = appInfoFrom(readUnpackedManifest(unpacked.appPath))
+      let prepared = await preparing
+      const app = appInfoFrom(readUnpackedManifest(prepared.appPath))
       ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
       if (early !== null && !sameApp(early, app)) {
         throw new Error(`the archive's Info.plist read as ${early.identifier} ${early.version}, the unpacked one as ${app.identifier} ${app.version}`)
@@ -2984,6 +2984,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         provisioning = provisionApp(ctx, request(app))
         provisioning.catch(() => {})
       }
+      const provisioned = provisioning
       const device = await linking
       const meter = new RateMeter()
       let foreground: ForegroundTask | null = { key: "install.phase.portal" }
@@ -2992,12 +2993,10 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       let lastDecile = -1
       const reportTransfer = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), foreground, sent, planned, meter, ctx.t))
       const measureUpload = (bytes: number, total: number) => {
-        tracker.timeline.enter("upload")
+        tracker.timeline.enter("transfer")
         tracker.timeline.measure(total > 0 ? bytes / total : 0)
       }
       ctx.say("install.deliveryAfc")
-      const source = new DirectorySource()
-      const untouched = untouchedBySigning(unpacked.appPath, source)
       const trailing = (bytes: number, total: number) => {
         measureUpload(bytes, total)
         sent = bytes
@@ -3008,7 +3007,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         const decile = Math.floor((bytes / total) * 10)
         if (decile === lastDecile) return
         lastDecile = decile
-        ctx.say("install.progress", { percent: decile * 10, phase: unpacked.bundleName })
+        ctx.say("install.progress", { percent: decile * 10, phase: prepared.bundleName })
       }
       let devicePercent: number | null = null
       const reportDevice = () => ctx.progress?.({
@@ -3028,96 +3027,89 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         reportDevice()
         ctx.say("install.progress", { percent: devicePercent ?? 0, phase: progress.status })
       }
-      tracker.timeline.enter("sign")
+      tracker.timeline.enter("transfer")
       tracker.report = reportTransfer
       reportTransfer()
 
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
-      // account already has.
-      const { client, identifier, group, granted, profile, altAppGroups, key, jwk, identity } = await provisioning
-      const guest = app.guest
-      // What the archives this step hands over are protected with: AltStore-family apps expect the
-      // certificate's machine id, and the file carries whatever this is either way.
-      const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
-      const chain = profile.developerCertificates.filter(certificate =>
-        !sameBytes(certificate, identity.certificateDer))
-      ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
-      const bundleTotal = countBundles(unpacked.appPath, source)
-      let bundlesSigned = 0
-      const reportSigning = () => {
-        foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
-        tracker.timeline.measure(0.6 + 0.4 * (bundleTotal > 0 ? bundlesSigned / bundleTotal : 0))
-        reportTransfer()
-      }
-      reportSigning()
-      await yieldToRuntime()
-      const signed = await signBundle(unpacked.appPath, {
-        profile,
-        certificate: identity.certificateDer,
-        // The profile carries the chain the device checks the signature against — this one has the
-        // developer certificate and the WWDR intermediate — and the reference signer puts the whole
-        // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
-        // included. Ours used to carry the leaf alone.
-        chain,
-        privateKey: key,
-        identifier,
-        altAppGroups,
-        source,
-        onBundle: async (path, bundleIdentifier) => {
-          ctx.say("install.signedBundle", {
-            path: path.slice(unpacked.appPath.length + 1) || unpacked.bundleName,
-            identifier: bundleIdentifier,
-          })
-          bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
+      // account already has. A failure here is the install's own, not the delivery's to retry.
+      let signFailure: unknown = null
+      let signedAppPath: string | null = null
+      const sign = async (target: PreparedBundle): Promise<void> => {
+        try {
+          const { identifier, profile, altAppGroups, key, identity } = await provisioned
+          const chain = profile.developerCertificates.filter(certificate =>
+            !sameBytes(certificate, identity.certificateDer))
+          ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
+          const bundleTotal = countBundles(target.appPath, target.source)
+          let bundlesSigned = 0
+          const reportSigning = () => {
+            foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
+            reportTransfer()
+          }
           reportSigning()
           await yieldToRuntime()
-        },
-      }).catch((error: unknown) => { throw machOTooLarge(error, unpacked.appPath) })
-      ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
-      foreground = null
-      reportTransfer()
+          const signed = await signBundle(target.appPath, {
+            profile,
+            certificate: identity.certificateDer,
+            // The profile carries the chain the device checks the signature against — this one has the
+            // developer certificate and the WWDR intermediate — and the reference signer puts the whole
+            // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
+            // included. Ours used to carry the leaf alone.
+            chain,
+            privateKey: key,
+            identifier,
+            altAppGroups,
+            source: target.source,
+            onBundle: async (path, bundleIdentifier) => {
+              ctx.say("install.signedBundle", {
+                path: path.slice(target.appPath.length + 1) || target.bundleName,
+                identifier: bundleIdentifier,
+              })
+              bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
+              reportSigning()
+              await yieldToRuntime()
+            },
+          }).catch((error: unknown) => { throw machOTooLarge(error, target.appPath) })
+          ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
+          signedAppPath = target.appPath
+          foreground = null
+          reportTransfer()
+        } catch (error) {
+          signFailure = error
+          throw error
+        }
+      }
 
-      // 5. Hand it over: the signed bundle goes back into the archive it came out of, and one file
-      // goes up instead of a few hundred. The device unpacks it itself. A packer that cannot run
-      // leaves the folder path, which needs no archive at all.
-      let staged: { files: number, bytes: number }
-      const glue = archivePath(`glue-${Date.now()}.bin`)
-      try {
-        foreground = { key: "install.phase.repacking" }
-        tracker.timeline.enter("repack")
-        reportTransfer()
-        const plan = await planIpa({
-          source: ipaPath,
-          appPath: unpacked.appPath,
-          bundleName: unpacked.bundleName,
-          kept: describeBundle(unpacked.appPath).files.map(file => file.path).filter(untouched),
-          glue,
-        })
-        ctx.say("install.repacked", { megabytes: (plan.bytes / (1024 * 1024)).toFixed(1) })
-        foreground = null
-        reportTransfer()
-        const deliveredAt = Date.now()
-        const delivered = await deliverArchive(device, plan.ranges, {
-          archiveName: `${unpacked.bundleName}.ipa`,
-          onUpload: trailing,
-          onInstall: reportInstall,
-          onStage: stage => {
-            ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
-            if (stage === "installStarted") {
-              foreground = null
-              enterDevice()
-              reportDevice()
-              return
-            }
-            foreground = { key: "install.phase.staging" }
-            reportTransfer()
-          },
-        })
-        staged = { files: plan.copied + plan.written, bytes: delivered.bytes }
-      } catch (error) {
-        foreground = null
-        ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
-        staged = await sendAsFolder(device, unpacked, {
+      // 4. Hand it over as one archive: what signing leaves alone straight out of the original IPA,
+      // the signed files after it. A stream from the archive that cannot finish is redone from the
+      // whole unpacked bundle, and that one, from the folder itself.
+      const resetTransfer = () => {
+        sent = 0
+        planned = 0
+        lastDecile = -1
+      }
+      const deliveredAt = Date.now()
+      const handlers = {
+        sign,
+        onUpload: trailing,
+        onInstall: reportInstall,
+        onStage: (stage: ArchiveStage) => {
+          ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
+          if (stage === "installStarted") {
+            foreground = null
+            enterDevice()
+            reportDevice()
+            return
+          }
+          foreground = { key: "install.phase.staging" }
+          reportTransfer()
+        },
+      }
+      const asFolder = async (): Promise<Delivered> => {
+        if (signedAppPath !== prepared.appPath) await sign(prepared)
+        resetTransfer()
+        return await deliverAsFolder(device, prepared, {
           onUpload: (file, done, total) => {
             measureUpload(done, total)
             sent = done
@@ -3132,10 +3124,40 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           },
           onInstall: reportInstall,
         })
+      }
+      let staged: Delivered
+      const glue = archivePath(`glue-${Date.now()}.bin`)
+      try {
+        try {
+          staged = await deliverSigned(ipaPath, prepared, device, glue, handlers)
+        } catch (error) {
+          if (signFailure !== null) throw signFailure
+          foreground = null
+          ctx.say("install.archiveFailed", { message: textOf(error) }, "warn")
+          if (prepared.kind === "archive") {
+            prepared = await prepareBundle(ipaPath, unpackDirectory(), "tree")
+            resetTransfer()
+            try {
+              staged = await deliverSigned(ipaPath, prepared, device, glue, handlers)
+            } catch (again) {
+              if (signFailure !== null) throw signFailure
+              foreground = null
+              ctx.say("install.archiveFailed", { message: textOf(again) }, "warn")
+              staged = await asFolder()
+            }
+          } else {
+            staged = await asFolder()
+          }
+        }
       } finally {
         if (manager.existsSync(glue)) manager.removeSync(glue)
       }
-      ctx.say("install.installed", { bundle: unpacked.bundleName, files: staged.files })
+      const { client, identifier, group, granted, profile, jwk, identity } = await provisioned
+      const guest = app.guest
+      // What the archives this step hands over are protected with: AltStore-family apps expect the
+      // certificate's machine id, and the file carries whatever this is either way.
+      const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
+      ctx.say("install.installed", { bundle: prepared.bundleName, files: staged.files })
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
       // group that App ID holds. Nothing reads the device for that — this is the record.
@@ -3155,7 +3177,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
       // kind would ask for a file password on every launch instead, so it gets nothing.
-      const importsSideconfSilently = sideStoreImportsAccountConfigSilently(unpacked.appPath)
+      const importsSideconfSilently = sideStoreImportsAccountConfigSilently(prepared.appPath)
       if (!importsSideconfSilently) {
         ctx.say("install.accountPromptingImporter", { app: app.name }, "warn")
       }
@@ -3190,33 +3212,11 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       // development-signed app until its certificate is trusted.
       ctx.say("install.trust", { name: app.name }, "warn")
     } finally {
-      const settled = await Promise.allSettled([unpacking, linking, provisioning])
+      const settled = await Promise.allSettled([preparing, linking, provisioning])
       const opened = settled[1]
       if (opened.status === "fulfilled") await opened.value.close()
       removeUnpackedDirectory()
     }
-}
-
-/**
- * The folder path: stage every file of the signed bundle and let the device install the directory.
- * Slower than an archive for anything with a few hundred files, and it needs no original archive,
- * so it is what the archive path falls back to.
- */
-async function sendAsFolder(
-  device: DeviceLink,
-  unpacked: { appPath: string, bundleName: string },
-  handlers: { onUpload?: (file: string, sent: number, total: number) => void, onInstall: (progress: InstallProgress) => void },
-): Promise<{ files: number, bytes: number }> {
-  const delivery = await openDelivery(device, unpacked.appPath, {
-    bundleName: unpacked.bundleName,
-    ...(handlers.onUpload !== undefined ? { onUpload: handlers.onUpload } : {}),
-  })
-  try {
-    delivery.stage(() => true)
-    return await delivery.finish(handlers.onInstall)
-  } finally {
-    await delivery.close()
-  }
 }
 
 /**

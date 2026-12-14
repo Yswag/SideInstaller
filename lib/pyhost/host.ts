@@ -746,6 +746,7 @@ AFC_FILE_INFO = 0x0a
 AFC_CLOSE = 0x14
 AFC_REMOVE_ALL = 0x22
 AFC_WRITE_ONLY = 3
+AFC_APPEND = 5
 
 class PartReader:
     def __init__(self, parts):
@@ -784,6 +785,7 @@ class LentOperation:
         self.path = field["path"].encode()
         self.local = field.get("local")
         self.parts = field.get("parts")
+        self.append = field.get("append") is True
         self.size = field.get("size", 0)
         self.remaining = self.size
         self.file = None
@@ -858,7 +860,8 @@ class LentSession:
                         continue
                     if not operation.opening:
                         operation.opening = True
-                        self.request(AFC_OPEN, struct.pack("<Q", AFC_WRITE_ONLY) + operation.path, b"", operation, "open")
+                        mode = AFC_APPEND if operation.append else AFC_WRITE_ONLY
+                        self.request(AFC_OPEN, struct.pack("<Q", mode) + operation.path, b"", operation, "open")
                     return
                 handle = struct.pack("<Q", operation.handle)
                 if operation.remaining > 0 and operation.error is None:

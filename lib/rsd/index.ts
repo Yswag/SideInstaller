@@ -45,4 +45,4 @@ export {
 export { BundleStager, describeBundle, type StagedBundle } from "./deploy"
 export { afcUploader, openBundleUploader, openNativeAfcUploader, type BundleUploader } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath, type InstallProgress } from "./installation"
-export { openDelivery, deliverArchive, type ArchiveDeliveryOptions, type ArchiveStage, type BundleDelivery, type DeliveredBundle, type DeliveryOptions } from "./delivery"
+export { openDelivery, deliverArchive, type ArchiveDeliveryOptions, type ArchiveParts, type ArchiveStage, type BundleDelivery, type DeliveredBundle, type DeliveryOptions } from "./delivery"
