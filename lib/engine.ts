@@ -16,7 +16,8 @@ import {
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   signInForDeveloperToken, verdictFor,
-  type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type DeveloperCertificate,
+  AccountLockedError, CodeAttemptsExhaustedError, SignInExpiredError,
+  type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
@@ -1625,6 +1626,7 @@ function isAppleRateLimit(error: unknown): boolean {
 
 /** GrandSlam -20209: Apple locked the account until it is reset at iForgot. */
 function isAccountLocked(error: unknown): boolean {
+  if (error instanceof AccountLockedError) return true
   if (error instanceof GrandSlamError && error.code === -20209) return true
   const message = textOf(error).toLowerCase()
   return message.includes("-20209") || message.includes("locked for security reasons") || message.includes("iforgot")
@@ -2273,7 +2275,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     const servers = await loadAnisetteServers(ctx)
     const candidates = [...await localAnisetteFirst(ctx), ...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)]
     const refusals = new AppleRefusals(servers)
-    const askCode = async (): Promise<string> => {
+    const askCode = async (prompt: CodePrompt): Promise<string> => {
+      if (prompt.attempt > 0) ctx.say("signin.codeRetry", { reason: prompt.reason }, "warn")
       const code = await ask(ctx, "signin.code.title", "", false)
       if (code === null) throw new StepError("signin.cancelled")
       return code.trim()
@@ -2323,6 +2326,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
           // What Apple says about the account itself is the same through every server, so the
           // sign-in stops on it rather than spending the rest of the list.
           if (isAccountLocked(error)) throw new StepError("signin.locked")
+          if (error instanceof SignInExpiredError) throw new StepError("signin.expired")
+          if (error instanceof CodeAttemptsExhaustedError) throw new StepError("signin.codeAttempts")
           if (isUnderageError(error)) throw new StepError("signin.underage")
           if (isEmailUnverifiedError(error)) throw new StepError("signin.emailUnverified")
           if (error instanceof GrandSlamError && isCredentialRejection(error.code)) {

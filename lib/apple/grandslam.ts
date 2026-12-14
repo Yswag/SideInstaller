@@ -17,8 +17,9 @@ export const GSA_2FA_ROOT = "https://gsa.apple.com/auth"
 export const XCODE_VERSION = "14.2 (14C18)"
 export const APP_INFO = "com.apple.gs.xcode.auth"
 export const XCODE_AUTH_APP = "com.apple.gs.xcode.auth"
-/** What the URL-bag lookup and the /auth pages fall back to (see the Python port's notes). */
-export const GSA_MAC_CLIENT_INFO = "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+/** What the URL-bag lookup and the /auth pages fall back to. The system must read `Mac OS X`:
+ *  written `macOS`, Apple's edge answers every request with 503, whatever the version (2026-12-15). */
+export const GSA_MAC_CLIENT_INFO = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 
 /** The app the TestFlight shape signs in as; see `SignInShape`. */
 const TESTFLIGHT_APP_NAME = "TestFlight"
@@ -122,7 +123,7 @@ export function baseHeaders(clientInfo: string, userAgent: string, plist = true,
  */
 export async function fetchUrlBag(clientInfo: string, userAgent: string): Promise<UrlBag> {
   const first = await lookupBag(clientInfo, userAgent)
-  if (bagIsComplete(first) || clientInfo.includes("<macOS;")) return first
+  if (bagIsComplete(first) || /<Mac OS X;|<macOS;/.test(clientInfo)) return first
   const second = await lookupBag(GSA_MAC_CLIENT_INFO, userAgent)
   return second
 }
@@ -614,17 +615,64 @@ export class GrandSlam {
 /** `-21669` is a wrong code, which the caller is expected to retry. */
 export class WrongVerificationCodeError extends Error {}
 
-function twoFactorError(status: number, res: { body: Bytes }, what: string, url: string): Error {
+export class CodeRefusedError extends Error {}
+
+export class AccountLockedError extends Error {}
+
+export class SignInExpiredError extends Error {}
+
+export class CodeAttemptsExhaustedError extends Error {}
+
+const WRONG_CODE = -21669
+const ACCOUNT_LOCKED = -20209
+
+export function twoFactorError(status: number, res: { body: Bytes }, what: string, url: string): Error {
+  if (status === 401 || status === 403) return new SignInExpiredError(`the sign-in has expired (HTTP ${status})`)
   const text = fromUtf8(res.body)
+  let code: number | undefined
+  let reason = ""
   try {
-    const first = JSON.parse(text).serviceErrors[0]
-    if (first.code === -21669) return new WrongVerificationCodeError(`${what}: ${first.message ?? "wrong code"}`)
-    return new Error(`${what}: ${first.title ?? ""} — ${first.message ?? ""}`)
+    const first = JSON.parse(text).serviceErrors?.[0]
+    code = Number(first?.code)
+    reason = [first?.title, first?.message].filter((part: unknown) => typeof part === "string" && part !== "").join(" — ")
   } catch {
-    // Named URL, not the root: this is also the path a bare 403 lands on, and "HTTP 403 for
-    // https://gsa.apple.com/auth" says nothing about which of these pages refused.
     return new AppleHttpError(status, url, text.slice(0, 200))
   }
+  if (code === ACCOUNT_LOCKED) {
+    return new AccountLockedError(reason === "" ? `Apple locked this Apple Account (${ACCOUNT_LOCKED})` : reason)
+  }
+  if (code === WRONG_CODE) {
+    return new WrongVerificationCodeError(reason === "" ? `${what}: wrong code` : reason)
+  }
+  return new CodeRefusedError(reason === "" ? `${what}: Apple answered HTTP ${status}` : reason)
+}
+
+/** What one refused code means: ask again, or stop for a reason worth its own message. */
+export type CodeFailure =
+  | { kind: "refused", reason: string }
+  | { kind: "locked", reason: string }
+  | { kind: "expired" }
+  | { kind: "fatal", error: Error }
+
+/**
+ * Apple's answers at the code step, sorted by what the caller can do about them. A refused code is
+ * the only one worth asking again: more codes never unlock an account or revive an expired sign-in.
+ */
+export function classifyCodeFailure(error: unknown): CodeFailure {
+  if (error instanceof AccountLockedError) return { kind: "locked", reason: error.message }
+  if (error instanceof SignInExpiredError) return { kind: "expired" }
+  if (error instanceof WrongVerificationCodeError || error instanceof CodeRefusedError) {
+    return { kind: "refused", reason: error.message }
+  }
+  if (error instanceof GrandSlamError) {
+    if (error.code === ACCOUNT_LOCKED) return { kind: "locked", reason: error.message }
+    return { kind: "refused", reason: error.message }
+  }
+  if (error instanceof AppleHttpError) {
+    if (error.status === 401 || error.status === 403) return { kind: "expired" }
+    return { kind: "fatal", error }
+  }
+  return { kind: "fatal", error: error instanceof Error ? error : new Error(String(error)) }
 }
 
 /**
@@ -656,6 +704,17 @@ export interface TrustedPhoneNumber {
 }
 
 // MARK: - the sign-in itself
+
+/** What a code prompt is told: which attempt this is, and Apple's reason the last one was refused. */
+export interface CodePrompt {
+  attempt: number
+  reason: string
+}
+
+export type AskCode = (prompt: CodePrompt) => Promise<string>
+
+/** Refused codes asked for in one step before the sign-in gives up on this code. */
+const CODE_ATTEMPTS = 8
 
 export interface SignInResult {
   session: SignInSession
@@ -720,7 +779,7 @@ export class AppleAccount {
    * first attempt (which this did, as a tidiness) made every 2FA'd sign-in re-sign-in with an empty
    * password, and Apple answers that as a credentials rejection.
    */
-  async signIn(email: string, password: string, askCode: (prompt: string) => Promise<string>): Promise<SignInResult> {
+  async signIn(email: string, password: string, askCode: AskCode): Promise<SignInResult> {
     try {
       let attempt = await this.signInOnce(email, password)
       for (let round = 0; round < 10; round++) {
@@ -742,21 +801,41 @@ export class AppleAccount {
     }
   }
 
-  private async clearDeviceSecondFactor(session: SignInSession, sendCode: boolean, askCode: (prompt: string) => Promise<string>): Promise<void> {
-    if (sendCode) await this.grandSlam.requestDeviceCode(session)
-    await this.grandSlam.validateDeviceCode(session, await askCode("Two-factor code"))
-  }
-
-  private async clearSmsSecondFactor(session: SignInSession, askCode: (prompt: string) => Promise<string>): Promise<void> {
-    for (;;) {
-      await this.grandSlam.requestSmsCode(session)
+  /**
+   * Asks for a code until Apple accepts one. A refused code is the only answer worth repeating, up
+   * to `CODE_ATTEMPTS`; a locked account, an expired sign-in or a refused request ends it at once,
+   * because another code cannot change any of those.
+   */
+  private async askCodeUntilAccepted(askCode: AskCode, submit: (code: string) => Promise<void>): Promise<void> {
+    let reason = ""
+    for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
+      const code = await askCode({ attempt, reason })
       try {
-        await this.grandSlam.submitSmsCode(session, await askCode("SMS code"))
+        await submit(code)
         return
       } catch (error) {
-        if (!(error instanceof WrongVerificationCodeError)) throw error
+        const failure = classifyCodeFailure(error)
+        if (failure.kind === "refused") {
+          reason = failure.reason
+          continue
+        }
+        if (failure.kind === "locked") throw new AccountLockedError(failure.reason)
+        if (failure.kind === "expired") throw new SignInExpiredError("the sign-in has expired")
+        throw failure.error
       }
     }
+    throw new CodeAttemptsExhaustedError(`Apple refused ${CODE_ATTEMPTS} codes in a row`)
+  }
+
+  private async clearDeviceSecondFactor(session: SignInSession, sendCode: boolean, askCode: AskCode): Promise<void> {
+    if (sendCode) await this.grandSlam.requestDeviceCode(session)
+    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.validateDeviceCode(session, code))
+  }
+
+  /** Asks Apple for one text and then asks for that code; asking again would only get Apple's -22979. */
+  private async clearSmsSecondFactor(session: SignInSession, askCode: AskCode): Promise<void> {
+    await this.grandSlam.requestSmsCode(session)
+    await this.askCodeUntilAccepted(askCode, code => this.grandSlam.submitSmsCode(session, code))
   }
 }
 
@@ -764,7 +843,7 @@ export class AppleAccount {
 export async function signInForDeveloperToken(
   email: string,
   password: string,
-  askCode: (prompt: string) => Promise<string>,
+  askCode: AskCode,
   anisette: AnisetteServer,
   /** The bag the caller already has, so a sign-in asks Apple for it once. */
   bag?: UrlBag,

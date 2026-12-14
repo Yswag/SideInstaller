@@ -36,7 +36,11 @@ export { signInShape } from "./anisette"
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 
 export { GrandSlam, fetchUrlBag, isCredentialRejection, signInForDeveloperToken } from "./grandslam"
-export type { AppToken } from "./grandslam"
+export {
+  AccountLockedError, CodeAttemptsExhaustedError, CodeRefusedError, SignInExpiredError, WrongVerificationCodeError,
+  classifyCodeFailure,
+} from "./grandslam"
+export type { AppToken, AskCode, CodeFailure, CodePrompt } from "./grandslam"
 
 // --- the developer portal, opened with a token --------------------------------------------------
 
