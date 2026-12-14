@@ -691,7 +691,7 @@ AFC_MAGIC = b"CFA6LPAA"
 AFC_STATUS = 0x01
 AFC_WRITE = 0x10
 AFC_HEADER = 40
-LEND_CHUNK = 1 << 20
+LEND_CHUNK = 4 << 20
 LEND_FLIGHT = 4 << 20
 LEND_BATCH = 256 * 1024
 LEND_STALL = 30.0
@@ -755,6 +755,7 @@ class PartReader:
     def __init__(self, parts):
         self.parts = collections.deque(parts)
         self.handle = None
+        self.path = None
         self.left = 0
         self.part = None
         self.inflater = None
@@ -765,7 +766,13 @@ class PartReader:
 
     def begin(self):
         self.part = self.parts.popleft()
-        self.handle = open(self.part["path"], "rb")
+        path = self.part["path"]
+        if self.handle is not None and self.path != path:
+            self.handle.close()
+            self.handle = None
+        if self.handle is None:
+            self.handle = open(path, "rb")
+            self.path = path
         self.handle.seek(self.part["offset"])
         self.left = self.part["length"]
         self.inflater = zlib.decompressobj(-15) if self.part.get("inflate") is not None else None
@@ -784,39 +791,41 @@ class PartReader:
         if expected is not None and (self.produced != expected["size"] or self.crc != expected["crc"]):
             raise ValueError("%s at %d inflates to %d bytes with crc %08x, not %d with %08x" % (
                 self.part["path"], self.part["offset"], self.produced, self.crc, expected["size"], expected["crc"]))
-        self.handle.close()
-        self.handle = None
         self.part = None
         self.inflater = None
         return tail
 
     def read(self, size):
-        while True:
+        out = bytearray()
+        while len(out) < size:
             if self.at < len(self.buffer):
-                data = self.buffer[self.at:self.at + size]
-                self.at += len(data)
-                return data
+                take = min(size - len(out), len(self.buffer) - self.at)
+                out += self.buffer[self.at:self.at + take]
+                self.at += take
+                continue
             if self.part is None:
                 if not self.parts:
-                    return b""
+                    break
                 self.begin()
             if self.left == 0:
                 self.buffer, self.at = self.finish(), 0
                 continue
             if self.inflater is None:
-                data = self.handle.read(min(size, self.left))
-                if not data:
+                block = self.handle.read(min(size - len(out), self.left))
+                if not block:
                     raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
-                self.left -= len(data)
-                return data
-            block = self.handle.read(min(LEND_INFLATE_CHUNK, self.left))
-            if not block:
+                self.left -= len(block)
+                out += block
+                continue
+            compressed = self.handle.read(min(LEND_INFLATE_CHUNK, self.left))
+            if not compressed:
                 raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
-            self.left -= len(block)
-            out = self.inflater.decompress(block)
-            self.produced += len(out)
-            self.crc = zlib.crc32(out, self.crc)
-            self.buffer, self.at = out, 0
+            self.left -= len(compressed)
+            inflated = self.inflater.decompress(compressed)
+            self.produced += len(inflated)
+            self.crc = zlib.crc32(inflated, self.crc)
+            self.buffer, self.at = inflated, 0
+        return bytes(out)
 
     def end(self):
         if self.read(1):
@@ -826,6 +835,7 @@ class PartReader:
         if self.handle is not None:
             self.handle.close()
             self.handle = None
+        self.path = None
 
 class LentOperation:
     def __init__(self, message):
