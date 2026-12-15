@@ -22,7 +22,12 @@ import {
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
-import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, type BundleSource, type ProvisioningProfile } from "./sign"
+import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
+import {
+  loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
+  saveActiveSigner, saveImportedCertificate,
+  type ActiveSigner, type CustomCertificateRecord, type ImportCustomCertificateResult,
+} from "./custom-certs"
 import {
   InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
@@ -599,6 +604,70 @@ export class Engine {
     return loadAccounts()
   }
 
+  /** Imported `.p12` + `.mobileprovision` custom certificates. */
+  get customCertificates(): CustomCertificateRecord[] {
+    return loadCustomCertificates()
+  }
+
+  /** The currently active signing identity: either an Apple ID or a custom certificate. */
+  get activeSigner(): ActiveSigner | null {
+    return resolveActiveSigner()
+  }
+
+  /** The active custom certificate record, or null when signing with an Apple ID. */
+  get activeCustomCertificate(): CustomCertificateRecord | null {
+    return activeCustomCert()
+  }
+
+  /** Switches signing to a saved custom certificate. */
+  useCustomCertificate(serial: string): boolean {
+    if (this.isRunning || this.accountSignIn) {
+      this.say("log.busy", undefined, "warn")
+      return false
+    }
+    const found = loadCustomCertificates().find(cert => cert.serial === serial)
+    if (found === undefined) return false
+    saveActiveSigner({ kind: "customCert", serial: found.serial })
+    this.reset("signin")
+    this.reset("identity")
+    this.reset("install")
+    this.say("settings.customCert.selected", { name: found.name }, "ok")
+    this.notify()
+    return true
+  }
+
+  /** Saves a verified `.p12` + `.mobileprovision` pair and selects it as the active signer. */
+  saveCustomCertificate(parsed: ParsedPkcs12, profileBytes: Bytes): ImportCustomCertificateResult {
+    const deviceUdid = this.pairedDevice?.udid ?? null
+    const result = saveImportedCertificate({ parsed, profileBytes, deviceUdid })
+    saveActiveSigner({ kind: "customCert", serial: result.record.serial })
+    this.reset("signin")
+    this.reset("identity")
+    this.reset("install")
+    this.say("settings.customCert.imported", { name: result.record.name }, "ok")
+    this.notify()
+    return result
+  }
+
+  /** Deletes an imported custom certificate (Keychain private key + files + index). */
+  deleteCustomCertificate(serial: string): void {
+    if (this.isRunning || this.accountSignIn) {
+      this.say("log.busy", undefined, "warn")
+      return
+    }
+    const wasActive = this.activeCustomCertificate?.serial === serial
+    removeCustomCertificate(serial)
+    if (wasActive) {
+      const email = this.savedAccount
+      if (email !== null) saveActiveSigner({ kind: "appleId", email })
+      this.reset("signin")
+      this.reset("identity")
+      this.reset("install")
+    }
+    this.say("settings.customCert.removed")
+    this.notify()
+  }
+
   /** Whether a sign-in started from Settings is running; the gates have their own `isRunning`. */
   get accountBusy(): boolean {
     return this.accountSignIn
@@ -620,8 +689,9 @@ export class Engine {
     const address = email.trim()
     if (address === "") return false
 
+    const wasCustom = this.activeCustomCertificate !== null
     const previous = this.savedAccount
-    const changed = previous === null || previous.toLowerCase() !== address.toLowerCase()
+    const changed = wasCustom || previous === null || previous.toLowerCase() !== address.toLowerCase()
     this.accountSignIn = true
     this.notify()
     try {
@@ -634,8 +704,10 @@ export class Engine {
       this.notify()
     }
 
+    saveActiveSigner({ kind: "appleId", email: address })
     this.say("settings.account.signedIn", { email: address }, "ok")
     if (changed) {
+      this.reset("signin")
       this.reset("identity")
       this.reset("install")
     }
@@ -670,6 +742,11 @@ export class Engine {
     // The team goes first: which account is in use is half of where it is kept.
     forgetTeam(email)
     dropAccount(email)
+    const nextEmail = activeAccount()
+    const active = loadActiveSigner()
+    if (active?.kind === "appleId" && active.email.toLowerCase() === email.toLowerCase()) {
+      saveActiveSigner(nextEmail !== null ? { kind: "appleId", email: nextEmail } : null)
+    }
     this.reset("signin")
     this.reset("identity")
     this.reset("install")
@@ -823,7 +900,8 @@ export class Engine {
   get refreshableApps(): InstalledRecord[] {
     // A record the device check found gone, or signed by another team, has no app for a new profile
     // to apply to: asking Apple for one would spend a request and change nothing.
-    const present = this.installedApps.filter(record => refreshableOnDevice(record.deviceState))
+    const present = this.installedApps.filter(record =>
+      record.signerKind !== "customCert" && refreshableOnDevice(record.deviceState))
     const scope = this.refreshScope
     if (scope === "allAccounts") {
       const saved = this.savedAccounts.map(a => a.toLowerCase())
@@ -2211,11 +2289,34 @@ export const reflectionStep: StepDefinition = {
   },
 }
 
+function resolveActiveSigner(): ActiveSigner | null {
+  const saved = loadActiveSigner()
+  if (saved?.kind === "customCert") {
+    if (loadCustomCertificates().some(c => c.serial === saved.serial)) return saved
+  }
+  const email = activeAccount()
+  if (email !== null) return { kind: "appleId", email }
+  const certs = loadCustomCertificates()
+  if (certs.length > 0) return { kind: "customCert", serial: certs[0].serial }
+  return null
+}
+
+function activeCustomCert(): CustomCertificateRecord | null {
+  const signer = resolveActiveSigner()
+  if (signer?.kind !== "customCert") return null
+  return loadCustomCertificates().find(c => c.serial === signer.serial) ?? null
+}
+
 export const signinStep: StepDefinition = {
   id: "signin",
   titleKey: "step.signin.title",
   summaryKey: "step.signin.summary",
   run: async ctx => {
+    const custom = activeCustomCert()
+    if (custom !== null) {
+      ctx.say("settings.customCert.using", { name: custom.name })
+      return
+    }
     // The account in use, or — on a first run — the one asked for here. A second Apple ID is
     // added in Settings, which is also where the account in use is chosen.
     await signInAs(ctx, activeAccount() ?? await askForAccount(ctx))
@@ -2464,6 +2565,7 @@ export const identityStep: StepDefinition = {
   titleKey: "step.identity.title",
   summaryKey: "step.identity.summary",
   run: async ctx => {
+    if (activeCustomCert() !== null) return
     // The account, not the password: this gate rides the session sign-in left behind, and it runs
     // before pairing because nothing here touches the device.
     const email = activeAccount() ?? ""
@@ -3047,10 +3149,13 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const udid = (Storage.get<string>("device.udid") ?? "").trim()
     if (udid === "") throw new StepError("install.notPaired")
     const deviceName = (Storage.get<string>("device.name") ?? "iPhone").trim()
-    const email = activeAccount() ?? ""
-    if (email === "") throw new StepError("identity.noAccount")
-    const teamId = loadTeam(email)
-    if (teamId === "") throw new StepError("install.noTeam")
+    const customCertRecord = activeCustomCert()
+    const customBundle = customCertRecord !== null ? loadCustomCertificateBundle(customCertRecord.serial) : null
+    const stripExtensions = customBundle !== null && !customBundle.record.wildcard
+    const email = customBundle !== null ? customBundle.record.name : (activeAccount() ?? "")
+    if (customBundle === null && email === "") throw new StepError("identity.noAccount")
+    const teamId = customBundle !== null ? customBundle.record.teamId : loadTeam(email)
+    if (customBundle === null && teamId === "") throw new StepError("install.noTeam")
 
     tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
     tracker.report()
@@ -3074,11 +3179,41 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     // all at once: the portal needs only what the archive calls itself, the device link needs nothing
     // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
-    const preparing = prepareBundle(ipaPath, unpackDirectory(), "archive")
+    const preparing = prepareBundle(ipaPath, unpackDirectory(), stripExtensions ? "tree" : "archive")
     ctx.say("install.connecting", { address })
     const linking = openDeviceLink({ address, onStep: message => ctx.sayRaw(message) })
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })
-    let provisioning = early === null ? null : provisionApp(ctx, request(early))
+    const provisionCustom = (app: AppInfo) => Promise.resolve({
+      client: null as PortalClient | null,
+      identifier: app.identifier,
+      group: null as AppGroup | null,
+      granted: [] as string[],
+      profile: customBundle!.profile,
+      altAppGroups: undefined as string[] | undefined,
+      key: keyFromJwk(customBundle!.jwk),
+      jwk: customBundle!.jwk,
+      identity: {
+        certificateDer: customBundle!.certificateDer,
+        certificate: {
+          serialNumber: customBundle!.record.serial,
+          expirationDate: customBundle!.record.expiresAt ? new Date(customBundle!.record.expiresAt) : null,
+          machineId: MACHINE_NAME,
+        },
+      },
+      extraChain: customBundle!.chain,
+    })
+    let provisioning: Promise<{
+      client: PortalClient | null
+      identifier: string
+      group: AppGroup | null
+      granted: string[]
+      profile: ProvisioningProfile
+      altAppGroups: string[] | undefined
+      key: ReturnType<typeof keyFromJwk>
+      jwk: RsaJwk
+      identity: { certificateDer: Bytes, certificate: { serialNumber: string | null, expirationDate: Date | null, machineId?: string | null } }
+      extraChain?: Bytes[]
+    }> | null = early === null ? null : (customBundle !== null ? provisionCustom(early) : provisionApp(ctx, request(early)))
     for (const pending of [preparing, linking, provisioning]) pending?.catch(() => {})
 
     try {
@@ -3089,7 +3224,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         throw new Error(`the archive's Info.plist read as ${early.identifier} ${early.version}, the unpacked one as ${app.identifier} ${app.version}`)
       }
       if (provisioning === null) {
-        provisioning = provisionApp(ctx, request(app))
+        provisioning = customBundle !== null ? provisionCustom(app) : provisionApp(ctx, request(app))
         provisioning.catch(() => {})
       }
       const provisioned = provisioning
@@ -3141,9 +3276,11 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
       // account already has. A failure here is the install's own, not the delivery's to retry.
       const sign = async (target: PreparedBundle): Promise<void> => {
-        const { identifier, profile, altAppGroups, key, identity } = await provisioned
-        const chain = profile.developerCertificates.filter(certificate =>
-          !sameBytes(certificate, identity.certificateDer))
+        const { identifier, profile, altAppGroups, key, identity, extraChain } = await provisioned
+        const chain = [
+          ...(extraChain ?? []),
+          ...profile.developerCertificates.filter(certificate => !sameBytes(certificate, identity.certificateDer)),
+        ]
         ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
         const bundleTotal = countBundles(target.appPath, target.source)
         let bundlesSigned = 0
@@ -3165,6 +3302,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           identifier,
           altAppGroups,
           source: target.source,
+          stripExtensions,
           onBundle: async (path, bundleIdentifier) => {
             ctx.say("install.signedBundle", {
               path: path.slice(target.appPath.length + 1) || target.bundleName,
@@ -3225,7 +3363,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         identifier,
         name: app.name,
         version: app.version,
-        appGroup: granted.includes(group.identifier) ? group.identifier : null,
+        appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
         teamId,
         account: email,
         profile,
@@ -3233,6 +3371,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         // tells "revoked" apart from "expired" once the serial is no longer in the listing.
         certificateSerial: identity.certificate.serialNumber,
         certificateExpiresAt: identity.certificate.expirationDate,
+        signerKind: customBundle !== null ? "customCert" : "appleId",
       }))
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
@@ -3247,7 +3386,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         jwk,
         certificateDer: identity.certificateDer,
         password: certificatePassword,
-        anisette: client.anisette.identity,
+        anisette: client?.anisette.identity ?? null,
         importsSideconfSilently,
       }, guest)
 
@@ -3311,7 +3450,7 @@ interface SeedAccount {
   certificateDer: Bytes
   /** The archive's password, which the file carries for the app that imports it. */
   password: string
-  anisette: AnisetteIdentity
+  anisette: AnisetteIdentity | null
   /** False for a SideStore whose importer asks for a password: it gets no file. */
   importsSideconfSilently: boolean
 }
@@ -3384,6 +3523,7 @@ async function seedPairing(
   // The certificate hand-off, last, as the original does it: without it SideStore revokes the
   // certificate that signed it and makes its own on first sign-in.
   if (target.sideStoreHome === null) return
+  if (account.anisette === null) return
   if (!account.importsSideconfSilently) return
   if (account.anisette.adiPb.length === 0) {
     ctx.say("install.accountNoIdentity", { app: target.name }, "warn")
