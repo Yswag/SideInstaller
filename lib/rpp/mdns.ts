@@ -60,6 +60,33 @@ export interface MdnsPublication {
   stop(): void
 }
 
+/**
+ * What the last responder left announced: a goodbye for the service, and where it was being sent
+ * (BariStore keeps this in `live.json`). A run that was killed cannot send its own goodbye, so its
+ * records go on pointing at a closed port for the whole TTL unless the next run withdraws them.
+ */
+export interface LiveRecord {
+  /** Base64 of the TTL-0 announcement. */
+  goodbye: string
+  unicast: string[]
+}
+
+/** The live record as it was written; anything else is null. */
+export function parseLiveRecord(text: string): LiveRecord | null {
+  let value: any
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (value === null || typeof value !== "object" || typeof value.goodbye !== "string" || value.goodbye === "") return null
+  const unicast = Array.isArray(value.unicast)
+    ? value.unicast.filter((address: unknown): address is string =>
+      typeof address === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(address))
+    : []
+  return { goodbye: value.goodbye, unicast }
+}
+
 // MARK: - wire format
 
 class Writer {
@@ -241,6 +268,10 @@ function responderScript(options: {
   unicast: string[]
   stopPath: string
   statusPath: string
+  livePath: string
+  /** Base64 of the goodbye the last run left behind, and where it was sent. */
+  withdraw: string
+  withdrawUnicast: string[]
   lifetimeMs: number
 }): string {
   return `
@@ -252,8 +283,11 @@ ADDRESS = base64.b64decode("${toBase64(options.addresses)}")
 MATCH = base64.b64decode("${toBase64(options.match)}")
 HOST_MATCH = base64.b64decode("${toBase64(options.hostMatch)}")
 UNICAST = ${JSON.stringify(options.unicast)}
+WITHDRAW = base64.b64decode("${options.withdraw}")
+WITHDRAW_UNICAST = ${JSON.stringify(options.withdrawUnicast)}
 STOP = ${JSON.stringify(options.stopPath)}
 STATUS = ${JSON.stringify(options.statusPath)}
+LIVE = ${JSON.stringify(options.livePath)}
 LIFETIME = ${(options.lifetimeMs / 1000).toFixed(1)}
 GROUP, PORT = "${MDNS_GROUP}", ${MDNS_PORT}
 
@@ -286,14 +320,14 @@ last_announce = 0.0
 last_report = 0.0
 deadline = time.time() + LIFETIME
 
-def send(packet):
+def send(packet, unicast=None):
     sent = False
     try:
         sock.sendto(packet, (GROUP, PORT))
         sent = True
     except OSError:
         pass
-    for target in UNICAST:
+    for target in (UNICAST if unicast is None else unicast):
         try:
             sock.sendto(packet, (target, PORT))
             sent = True
@@ -318,6 +352,17 @@ def report(force=False):
         pass
 
 report(True)
+
+if WITHDRAW:
+    for _ in range(3):
+        send(WITHDRAW, WITHDRAW_UNICAST)
+        time.sleep(0.15)
+
+try:
+    with open(LIVE, "w") as handle:
+        json.dump({"goodbye": base64.b64encode(GOODBYE).decode(), "unicast": UNICAST}, handle)
+except OSError:
+    pass
 
 while time.time() < deadline and not os.path.exists(STOP):
     now = time.time()
@@ -348,6 +393,13 @@ while time.time() < deadline and not os.path.exists(STOP):
 for _ in range(3):
     send(GOODBYE)
     time.sleep(0.15)
+try:
+    with open(LIVE) as handle:
+        left = json.load(handle)
+    if left.get("goodbye") == base64.b64encode(GOODBYE).decode():
+        os.remove(LIVE)
+except (OSError, ValueError):
+    pass
 report(True)
 sock.close()
 `
@@ -377,6 +429,16 @@ function stopStaleResponders(store: any, directory: string): void {
     if (!/^mdns-.*\.status\.json$/.test(name)) continue
     const stem = name.replace(/\.status\.json$/, "")
     try { store.writeAsStringSync(`${directory}/${stem}.stop`, "stop") } catch { /* gone already */ }
+  }
+}
+
+/** The record a killed run left behind, or null when it ended cleanly. */
+function readLiveRecord(store: any, path: string): LiveRecord | null {
+  try {
+    if (store.existsSync(path) !== true) return null
+    return parseLiveRecord(String(store.readAsStringSync(path) ?? ""))
+  } catch {
+    return null
   }
 }
 
@@ -481,10 +543,14 @@ export async function publishMdnsService(
   const stem = `${directory}/mdns-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
   const stopPath = `${stem}.stop`
   const statusPath = `${stem}.status.json`
+  const livePath = `${directory}/mdns-live.json`
+  const previous = readLiveRecord(store, livePath)
 
   const finished = run(responderScript({
     announcement, goodbye, addresses, match, hostMatch, unicast: service.unicast ?? [],
-    stopPath, statusPath, lifetimeMs,
+    stopPath, statusPath, livePath,
+    withdraw: previous?.goodbye ?? "", withdrawUnicast: previous?.unicast ?? [],
+    lifetimeMs,
   }))
     .catch(() => null)
 
