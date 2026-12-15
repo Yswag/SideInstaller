@@ -164,7 +164,7 @@ export function SettingsPage() {
             : <Button title={t("settings.account.forget")} role="destructive" action={() => engine.forgetAccount()} disabled={locked} />}
         </Section>
 
-        <Section header={<Text>{t("settings.refresh")}</Text>} footer={<Text>{t("settings.refresh.note")}</Text>}>
+        <Section header={<Text>{t("settings.refresh")}</Text>}>
           <Picker
             title={t("settings.refresh.scope")}
             value={refreshScope.value}
