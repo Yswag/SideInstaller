@@ -467,6 +467,8 @@ export const zhHant: Catalog = {
   "apps.certificateRevoked": "「{name}」的憑證已被撤銷，請重新安裝。",
   "apps.certificateExpired": "「{name}」的憑證已過期，請重新安裝。",
   "apps.appIdAdded": "已重新註冊 App ID：{identifier}。",
+  "apps.capabilitiesRestored": "已補回功能：{names}。",
+  "apps.capabilityRestoreFailed": "無法補回 {name}：{message}",
   "apps.check": "檢查",
   "apps.checkBegin": "正在檢查 {count} 個 App…",
   "apps.checkDone": "檢查完成：{ours} 正常、{missing} 未安裝、{foreign} 其他簽名、{stale} 描述檔不符。",

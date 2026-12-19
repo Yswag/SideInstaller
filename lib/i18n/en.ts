@@ -468,6 +468,8 @@ export const en = {
   "apps.certificateRevoked": "Certificate for “{name}” was revoked. Reinstall the app.",
   "apps.certificateExpired": "Certificate for “{name}” expired. Reinstall the app.",
   "apps.appIdAdded": "Re-registered App ID {identifier}.",
+  "apps.capabilitiesRestored": "Restored capabilities: {names}.",
+  "apps.capabilityRestoreFailed": "Could not restore {name}: {message}",
   "apps.check": "Verify",
   "apps.checkBegin": "Checking {count} app(s) on device…",
   "apps.checkDone": "Checked: {ours} ok, {missing} missing, {foreign} other signer, {stale} profile mismatch.",

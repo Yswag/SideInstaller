@@ -21,7 +21,9 @@ import {
   type AnisetteClaim, type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import { capabilitiesIn, capabilityName, remoteCapabilityEnabled } from "./entitlements"
+import {
+  capabilitiesHeldBy, capabilitiesIn, capabilitiesToRestore, capabilityName, remoteCapabilityEnabled,
+} from "./entitlements"
 import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
@@ -1293,6 +1295,18 @@ export class Engine {
       const group = await client.ensureAppGroup(teamId, record.name, record.appGroup)
       const withGroup = await client.ensureAppGroupCapability(teamId, appId)
       await client.assignAppGroup(teamId, group, withGroup.appIdId)
+    }
+
+    const missing = capabilitiesToRestore(record.capabilities, appId.features)
+    if (missing.length > 0) {
+      const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing, appId)
+      const refused = outcomes.find(outcome => !outcome.ok)
+      if (refused !== undefined) {
+        throw new StepError("apps.capabilityRestoreFailed", {
+          name: capabilityName(refused.capability), message: refused.error,
+        })
+      }
+      this.say("apps.capabilitiesRestored", { names: missing.map(capabilityName).join(", ") }, "ok")
     }
 
     const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
@@ -2998,14 +3012,14 @@ export async function requestMemoryCapabilities(
   client: PortalClient,
   teamId: string,
   appId: AppId,
-): Promise<AppId> {
+): Promise<string[]> {
   const ineligible = loadIneligibleCapabilities(teamId)
   const wanted = capabilitiesIn("memory").map(capability => capability.id)
     .filter(id => !ineligible.includes(id))
   const missing = wanted.filter(id => !remoteCapabilityEnabled(appId.features, id))
   if (missing.length === 0) {
     ctx.say("install.memoryAlready", { count: wanted.length })
-    return appId
+    return []
   }
   const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing, appId)
   for (const outcome of outcomes) {
@@ -3016,7 +3030,7 @@ export async function requestMemoryCapabilities(
     .filter(outcome => !outcome.ok && INELIGIBLE_MEMBERSHIP.test(outcome.error))
     .map(outcome => outcome.capability)
   if (refusedForMembership.length > 0) saveIneligibleCapabilities(teamId, refusedForMembership)
-  return appId
+  return outcomes.filter(outcome => outcome.ok).map(outcome => outcome.capability)
 }
 
 const INELIGIBLE_MEMBERSHIP = /does not have a program membership that is eligible/i
@@ -3047,6 +3061,7 @@ interface Provisioned {
   identifier: string
   group: AppGroup
   granted: string[]
+  capabilities: string[]
   profile: ProvisioningProfile
   altAppGroups: string[] | undefined
   key: SigningKey
@@ -3084,7 +3099,10 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
   const known = listing.appIds.find(appId => appId.identifier === identifier)
   let appId = known ?? await client.addAppId(teamId, identifier, app.name)
   ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
-  if (ctx.requestMoreMemory === true) appId = await requestMemoryCapabilities(ctx, client, teamId, appId)
+  const enabled = ctx.requestMoreMemory === true
+    ? await requestMemoryCapabilities(ctx, client, teamId, appId)
+    : []
+  const capabilities = capabilitiesHeldBy(appId.features, enabled)
 
   // The App Group, registered and assigned before the profile is cut: a profile only grants
   // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
@@ -3119,7 +3137,7 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
   ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
     name: certificateLabel(identity.certificate),
   })
-  return { client, identifier, group, granted, profile, altAppGroups, key, jwk, identity }
+  return { client, identifier, group, granted, capabilities, profile, altAppGroups, key, jwk, identity }
 }
 
 /**
@@ -3188,6 +3206,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       identifier: app.identifier,
       group: null as AppGroup | null,
       granted: [] as string[],
+      capabilities: [] as string[],
       profile: customBundle!.profile,
       altAppGroups: undefined as string[] | undefined,
       key: keyFromJwk(customBundle!.jwk),
@@ -3207,6 +3226,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       identifier: string
       group: AppGroup | null
       granted: string[]
+      capabilities: string[]
       profile: ProvisioningProfile
       altAppGroups: string[] | undefined
       key: ReturnType<typeof keyFromJwk>
@@ -3350,7 +3370,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           },
         },
       })
-      const { client, identifier, group, granted, profile, jwk, identity } = await provisioned
+      const { client, identifier, group, granted, capabilities, profile, jwk, identity } = await provisioned
       const guest = app.guest
       // What the archives this step hands over are protected with: AltStore-family apps expect the
       // certificate's machine id, and the file carries whatever this is either way.
@@ -3372,6 +3392,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         certificateSerial: identity.certificate.serialNumber,
         certificateExpiresAt: identity.certificate.expirationDate,
         signerKind: customBundle !== null ? "customCert" : "appleId",
+        capabilities,
       }))
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
