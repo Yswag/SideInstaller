@@ -3,3 +3,4 @@ dev/
 
 # Root-level documentation (work-in-progress notes)
 /*.md
+!changelog.md
