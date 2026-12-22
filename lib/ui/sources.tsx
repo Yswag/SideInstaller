@@ -18,6 +18,7 @@ type Install = () => void
 
 const SHELF_PAGE = 20
 const RESULTS_PAGE = 40
+const VERSIONS_PAGE = 30
 
 async function addSource(): Promise<void> {
   const input = await Dialog.prompt({
@@ -95,7 +96,7 @@ function Shelf({ entry, onInstall }: { entry: SourceEntry, onInstall: Install })
         ? (
           <ScrollView axes="horizontal" scrollIndicator="hidden" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
             <LazyHStack alignment="top" spacing={18}>
-              {shown.map(app => <Tile key={app.bundleIdentifier} app={app} source={source} onInstall={onInstall} />)}
+              {shown.map(app => <Tile key={app.id} app={app} source={source} onInstall={onInstall} />)}
               {more}
             </LazyHStack>
           </ScrollView>
@@ -127,7 +128,7 @@ function Results({ query, onInstall }: { query: string, onInstall: Install }) {
   return (
     <LazyVStack spacing={0} padding={{ horizontal: MARGIN }}>
       {shown.map((match, index) => (
-        <VStack key={`${match.source.identifier}|${match.app.bundleIdentifier}`} spacing={0}>
+        <VStack key={`${match.source.identifier}|${match.app.id}`} spacing={0}>
           {index > 0 ? <Hairline /> : null}
           <ResultRow app={match.app} source={match.source} onInstall={onInstall} />
         </VStack>
@@ -220,9 +221,10 @@ function Screenshots({ app }: { app: SourceApp }) {
   )
 }
 
-function VersionRow({ app, version, tint, disabled, onInstall }: {
+function VersionRow({ app, version, notes, tint, disabled, onInstall }: {
   app: SourceApp
   version: SourceVersion
+  notes?: string
   tint: Color
   disabled: boolean
   onInstall: (version: SourceVersion) => void
@@ -231,6 +233,9 @@ function VersionRow({ app, version, tint, disabled, onInstall }: {
     <HStack padding={{ vertical: 14 }} spacing={12}>
       <VStack alignment="leading" spacing={4}>
         <Text font="body" fontWeight="semibold" monospacedDigit>{version.version}</Text>
+        {notes !== undefined
+          ? <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={2} multilineTextAlignment="leading">{notes}</Text>
+          : null}
         <Caption>{`${shortDate(version.date)}  ·  ${megabytes(version.size)}`}</Caption>
       </VStack>
       <Spacer />
@@ -241,11 +246,23 @@ function VersionRow({ app, version, tint, disabled, onInstall }: {
   )
 }
 
+function sharedVersions(versions: SourceVersion[]): Set<string> {
+  const seen = new Set<string>()
+  const shared = new Set<string>()
+  for (const { version } of versions) {
+    if (seen.has(version)) shared.add(version)
+    seen.add(version)
+  }
+  return shared
+}
+
 export function AppDetail({ app, source, onInstall }: { app: SourceApp, source: Source, onInstall: Install }) {
   useLiveTick()
   const scheme = useColorScheme()
   const palette = paletteOf(app.tint, scheme === "dark" ? "dark" : "light")
   const [expanded, setExpanded] = useState(false)
+  const { shown, more } = usePage(app.versions, VERSIONS_PAGE)
+  const shared = sharedVersions(app.versions)
   const latest = app.versions[0]
   const running = engine.isRunning
   const installingThis = running && engine.sourceTarget?.name === app.name
@@ -296,12 +313,22 @@ export function AppDetail({ app, source, onInstall }: { app: SourceApp, source: 
             )
             : null}
           <Text font="title3" fontWeight="bold" kerning={-0.3} padding={{ top: 24, bottom: 4 }}>{t("detail.versions")}</Text>
-          {app.versions.map((version, index) => (
-            <VStack key={`${version.version}|${index}`} spacing={0}>
-              {index > 0 ? <Hairline /> : null}
-              <VersionRow app={app} version={version} tint={palette.text} disabled={running} onInstall={install} />
-            </VStack>
-          ))}
+          <LazyVStack spacing={0}>
+            {shown.map((version, index) => (
+              <VStack key={`${version.version}|${index}`} spacing={0}>
+                {index > 0 ? <Hairline /> : null}
+                <VersionRow
+                  app={app}
+                  version={version}
+                  notes={shared.has(version.version) ? version.notes?.replace(/\s+/g, " ") : undefined}
+                  tint={palette.text}
+                  disabled={running}
+                  onInstall={install}
+                />
+              </VStack>
+            ))}
+            {more}
+          </LazyVStack>
           <Spacer minLength={48} />
         </VStack>
       </VStack>

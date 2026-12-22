@@ -137,5 +137,5 @@ export async function download(getText: GetText, url: string): Promise<string> {
 }
 
 function haystack(app: SourceApp): string {
-  return [app.name, app.developer, app.subtitle ?? "", app.bundleIdentifier].join("\n").toLowerCase()
+  return [app.name, app.developer, app.subtitle ?? "", app.bundleIdentifier ?? ""].join("\n").toLowerCase()
 }
