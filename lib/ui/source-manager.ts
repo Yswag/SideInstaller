@@ -28,6 +28,10 @@ export function sourceDirectory(): SourceDirectory {
   return directory
 }
 
+export function provideSourceDirectory(provided: SourceDirectory): void {
+  directory = provided
+}
+
 export function useSources(): number {
   const tick = useObservable(0)
   useEffect(() => {

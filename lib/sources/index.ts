@@ -10,7 +10,7 @@ export {
 
 export {
   SourceDirectory, parseDirectory,
-  type DirectoryEntry, type SourceDirectoryDeps,
+  type DirectoryEntry, type DirectoryProgress, type SourceDirectoryDeps,
 } from "./directory"
 
 export { fileCache, getText } from "./transport"

@@ -10,6 +10,11 @@ export interface DirectoryEntry {
   title: string
 }
 
+export interface DirectoryProgress {
+  done: number
+  total: number
+}
+
 export interface SourceDirectoryDeps {
   url: string
   cache: SourceCache
@@ -49,9 +54,16 @@ export class SourceDirectory {
     return this.profiles.get(url)
   }
 
-  async describe(entries: readonly DirectoryEntry[], onProfile: () => void, stopped: () => boolean): Promise<void> {
+  async describe(
+    entries: readonly DirectoryEntry[],
+    onProgress: (progress: DirectoryProgress) => void,
+    stopped: () => boolean,
+  ): Promise<void> {
     const pending = entries.filter(entry => !this.isFresh(entry.url))
+    if (pending.length === 0 || stopped()) return
+    onProgress({ done: 0, total: pending.length })
     let next = 0
+    let done = 0
     let unsaved = 0
     const save = (): void => {
       if (unsaved === 0) return
@@ -64,11 +76,11 @@ export class SourceDirectory {
         try {
           const profile = parseSourceProfile(await download(this.deps.getText, url))
           this.profiles.set(url, { ...profile, fetchedAt: this.now() })
+          if (++unsaved >= SAVE_EVERY) save()
         } catch {
-          continue
         }
-        if (++unsaved >= SAVE_EVERY) save()
-        if (!stopped()) onProfile()
+        done++
+        if (!stopped()) onProgress({ done, total: pending.length })
       }
     }
     await Promise.all(Array.from({ length: CONCURRENCY }, worker))

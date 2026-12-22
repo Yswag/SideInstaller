@@ -1,9 +1,11 @@
 import { Button, HStack, Image, LazyVStack, ProgressView, ScrollView, Text, VStack, useRef, useState } from "scripting"
 import { t } from "../i18n"
-import type { DirectoryEntry } from "../sources"
-import { AppIcon, EmptyState, Hairline, MARGIN, SkeletonRows } from "./design"
+import type { DirectoryEntry, DirectoryProgress } from "../sources"
+import { AppIcon, EmptyState, FADE, Hairline, MARGIN, RISE, SETTLE, SkeletonRows } from "./design"
 import { engine } from "./engine"
 import { DIRECTORY_NAME, sourceDirectory, sourceErrorText, sourceLibrary, useSources } from "./source-manager"
+
+const PROGRESS_LINGER_MS = 500
 
 interface Row {
   url: string
@@ -57,13 +59,38 @@ function DirectoryRow({ row, busy, onAdd }: { row: Row, busy: boolean, onAdd: ()
   )
 }
 
+function ProgressPill({ progress }: { progress: DirectoryProgress | null }) {
+  return (
+    <VStack spacing={0} frame={{ maxWidth: "infinity" }} animation={{ animation: SETTLE, value: progress !== null }}>
+      {progress !== null
+        ? (
+          <HStack key="progress" padding={{ horizontal: 16, bottom: 8 }} transition={RISE}>
+            <HStack spacing={14} padding={{ horizontal: 18, vertical: 14 }} frame={{ maxWidth: "infinity" }} glassEffect="capsule">
+              <ProgressView
+                value={progress.done}
+                total={progress.total}
+                progressViewStyle="linear"
+                tint="label"
+                animation={{ animation: SETTLE, value: progress.done }}
+              />
+              <Text font="subheadline" fontWeight="semibold" monospacedDigit foregroundStyle="label" fixedSize>
+                {`${progress.done}/${progress.total}`}
+              </Text>
+            </HStack>
+          </HStack>
+        )
+        : <VStack key="idle" frame={{ height: 0 }} transition={FADE} />}
+    </VStack>
+  )
+}
+
 export function SourceDirectoryPage() {
   useSources()
   const [entries, setEntries] = useState<DirectoryEntry[]>(() => sourceDirectory().cached())
   const [failure, setFailure] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const [adding, setAdding] = useState<string[]>([])
-  const [, setProfiled] = useState(0)
+  const [progress, setProgress] = useState<DirectoryProgress | null>(null)
   const visit = useRef(0)
 
   const load = async (): Promise<void> => {
@@ -79,7 +106,17 @@ export function SourceDirectoryPage() {
       if (left()) return
       setFailure(sourceErrorText(error))
     }
-    void sourceDirectory().describe(listed, () => setProfiled(count => count + 1), () => left() || engine.isRunning)
+    void describe(listed, left)
+  }
+
+  const describe = async (listed: DirectoryEntry[], left: () => boolean): Promise<void> => {
+    await sourceDirectory().describe(listed, setProgress, () => left() || engine.isRunning)
+    setTimeout(() => { if (!left()) setProgress(null) }, PROGRESS_LINGER_MS)
+  }
+
+  const leave = (): void => {
+    visit.current++
+    setProgress(null)
   }
 
   const add = async (url: string): Promise<void> => {
@@ -101,7 +138,8 @@ export function SourceDirectoryPage() {
       searchable={{ value: query, onChanged: setQuery, prompt: t("sources.searchDirectory"), placement: "navigationBarDrawerAlwaysDisplay" }}
       refreshable={load}
       onAppear={() => { void load() }}
-      onDisappear={() => { visit.current++ }}
+      onDisappear={leave}
+      safeAreaInset={{ bottom: { content: <ProgressPill progress={progress} /> } }}
     >
       {entries.length === 0
         ? failure === null
