@@ -16,6 +16,7 @@ export interface SourceLibraryDeps {
   store: KeyValueStore
   cache: SourceCache
   getText: GetText
+  now?: () => number
 }
 
 export interface SourceEntry {
@@ -32,11 +33,18 @@ export interface AppMatch {
 
 const LIST_KEY = "sources.v1"
 
+const FETCHED_KEY = `${LIST_KEY}.fetchedAt`
+const STALE_AFTER_MS = 60 * 60 * 1000
+
 export class SourceLibrary {
   private readonly entries: SourceEntry[]
+  private readonly fetchedAt: Map<string, number>
+  private readonly now: () => number
   private readonly listeners = new Set<() => void>()
 
   constructor(private readonly deps: SourceLibraryDeps) {
+    this.now = deps.now ?? Date.now
+    this.fetchedAt = new Map(Object.entries(deps.store.get<Record<string, number>>(FETCHED_KEY) ?? {}))
     const urls = deps.store.get<string[]>(LIST_KEY) ?? []
     this.entries = urls.filter(url => typeof url === "string").map(url => this.fromCache(url))
   }
@@ -60,6 +68,7 @@ export class SourceLibrary {
     }
     this.deps.cache.write(url, body)
     this.entries.push({ url, source, error: null, loading: false })
+    this.fetchedAt.set(url, this.now())
     this.persist()
     this.notify()
     return source
@@ -70,35 +79,51 @@ export class SourceLibrary {
     if (index < 0) return
     this.entries.splice(index, 1)
     this.deps.cache.remove(url)
+    this.fetchedAt.delete(url)
     this.persist()
     this.notify()
   }
 
-  async refresh(): Promise<void> {
-    if (this.entries.length === 0) return
-    for (const entry of this.entries) entry.loading = true
+  async refresh(url?: string): Promise<void> {
+    await this.reload(this.entries.filter(entry => url === undefined || entry.url === url))
+  }
+
+  async refreshStale(): Promise<void> {
+    await this.reload(this.entries.filter(entry => !entry.loading && this.isStale(entry)))
+  }
+
+  private isStale(entry: SourceEntry): boolean {
+    const age = this.now() - (this.fetchedAt.get(entry.url) ?? 0)
+    return entry.source === null || age < 0 || age >= STALE_AFTER_MS
+  }
+
+  private async reload(entries: SourceEntry[]): Promise<void> {
+    if (entries.length === 0) return
+    for (const entry of entries) entry.loading = true
     this.notify()
-    await Promise.all(this.entries.map(async entry => {
+    await Promise.all(entries.map(async entry => {
       try {
         const body = await download(this.deps.getText, entry.url)
         entry.source = parseSource(body, entry.url)
         entry.error = null
         this.deps.cache.write(entry.url, body)
+        this.fetchedAt.set(entry.url, this.now())
       } catch (error) {
         entry.error = error instanceof SourceError ? error.code : "network"
       } finally {
         entry.loading = false
       }
     }))
+    this.persist()
     this.notify()
   }
 
-  search(query: string): AppMatch[] {
+  search(query: string, url?: string): AppMatch[] {
     const needle = query.trim().toLowerCase()
     const matches: AppMatch[] = []
     for (const entry of this.entries) {
       const source = entry.source
-      if (source === null) continue
+      if (source === null || (url !== undefined && entry.url !== url)) continue
       for (const app of source.apps) {
         if (needle.length === 0 || haystack(app).includes(needle)) matches.push({ source, app })
       }
@@ -117,7 +142,9 @@ export class SourceLibrary {
   }
 
   private persist(): void {
-    this.deps.store.set(LIST_KEY, this.entries.map(entry => entry.url))
+    const urls = this.entries.map(entry => entry.url)
+    this.deps.store.set(LIST_KEY, urls)
+    this.deps.store.set(FETCHED_KEY, Object.fromEntries(urls.map(url => [url, this.fetchedAt.get(url) ?? 0])))
   }
 
   private notify(): void {

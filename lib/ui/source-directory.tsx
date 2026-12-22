@@ -1,7 +1,7 @@
 import { Button, HStack, Image, LazyVStack, ProgressView, ScrollView, Text, VStack, useRef, useState } from "scripting"
 import { t } from "../i18n"
 import type { DirectoryEntry, DirectoryProgress } from "../sources"
-import { AppIcon, EmptyState, FADE, Hairline, MARGIN, RISE, SETTLE, SkeletonRows } from "./design"
+import { AppIcon, EDGE, EmptyState, FADE, Hairline, RISE, SETTLE, SkeletonRows } from "./design"
 import { engine } from "./engine"
 import { DIRECTORY_NAME, sourceDirectory, sourceErrorText, sourceLibrary, useSources } from "./source-manager"
 
@@ -143,12 +143,12 @@ export function SourceDirectoryPage() {
     >
       {entries.length === 0
         ? failure === null
-          ? <VStack padding={{ horizontal: MARGIN, top: 12 }}><SkeletonRows count={6} /></VStack>
+          ? <VStack padding={{ horizontal: EDGE, top: 12 }}><SkeletonRows count={6} /></VStack>
           : <EmptyState systemImage="wifi.exclamationmark" title={failure} action={{ title: t("sources.refresh"), run: () => { void load() } }} />
         : rows.length === 0
           ? <EmptyState systemImage="magnifyingglass" title={t("sources.noResults")} />
           : (
-            <LazyVStack spacing={0} padding={{ horizontal: MARGIN, bottom: 40 }}>
+            <LazyVStack spacing={0} padding={{ horizontal: EDGE, bottom: 40 }}>
               {rows.map((row, index) => (
                 <VStack key={row.url} spacing={0}>
                   {index > 0 ? <Hairline /> : null}
