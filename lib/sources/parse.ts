@@ -38,6 +38,12 @@ export interface Source {
   apps: SourceApp[]
 }
 
+export interface SourceProfile {
+  name: string
+  summary?: string
+  iconURL?: string
+}
+
 export type SourceErrorCode = "invalidURL" | "network" | "http" | "notJSON" | "notSource" | "duplicate"
 
 export class SourceError extends Error {
@@ -186,7 +192,7 @@ function appOf(value: unknown): SourceApp | undefined {
   return app
 }
 
-export function parseSource(body: string, url: string): Source {
+function rootOf(body: string): { json: Json, name: string, apps: unknown[] } {
   let json: unknown
   try {
     json = JSON.parse(body)
@@ -196,9 +202,28 @@ export function parseSource(body: string, url: string): Source {
   if (!isObject(json) || !Array.isArray(json.apps)) throw new SourceError("notSource")
   const name = text(json.name)
   if (name === undefined) throw new SourceError("notSource")
+  return { json, name, apps: json.apps }
+}
+
+export function parseSourceProfile(body: string): SourceProfile {
+  const { json, name, apps } = rootOf(body)
+  const profile: SourceProfile = { name }
+  const summary = (text(json.subtitle) ?? text(json.description))?.replace(/\s+/g, " ")
+  let iconURL = webURL(json.iconURL)
+  for (const app of apps) {
+    if (iconURL !== undefined) break
+    if (isObject(app)) iconURL = webURL(app.iconURL)
+  }
+  if (summary !== undefined) profile.summary = summary
+  if (iconURL !== undefined) profile.iconURL = iconURL
+  return profile
+}
+
+export function parseSource(body: string, url: string): Source {
+  const { json, name, apps: listed } = rootOf(body)
   const seen = new Set<string>()
   const apps: SourceApp[] = []
-  for (const raw of json.apps) {
+  for (const raw of listed) {
     const app = appOf(raw)
     if (app === undefined || seen.has(app.bundleIdentifier)) continue
     seen.add(app.bundleIdentifier)

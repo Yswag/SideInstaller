@@ -53,7 +53,7 @@ export class SourceLibrary {
   async add(input: string): Promise<Source> {
     const url = normalizeSourceURL(input)
     if (this.entries.some(entry => entry.url === url)) throw new SourceError("duplicate", url)
-    const body = await this.download(url)
+    const body = await download(this.deps.getText, url)
     const source = parseSource(body, url)
     if (this.entries.some(entry => entry.source?.identifier === source.identifier)) {
       throw new SourceError("duplicate", source.identifier)
@@ -80,7 +80,7 @@ export class SourceLibrary {
     this.notify()
     await Promise.all(this.entries.map(async entry => {
       try {
-        const body = await this.download(entry.url)
+        const body = await download(this.deps.getText, entry.url)
         entry.source = parseSource(body, entry.url)
         entry.error = null
         this.deps.cache.write(entry.url, body)
@@ -116,17 +116,6 @@ export class SourceLibrary {
     }
   }
 
-  private async download(url: string): Promise<string> {
-    let response: { status: number, body: string }
-    try {
-      response = await this.deps.getText(url)
-    } catch (error) {
-      throw new SourceError("network", String(error))
-    }
-    if (response.status < 200 || response.status >= 300) throw new SourceError("http", String(response.status))
-    return response.body
-  }
-
   private persist(): void {
     this.deps.store.set(LIST_KEY, this.entries.map(entry => entry.url))
   }
@@ -134,6 +123,17 @@ export class SourceLibrary {
   private notify(): void {
     for (const listener of [...this.listeners]) listener()
   }
+}
+
+export async function download(getText: GetText, url: string): Promise<string> {
+  let response: { status: number, body: string }
+  try {
+    response = await getText(url)
+  } catch (error) {
+    throw new SourceError("network", String(error))
+  }
+  if (response.status < 200 || response.status >= 300) throw new SourceError("http", String(response.status))
+  return response.body
 }
 
 function haystack(app: SourceApp): string {

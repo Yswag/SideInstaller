@@ -1,6 +1,6 @@
 import {
-  Button, HStack, Image, Navigation, NavigationLink, NavigationStack, Rectangle, ScrollView, Spacer, Text,
-  Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useState,
+  Button, HStack, Image, LazyHStack, LazyVStack, Menu, Navigation, NavigationLink, NavigationStack, Rectangle, ScrollView,
+  Spacer, Text, Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useState,
   type Color,
 } from "scripting"
 import { t } from "../i18n"
@@ -10,9 +10,14 @@ import {
 } from "./design"
 import { engine, useLiveTick } from "./engine"
 import { RunBar } from "./home"
-import { sourceErrorText, sourceLibrary, targetOf, useSources } from "./source-manager"
+import { usePage } from "./paging"
+import { SourceDirectoryPage } from "./source-directory"
+import { DIRECTORY_NAME, sourceErrorText, sourceLibrary, targetOf, useSources } from "./source-manager"
 
 type Install = () => void
+
+const SHELF_PAGE = 20
+const RESULTS_PAGE = 40
 
 async function addSource(): Promise<void> {
   const input = await Dialog.prompt({
@@ -20,7 +25,7 @@ async function addSource(): Promise<void> {
     placeholder: t("sources.addPrompt"),
     keyboardType: "URL",
   })
-  if (input === null || input.trim().length === 0) return
+  if (typeof input !== "string" || input.trim().length === 0) return
   try {
     await sourceLibrary().add(input)
   } catch (error) {
@@ -74,7 +79,7 @@ function Tile({ app, source, onInstall }: { app: SourceApp, source: Source, onIn
       <VStack alignment="leading" spacing={0} frame={{ width: 92 }}>
         <AppIcon url={app.iconURL} name={app.name} size={92} badge={app.beta ? "Beta" : undefined} />
         <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1} padding={{ top: 16 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>{app.name}</Text>
-        <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={2} multilineTextAlignment="leading" padding={{ top: 2 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>{app.subtitle ?? app.developer}</Text>
+        <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={{ max: 2, reservesSpace: true }} multilineTextAlignment="leading" padding={{ top: 2 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>{app.subtitle ?? app.developer}</Text>
       </VStack>
     </NavigationLink>
   )
@@ -82,15 +87,17 @@ function Tile({ app, source, onInstall }: { app: SourceApp, source: Source, onIn
 
 function Shelf({ entry, onInstall }: { entry: SourceEntry, onInstall: Install }) {
   const source = entry.source
+  const { shown, more } = usePage(source?.apps ?? [], SHELF_PAGE)
   return (
     <VStack alignment="leading" spacing={14}>
       <SourceHeader entry={entry} />
       {source !== null && source.apps.length > 0
         ? (
           <ScrollView axes="horizontal" scrollIndicator="hidden" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
-            <HStack alignment="top" spacing={18}>
-              {source.apps.map(app => <Tile key={app.bundleIdentifier} app={app} source={source} onInstall={onInstall} />)}
-            </HStack>
+            <LazyHStack alignment="top" spacing={18}>
+              {shown.map(app => <Tile key={app.bundleIdentifier} app={app} source={source} onInstall={onInstall} />)}
+              {more}
+            </LazyHStack>
           </ScrollView>
         )
         : null}
@@ -115,16 +122,18 @@ function ResultRow({ app, source, onInstall }: { app: SourceApp, source: Source,
 
 function Results({ query, onInstall }: { query: string, onInstall: Install }) {
   const matches = sourceLibrary().search(query)
+  const { shown, more } = usePage(matches, RESULTS_PAGE)
   if (matches.length === 0) return <EmptyState systemImage="magnifyingglass" title={t("sources.noResults")} />
   return (
-    <VStack spacing={0} padding={{ horizontal: MARGIN }}>
-      {matches.map((match, index) => (
+    <LazyVStack spacing={0} padding={{ horizontal: MARGIN }}>
+      {shown.map((match, index) => (
         <VStack key={`${match.source.identifier}|${match.app.bundleIdentifier}`} spacing={0}>
           {index > 0 ? <Hairline /> : null}
           <ResultRow app={match.app} source={match.source} onInstall={onInstall} />
         </VStack>
       ))}
-    </VStack>
+      {more}
+    </LazyVStack>
   )
 }
 
@@ -132,6 +141,7 @@ export function SourcesPage({ onSettings, onInstall }: { onSettings: () => void,
   const dismiss = Navigation.useDismiss()
   useSources()
   const [query, setQuery] = useState("")
+  const [browsing, setBrowsing] = useState(false)
   const library = sourceLibrary()
   const entries = library.list
 
@@ -147,13 +157,17 @@ export function SourcesPage({ onSettings, onInstall }: { onSettings: () => void,
         searchable={entries.length > 0 ? { value: query, onChanged: setQuery, prompt: t("sources.search") } : undefined}
         refreshable={async () => { await library.refresh() }}
         safeAreaInset={{ bottom: { content: <RunBar onOpen={onInstall} /> } }}
+        navigationDestination={{ isPresented: browsing, onChanged: setBrowsing, content: <SourceDirectoryPage /> }}
         toolbar={
           <Toolbar>
             <ToolbarItem placement="topBarLeading">
               <Button title={t("button.close")} systemImage="xmark" action={dismiss} />
             </ToolbarItem>
             <ToolbarItem placement="topBarTrailing">
-              <Button title={t("sources.add")} systemImage="plus" action={() => { void addSource() }} />
+              <Menu title={t("sources.add")} systemImage="plus">
+                <Button title={DIRECTORY_NAME} systemImage="books.vertical" action={() => setBrowsing(true)} />
+                <Button title={t("sources.enterURL")} systemImage="link" action={() => { void addSource() }} />
+              </Menu>
             </ToolbarItem>
             <ToolbarItem placement="topBarTrailing">
               <Button title={t("button.settings")} systemImage="gearshape" action={onSettings} />
@@ -162,9 +176,9 @@ export function SourcesPage({ onSettings, onInstall }: { onSettings: () => void,
         }
       >
         {entries.length === 0
-          ? <EmptyState systemImage="square.stack" title={t("sources.empty")} action={{ title: t("sources.add"), run: () => { void addSource() } }} />
+          ? <EmptyState systemImage="square.stack" title={t("sources.empty")} action={{ title: DIRECTORY_NAME, run: () => setBrowsing(true) }} />
           : query.trim().length > 0
-            ? <Results query={query} onInstall={onInstall} />
+            ? <Results key={query} query={query} onInstall={onInstall} />
             : (
               <VStack alignment="leading" spacing={28} padding={{ top: 8, bottom: 40 }}>
                 {entries.map((entry, index) => (
