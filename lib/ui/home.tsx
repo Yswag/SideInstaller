@@ -147,12 +147,16 @@ function RunStage({ onClose }: { onClose: () => void }) {
   )
 }
 
+function directLinkKey(link: ReflectionSnapshot): TranslationKey {
+  if (link.state === "active") return "home.link.direct"
+  if (link.state === "noService") return "home.link.rejected"
+  if (link.state !== "off") return "home.link.unknown"
+  if (!link.hasRecord) return "home.link.notImported"
+  return link.hasInterface ? "home.link.unreachable" : "home.link.needsInterface"
+}
+
 function linkKey(link: ReflectionSnapshot): TranslationKey {
-  if (link.mode === "lockdown") {
-    if (link.state === "active") return "home.link.direct"
-    if (link.state === "off" && !link.hasRecord) return "home.link.notImported"
-    if (link.state === "off" && link.hasRecord && !link.hasInterface) return "home.link.needsInterface"
-  }
+  if (link.mode === "lockdown") return directLinkKey(link)
   switch (link.state) {
     case "active": return "home.link.active"
     case "connecting": return "home.link.connecting"
@@ -166,9 +170,10 @@ function heroStatus(link: ReflectionSnapshot): { key: TranslationKey, color: Col
   if (stoppedStepOf(engine.steps) !== null) return { key: "home.status.attention", color: "systemOrange" }
   if (engine.activeSigner === null) return { key: "home.status.signedOut", color: "systemOrange" }
   if (link.mode === "lockdown") {
-    if (link.state === "active") return { key: "home.link.direct", color: "tertiaryLabel" }
-    if (link.state === "off" && !link.hasRecord) return { key: "home.link.notImported", color: "systemOrange" }
-    if (link.state === "off" && link.hasRecord && !link.hasInterface) return { key: "home.link.needsInterface", color: "systemOrange" }
+    const key = directLinkKey(link)
+    if (key === "home.link.rejected" || key === "home.link.notImported" || key === "home.link.needsInterface") {
+      return { key, color: "systemOrange" }
+    }
   }
   if (link.state === "off") return { key: "home.status.offline", color: "systemRed" }
   if (link.state === "noService") return { key: "home.status.waiting", color: "systemOrange" }
