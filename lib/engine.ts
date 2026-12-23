@@ -42,8 +42,8 @@ import {
 } from "./apps"
 import {
   InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
-  openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord, writeIntoDocuments,
-  type DeliveryStage, type DeviceLink, type InstallProgress, type SeedOutcome, type TcpProbe,
+  openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
+  type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
@@ -3655,6 +3655,7 @@ async function seedPairing(
     return
   }
 
+  const accountFile = accountFileFor(target, account)
   ctx.say("install.pairingWriting", { app: target.name, path: target.relativePath })
   let seeded: SeedOutcome
   try {
@@ -3664,6 +3665,7 @@ async function seedPairing(
       target,
       xml,
       udid,
+      ...(accountFile?.kind === "ready" ? { accountFile } : {}),
     })
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -3691,28 +3693,42 @@ async function seedPairing(
 
   // The certificate hand-off, last, as the original does it: without it SideStore revokes the
   // certificate that signed it and makes its own on first sign-in.
-  if (target.sideStoreHome === null) return
-  if (account.anisette === null) return
-  if (!account.importsSideconfSilently) return
-  if (account.anisette.adiPb.length === 0) {
+  if (accountFile === null) return
+  if (accountFile.kind === "noIdentity") {
     ctx.say("install.accountNoIdentity", { app: target.name }, "warn")
     return
   }
-  const relative = `${documentsPrefix(target.sideStoreHome)}${SIDECONF_FILE_NAME}`
+  const reason = accountFile.kind === "failed" ? accountFile.reason : seeded.accountError
+  if (accountFile.kind === "failed" || reason !== null) {
+    ctx.say("install.accountFailed", { app: target.name, reason: reason ?? "" }, "warn")
+    return
+  }
+  ctx.say("install.accountWritten", { app: target.name, path: accountFile.relativePath, bytes: accountFile.data.length })
+}
+
+type AccountFile =
+  | { kind: "ready", relativePath: string, data: Bytes }
+  | { kind: "noIdentity" }
+  | { kind: "failed", reason: string }
+
+function accountFileFor(target: PairingTarget, account: SeedAccount): AccountFile | null {
+  if (target.sideStoreHome === null || account.anisette === null || !account.importsSideconfSilently) return null
+  if (account.anisette.adiPb.length === 0) return { kind: "noIdentity" }
   try {
-    const bytes = sideconfBytes({
-      email: account.email,
-      certificateDer: account.certificateDer,
-      jwk: account.jwk,
-      password: account.password,
-      anisetteIdentifier: account.anisette.identifier,
-      anisetteAdiBlob: account.anisette.adiPb,
-    })
-    await writeIntoDocuments(device, bundleId, relative, bytes)
-    ctx.say("install.accountWritten", { app: target.name, path: relative, bytes: bytes.length })
+    return {
+      kind: "ready",
+      relativePath: `${documentsPrefix(target.sideStoreHome)}${SIDECONF_FILE_NAME}`,
+      data: sideconfBytes({
+        email: account.email,
+        certificateDer: account.certificateDer,
+        jwk: account.jwk,
+        password: account.password,
+        anisetteIdentifier: account.anisette.identifier,
+        anisetteAdiBlob: account.anisette.adiPb,
+      }),
+    }
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    ctx.say("install.accountFailed", { app: target.name, reason }, "warn")
+    return { kind: "failed", reason: error instanceof Error ? error.message : String(error) }
   }
 }
 

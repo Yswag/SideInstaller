@@ -22,7 +22,7 @@ export { MisagentClient } from "./misagent"
 
 // house_arrest — another app's container, as an AFC volume
 export { HouseArrestClient, withAppContainer, type ContainerScope, type ServiceOpener } from "./housearrest"
-export { listContainer, readFromDocuments, updateContainerPlist, writeIntoDocuments } from "./container"
+export { listContainer, readFromDocuments } from "./container"
 
 // Seeding another app with the pairing file
 export {
