@@ -148,6 +148,11 @@ function RunStage({ onClose }: { onClose: () => void }) {
 }
 
 function linkKey(link: ReflectionSnapshot): TranslationKey {
+  if (link.mode === "lockdown") {
+    if (link.state === "active") return "home.link.direct"
+    if (link.state === "off" && !link.hasRecord) return "home.link.notImported"
+    if (link.state === "off" && link.hasRecord && !link.hasInterface) return "home.link.needsInterface"
+  }
   switch (link.state) {
     case "active": return "home.link.active"
     case "connecting": return "home.link.connecting"
@@ -160,6 +165,11 @@ function linkKey(link: ReflectionSnapshot): TranslationKey {
 function heroStatus(link: ReflectionSnapshot): { key: TranslationKey, color: Color } {
   if (stoppedStepOf(engine.steps) !== null) return { key: "home.status.attention", color: "systemOrange" }
   if (engine.activeSigner === null) return { key: "home.status.signedOut", color: "systemOrange" }
+  if (link.mode === "lockdown") {
+    if (link.state === "active") return { key: "home.link.direct", color: "tertiaryLabel" }
+    if (link.state === "off" && !link.hasRecord) return { key: "home.link.notImported", color: "systemOrange" }
+    if (link.state === "off" && link.hasRecord && !link.hasInterface) return { key: "home.link.needsInterface", color: "systemOrange" }
+  }
   if (link.state === "off") return { key: "home.status.offline", color: "systemRed" }
   if (link.state === "noService") return { key: "home.status.waiting", color: "systemOrange" }
   if (link.state === "connecting") return { key: "home.status.connecting", color: "tertiaryLabel" }
@@ -440,8 +450,12 @@ function RunBarBody() {
   )
 }
 
+const UNKNOWN_LINK: ReflectionSnapshot = {
+  state: "unknown", wifi: null, mode: "rp", direct: null, hasInterface: false, hasRecord: false,
+}
+
 function useLink(): ReflectionSnapshot {
-  const link = useObservable<ReflectionSnapshot>({ state: "unknown", wifi: null })
+  const link = useObservable<ReflectionSnapshot>(UNKNOWN_LINK)
   useEffect(() => {
     let live = true
     let checking = false
@@ -452,7 +466,11 @@ function useLink(): ReflectionSnapshot {
       try {
         const next = await reflectionSnapshot()
         const previous = link.value
-        if (live && (previous === undefined || previous.state !== next.state || previous.wifi !== next.wifi)) link.setValue(next)
+        if (live && (previous === undefined || previous.state !== next.state || previous.wifi !== next.wifi
+          || previous.mode !== next.mode || previous.direct !== next.direct || previous.hasRecord !== next.hasRecord
+          || previous.hasInterface !== next.hasInterface)) {
+          link.setValue(next)
+        }
       } finally {
         checking = false
       }
@@ -471,7 +489,7 @@ function useLink(): ReflectionSnapshot {
       try { device?.removeNetworkChangeListener?.(onNetworkChange) } catch { }
     }
   }, [])
-  return link.value ?? { state: "unknown", wifi: null }
+  return link.value ?? UNKNOWN_LINK
 }
 
 export function HomePage({ onSettings }: { onSettings: () => void }) {

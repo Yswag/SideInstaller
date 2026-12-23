@@ -21,6 +21,7 @@ export interface PairingTarget {
   sideStoreHome: SideStoreHome | null
   /** Restricts the entry to bundle ids containing this, which splits StikDebug's two builds. */
   bundleIdContains?: string
+  remoteOnly?: boolean
 }
 
 export const PAIRING_TARGETS: PairingTarget[] = [
@@ -37,6 +38,7 @@ export const PAIRING_TARGETS: PairingTarget[] = [
     relativePath: "rp_pairing_file.plist",
     sideStoreHome: null,
     bundleIdContains: "com.stik.stikdebug",
+    remoteOnly: true,
   },
   { name: "StikTest", relativePath: "stiktest_pairing.plist", sideStoreHome: null },
   { name: "Protokolle", relativePath: "pairingFile.plist", sideStoreHome: null },
@@ -132,6 +134,12 @@ export function splitPairingRecords(xml: string, udid: string | null): SplitReco
   }
 }
 
+export function handoffRecord(target: PairingTarget, lockdownXml: string | null, remoteXml: string | null): string | null {
+  if (lockdownXml === null) return remoteXml
+  if (target.remoteOnly !== true) return lockdownXml
+  return splitPairingRecords(lockdownXml, null).remote ?? remoteXml
+}
+
 /**
  * Sets what the app's own import sets: pairing no longer reset, and the protocol whose file to load.
  * A protocol chosen in the app's settings lives under another key and is left alone.
@@ -174,7 +182,7 @@ export interface SeedOptions {
   /** The bundle id installation_proxy knows the app by. */
   bundleId: string
   target: PairingTarget
-  /** The RPPairing record, as XML. */
+  /** The pairing record to hand over, as XML: RPPairing, lockdown or both. */
   xml: string
   udid: string | null
 }
