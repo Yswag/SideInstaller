@@ -3,8 +3,6 @@ import { connectSocket, PlainPipe, relayLender, SocketReader, TunnelTcp, type Co
 import { toBase64 } from "../util"
 import type { LockdownRecord } from "./record"
 
-const LENT_SEGMENT_LIMIT = 8132
-
 export interface DirectTunnel {
   readonly info: TunnelInfo
   readonly lender: ConnectionLender | null
@@ -47,7 +45,7 @@ export async function openDirectTunnel(record: LockdownRecord, timeoutMs = 20_00
   const stack = new TunnelTcp(pipe, info.clientAddress, info.serverAddress, { mtu: info.mtu })
   return {
     info,
-    lender: relayLender(endpoint.port, LENT_SEGMENT_LIMIT),
+    lender: relayLender(endpoint.port),
     connect: port => within(timeoutMs, `opening port ${port}`, stack.connect(port)),
     stats: () => stack.stats(),
     close: () => stack.destroy(),

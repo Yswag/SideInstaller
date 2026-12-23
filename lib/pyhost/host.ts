@@ -512,6 +512,7 @@ RELAY_CHUNK = 262144
 TLS1_2_VERSION = 0x0303
 SSL_CTRL_SET_MIN_PROTO_VERSION = 123
 SSL_CTRL_SET_MAX_PROTO_VERSION = 124
+SSL_CTRL_SET_MAX_SEND_FRAGMENT = 52
 SSL_ERROR_WANT_READ = 2
 SSL_ERROR_WANT_WRITE = 3
 PskCallback = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
@@ -1012,7 +1013,7 @@ class LentSession:
         except Exception as error:
             self.error = "lend: %s %s" % (type(error).__name__, error)
             return False
-        return (self.pending_bytes > 0 and self.room() > 0) or self.need_ack
+        return self.need_ack or (self.pending_bytes > 0 and self.room() >= min(LEND_BATCH, self.pending_bytes, max(self.window >> 1, 1)))
 
     def segment(self, at, payload_length, flags):
         view = self.out_view
@@ -1319,6 +1320,7 @@ def serve_relay(conn, message, announce):
 
 DIRECT_BOUND_IF = 125
 DIRECT_MSS = 16000
+DIRECT_RECORD = 8192
 
 class DirectSockaddrIn(ctypes.Structure):
     _fields_ = [("sin_len", ctypes.c_uint8), ("sin_family", ctypes.c_uint8), ("sin_port", ctypes.c_uint16), ("sin_addr", ctypes.c_uint32), ("sin_zero", ctypes.c_char * 8)]
@@ -1485,6 +1487,8 @@ class NativeClientTls:
             lib.SSL_CTX_ctrl(self.context, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, None)
             lib.SSL_CTX_ctrl(self.context, SSL_CTRL_SET_MAX_PROTO_VERSION, TLS1_2_VERSION, None)
             lib.SSL_CTX_set_cipher_list(self.context, b"ALL:!aNULL:!eNULL:@SECLEVEL=0")
+            if lib.SSL_CTX_ctrl(self.context, SSL_CTRL_SET_MAX_SEND_FRAGMENT, DIRECT_RECORD, None) != 1:
+                raise OSError("SSL_CTX_set_max_send_fragment failed")
             lib.SSL_CTX_set_verify(self.context, 0, None)
             if lib.SSL_CTX_use_certificate_file(self.context, cert_path.encode(), 1) != 1:
                 raise OSError("SSL_CTX_use_certificate_file failed")
@@ -1557,10 +1561,6 @@ class NativeClientTls:
         if self.lib.SSL_write(self.session, ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p), len(data)) != len(data):
             raise EOFError
 
-    def send_ptr(self, address, length):
-        if self.lib.SSL_write(self.session, ctypes.c_void_p(address), length) != length:
-            raise EOFError
-
     def close(self):
         if self.session is not None:
             self.lib.SSL_free(self.session)
@@ -1619,13 +1619,11 @@ class PythonClientTls:
         return self.tls.recv_into(view)
 
     def send(self, buffer, view, length):
-        self.tls.sendall(view[:length])
+        for at in range(0, length, DIRECT_RECORD):
+            self.tls.sendall(view[at:min(at + DIRECT_RECORD, length)])
 
     def send_bytes(self, data):
         self.tls.sendall(data)
-
-    def send_ptr(self, address, length):
-        self.tls.sendall(ctypes.string_at(address, length))
 
     def close(self):
         if self.tls is not None:
@@ -1635,22 +1633,6 @@ class PythonClientTls:
         elif self.raw is not None:
             self.raw.close()
             self.raw = None
-
-class PacketTls:
-    def __init__(self, tls):
-        self.tls = tls
-
-    def send(self, buffer, view, length):
-        base = ctypes.addressof(buffer)
-        position = 0
-        while position + IPV6_HEADER <= length:
-            total = IPV6_HEADER + ((view[position + 4] << 8) | view[position + 5])
-            if position + total > length:
-                break
-            self.tls.send_ptr(base + position, total)
-            position += total
-        if position < length:
-            self.tls.send_ptr(base + position, length - position)
 
 def direct_open_service_tls(field, raw):
     lib = direct_native_tls_lib()
@@ -1828,12 +1810,11 @@ def serve_direct(conn, message, announce):
             down_view = memoryview(down).cast("B")
             downlink = Downlink()
             watched = [local, raw, lending.wake_reader]
-            packet_tls = PacketTls(tls)
             while not stop.is_set() and not heartbeat["failed"].is_set():
                 sent = False
                 for session in list(lending.sessions.values()):
                     if session.sendable():
-                        session.send(packet_tls)
+                        session.send(tls)
                         sent = True
                 lending.finish(conn)
                 if tls.pending():
@@ -1860,8 +1841,9 @@ def serve_direct(conn, message, announce):
                             total = IPV6_HEADER + ((up_view[position + 4] << 8) | up_view[position + 5])
                             if filled - position < total:
                                 break
-                            tls.send_ptr(up_base + position, total)
                             position += total
+                        if position:
+                            tls.send(up, up_view, position)
                         carry = filled - position
                         if carry and position:
                             ctypes.memmove(up_base, up_base + position, carry)

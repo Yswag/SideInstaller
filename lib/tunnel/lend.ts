@@ -12,7 +12,7 @@ export interface ConnectionLender {
   lendAfc(connection: unknown, packetNumber: number): Promise<AfcSession>
 }
 
-export function relayLender(relay: number, segmentLimit: number = Infinity): ConnectionLender {
+export function relayLender(relay: number): ConnectionLender {
   return {
     async lendAfc(connection, packetNumber) {
       if (!(connection instanceof TcpConnection)) throw new Error("lend: only this app's own TCP connections can be lent")
@@ -22,10 +22,7 @@ export function relayLender(relay: number, segmentLimit: number = Infinity): Con
       try {
         await host.lendStart({
           relay, session, packet: packetNumber,
-          connection: {
-            ...handover, mss: Math.min(handover.mss, segmentLimit),
-            source: toHex(handover.source), destination: toHex(handover.destination),
-          },
+          connection: { ...handover, source: toHex(handover.source), destination: toHex(handover.destination) },
         })
       } catch (error) {
         connection.reclaim({ seq: handover.seq, ack: handover.ack, window: handover.window })
