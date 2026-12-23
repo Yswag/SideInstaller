@@ -351,7 +351,7 @@ function PairingSheet() {
   )
 }
 
-function CertificateBlock() {
+function CertificateBlock({ trusted }: { trusted: boolean }) {
   useLiveTick()
   const busy = useObservable(false)
   const neutral = usePalette(undefined)
@@ -360,7 +360,9 @@ function CertificateBlock() {
     <VStack alignment="leading" spacing={8} padding={{ top: 20 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>
       <Hairline />
       <Text font="headline" padding={{ top: 12 }}>{t("install.certificate.title")}</Text>
-      <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">{t("install.certificate.body")}</Text>
+      {trusted
+        ? null
+        : <Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">{t("install.certificate.body")}</Text>}
       {state === "sent"
         ? <Caption color="systemGreen">{t("install.certificate.sent")}</Caption>
         : (
@@ -374,7 +376,7 @@ function CertificateBlock() {
                 void engine.pushCertificate().finally(() => busy.setValue(false))
               }}
             />
-            {state === "failed" ? <Text font="footnote" foregroundStyle="systemOrange">{t("install.certificate.failed")}</Text> : null}
+            {state === "failed" ? <Text font="footnote" foregroundStyle="systemOrange">{t(trusted ? "install.certificate.notAccepted" : "install.certificate.failed")}</Text> : null}
           </VStack>
         )}
     </VStack>
@@ -394,10 +396,14 @@ function FinishedSheet({ onClose }: { onClose: () => void }) {
         <Caption>{t("install.finished")}</Caption>
         <Text font={26} fontWeight="bold" kerning={-0.6} padding={{ top: 6 }}>{installed.name}</Text>
         <Caption>{installed.version}</Caption>
-        <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="center" padding={{ top: 16 }}>
-          {t("install.trust", { name: installed.name })}
-        </Text>
-        {engine.certificatePush === null ? null : <CertificateBlock />}
+        {installed.trust === "none"
+          ? null
+          : (
+            <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="center" padding={{ top: 16 }}>
+              {t(installed.trust === "developer" ? "install.trustDeveloper" : "install.trust", { name: installed.name })}
+            </Text>
+          )}
+        {engine.certificatePush === null ? null : <CertificateBlock trusted={installed.trust === "none"} />}
         <VStack padding={{ top: 24 }} frame={{ maxWidth: "infinity" }}>
           <WideButton title={t("button.done")} palette={neutral} action={onClose} />
         </VStack>

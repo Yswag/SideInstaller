@@ -24,7 +24,7 @@ import {
 import {
   capabilitiesHeldBy, capabilitiesIn, capabilitiesToRestore, capabilityName, remoteCapabilityEnabled,
 } from "./entitlements"
-import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
+import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
   saveActiveSigner, saveImportedCertificate,
@@ -1331,10 +1331,15 @@ export class Engine {
   }
 
   /** The app the last successful install put on the device, or null when none has. */
-  get installedApp(): { name: string, version: string } | null {
+  get installedApp(): { name: string, version: string, trust: InstallTrust } | null {
     const name = (Storage.get<string>("install.name") ?? "").trim()
     if (name.length === 0) return null
-    return { name, version: (Storage.get<string>("install.version") ?? "").trim() }
+    const trust = Storage.get<string>("install.trust")
+    return {
+      name,
+      version: (Storage.get<string>("install.version") ?? "").trim(),
+      trust: trust === "none" || trust === "developer" ? trust : "appleId",
+    }
   }
 
   /**
@@ -1376,7 +1381,8 @@ export class Engine {
     }
     this.pushedURL = url
     this.pushedSent = opened
-    this.say(opened ? "install.certificateSent" : "install.certificateRefused", {}, opened ? "ok" : "warn")
+    const refused = this.installedApp?.trust === "none" ? "install.certificateNotOpened" : "install.certificateRefused"
+    this.say(opened ? "install.certificateSent" : refused, {}, opened ? "ok" : "warn")
     this.notify()
     return opened
   }
@@ -2180,6 +2186,13 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
 
   // Still nothing: name what was tried rather than the bare address that failed.
   throw new StepError("install.noReflection")
+}
+
+export type InstallTrust = "none" | "appleId" | "developer"
+
+export function installTrustOf(profile: ProvisioningProfile, custom: boolean): InstallTrust {
+  if (!custom) return "appleId"
+  return profile.provisionedDevices === null || isPersonalTeamProfile(profile) ? "developer" : "none"
 }
 
 function holdsRemotePairing(input: Bytes | string): boolean {
@@ -3539,6 +3552,8 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       // What the finished run's popup names, which outlives this line.
       Storage.set("install.name", app.name)
       Storage.set("install.version", app.version)
+      const trust = installTrustOf(profile, customBundle !== null)
+      Storage.set("install.trust", trust)
       // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
       // afterwards instead: the popup that ends the run carries the URL its scheme takes.
       if (isLiveContainer(app.identifier)) {
@@ -3555,7 +3570,9 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       ctx.say("install.done", { name: app.name, version: app.version }, "ok")
       // The original app's own guide ends here, and it is not decoration: iOS opens no
       // development-signed app until its certificate is trusted.
-      ctx.say("install.trust", { name: app.name }, "warn")
+      if (trust !== "none") {
+        ctx.say(trust === "developer" ? "install.trustDeveloper" : "install.trust", { name: app.name }, "warn")
+      }
     } finally {
       const settled = await Promise.allSettled([preparing, linking, provisioning])
       const opened = settled[1]
