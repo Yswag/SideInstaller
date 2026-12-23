@@ -2,6 +2,8 @@ const TEMPLATE = String.raw`
 import base64, collections, contextlib, ctypes, errno, hashlib, hmac, io, json, os, plistlib, select, socket, ssl, struct, sys, tempfile, threading, time, traceback, zlib
 
 CONTROL_PORT = __CONTROL_PORT__
+THREAD_STACK = 1 << 20
+threading.stack_size(THREAD_STACK)
 stop = threading.Event()
 send_lock = threading.Lock()
 threads = []
@@ -1880,6 +1882,16 @@ def serve_direct(conn, message, announce):
     except Exception:
         pass
 
+def launch(conn, message, target, args):
+    thread = threading.Thread(target=target, args=args, daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as error:
+        reply(conn, {"id": message.get("id"), "ok": False, "error": "the host could not start a thread: %s" % error})
+        return False
+    threads.append(thread)
+    return True
+
 def answer_start(conn, message, mixed, opened, seconds):
     if not opened.wait(seconds):
         reply(conn, {"id": message["id"], "ok": False, "error": "the %s did not start in time" % message["cmd"]})
@@ -1940,13 +1952,9 @@ def main():
             private = os.urandom(32)
             reply(connection, {"id": message.get("id"), "ok": True, "privateKey": private.hex(), "publicKey": x25519_public(private).hex()})
         elif command == "directProbe":
-            thread = threading.Thread(target=serve_direct_probe, args=(connection, message), daemon=True)
-            thread.start()
-            threads.append(thread)
+            launch(connection, message, serve_direct_probe, (connection, message))
         elif command == "exec":
-            thread = threading.Thread(target=run_script, args=(connection, message), daemon=True)
-            thread.start()
-            threads.append(thread)
+            launch(connection, message, run_script, (connection, message))
         elif command in ("relay", "reflector", "direct"):
             mixed = {}
             opened = threading.Event()
@@ -1956,17 +1964,15 @@ def main():
                 mixed["extra"] = extra or {}
                 opened.set()
             if command == "relay":
-                thread = threading.Thread(target=serve_relay, args=(connection, message, announce), daemon=True)
+                started = launch(connection, message, serve_relay, (connection, message, announce))
             elif command == "direct":
-                thread = threading.Thread(target=serve_direct, args=(connection, message, announce), daemon=True)
+                started = launch(connection, message, serve_direct, (connection, message, announce))
             else:
-                thread = threading.Thread(target=serve_reflector, args=(connection, message, announce, halt, reflector_ports), daemon=True)
-            thread.start()
-            threads.append(thread)
+                started = launch(connection, message, serve_reflector, (connection, message, announce, halt, reflector_ports))
+            if not started:
+                continue
             if command == "direct":
-                thread = threading.Thread(target=answer_start, args=(connection, message, mixed, opened, 20), daemon=True)
-                thread.start()
-                threads.append(thread)
+                launch(connection, message, answer_start, (connection, message, mixed, opened, 20))
             else:
                 answer_start(connection, message, mixed, opened, 5)
         else:
