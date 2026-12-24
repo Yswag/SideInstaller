@@ -306,6 +306,9 @@ class LentStream(LentTcp, StreamWork):
         if packet[IPV6_HEADER + 13] & 0x01 and not self.ended and not self.stopped and self.error is None:
             self.error = "the device closed the connection"
 
+    def leftover(self):
+        return dict(super().leftover(), **LentTcp.state(self))
+
     def state(self):
-        return dict(super().state(), **self.leftover())
+        return self.leftover()
 `

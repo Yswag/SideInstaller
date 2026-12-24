@@ -121,6 +121,7 @@ export interface StreamLeftover {
   ended: boolean
   connectionWindow: number
   initialWindow: number
+  tcp: { seq: number, ack: number, window: number }
 }
 
 export class LendError extends Error {
@@ -135,7 +136,11 @@ const LARGEST_WRITE = 256 * 1024
 
 function streamLeftover(reply: any): StreamLeftover | null {
   if (typeof reply?.received !== "string") return null
-  return { received: reply.received, ended: reply.streamEnded === true, connectionWindow: Number(reply.connectionWindow), initialWindow: Number(reply.initialWindow) }
+  return {
+    received: reply.received, ended: reply.streamEnded === true,
+    connectionWindow: Number(reply.connectionWindow), initialWindow: Number(reply.initialWindow),
+    tcp: { seq: Number(reply.seq), ack: Number(reply.ack), window: Number(reply.window) },
+  }
 }
 
 export interface PythonHost {

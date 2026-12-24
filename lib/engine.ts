@@ -41,7 +41,7 @@ import {
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, documentsPrefix,
+  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
@@ -304,9 +304,11 @@ const DDI_STAGE: Record<DdiStage, TranslationKey> = {
 const DELIVERY_KIND: Record<DeliveryKind, TranslationKey> = {
   archive: "install.delivery.asArchive",
   folder: "install.delivery.asFolder",
+  stream: "install.delivery.asStream",
 }
 
 const DELIVERY_RETRY: Record<DeliveryRetry, TranslationKey> = {
+  archive: "install.delivery.retryArchive",
   folder: "install.delivery.retryFolder",
   unpacked: "install.delivery.retryUnpacked",
 }
@@ -3167,6 +3169,12 @@ export async function requestMemoryCapabilities(
 
 const INELIGIBLE_MEMBERSHIP = /does not have a program membership that is eligible/i
 
+function withoutResult(error: unknown): unknown {
+  if (!(error instanceof StreamInstallError)) return error
+  if (error.kind === "cancelled") return new StepError("install.cancelled")
+  return error.kind === "unanswered" ? new StepError("install.unanswered") : error
+}
+
 function machOTooLarge(error: unknown, appPath: string): unknown {
   if (!(error instanceof MachOTooLargeError)) return error
   return new StepError("install.machOTooLarge", {
@@ -3506,8 +3514,15 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
             foreground = { key: "install.phase.staging" }
             reportTransfer()
           },
+          onPause: paused => {
+            ctx.say(paused ? "install.paused" : "install.resumed")
+            if (tracker.timeline.phase !== "transfer") return
+            foreground = paused ? { key: "install.phase.paused" } : null
+            meter.restart()
+            reportTransfer()
+          },
         },
-      })
+      }).catch((error: unknown) => { throw withoutResult(error) })
       const { client, identifier, group, granted, capabilities, profile, jwk, identity } = await provisioned
       const guest = app.guest
       // What the archives this step hands over are protected with: AltStore-family apps expect the

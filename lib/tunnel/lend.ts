@@ -49,10 +49,13 @@ interface Loan {
   host: PythonHost
   session: string
   end(): Promise<LendState>
+  recover(error: unknown): void
 }
 
 function remainderOf(leftover: StreamLeftover | null): StreamRemainder | null {
-  return leftover === null ? null : { ...leftover, received: fromBase64(leftover.received) }
+  if (leftover === null) return null
+  const { tcp, received, ...rest } = leftover
+  return { ...rest, received: fromBase64(received) }
 }
 
 async function asStream<T>(work: Promise<T>): Promise<T> {
@@ -81,15 +84,21 @@ async function handOver(
     connection.reclaim({ seq: handover.seq, ack: handover.ack, window: handover.window })
     throw error
   }
+  const recover = (error: unknown): void => {
+    if (!connection.lent) return
+    const left = error instanceof LendError ? error.stream : null
+    if (left !== null) connection.reclaim(left.tcp)
+    else connection.abandon(error instanceof Error ? error : new Error(String(error)))
+  }
   return {
-    host, session,
+    host, session, recover,
     async end() {
       try {
         const state = await host.lendEnd(relay, session)
         connection.reclaim(state)
         return state
       } catch (error) {
-        connection.abandon(error instanceof Error ? error : new Error(String(error)))
+        recover(error)
         throw error
       }
     },
@@ -108,11 +117,14 @@ export function relayLender(relay: number): ConnectionLender {
     },
     async lendStream(connection, opening) {
       const { unread, stopOn, ...windows } = opening
-      const { host, session, end } = await handOver(relay, connection, takeUnread => ({
+      const { host, session, end, recover } = await handOver(relay, connection, takeUnread => ({
         stream: { ...windows, received: toBase64(concat(unread, takeUnread())), stopOn: stopOn.map(toHex) },
       }))
       return {
-        operation: operation => asStream(host.lendOperation(relay, session, operation)),
+        operation: operation => asStream(host.lendOperation(relay, session, operation).catch((error: unknown) => {
+          if (operation.kind === "package") recover(error)
+          throw error
+        })),
         progress: () => host.lendProgress(relay, session),
         async end() {
           const remainder = remainderOf((await asStream(end())).stream)
