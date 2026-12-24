@@ -415,7 +415,7 @@ export const zhHans: Catalog = {
   "install.memoryAlready": "内存权限已全部启用（{count} 项）。",
   "install.memoryGranted": "已启用 {name}。",
   "install.memoryRefused": "无法启用 {name}：{message}",
-  "install.machOTooLarge": "{file} 为 {size} MB，上限为 1024 MB。",
+  "install.machOTooLarge": "{file} 为 {size} MB，上限为 4096 MB。",
   "install.phase.prepare": "准备 IPA…",
   "install.phase.portal": "验证账号…",
   "install.phase.sign": "签名 {done} / {total}",

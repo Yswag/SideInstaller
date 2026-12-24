@@ -3536,9 +3536,6 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
       // kind would ask for a file password on every launch instead, so it gets nothing.
       const importsSideconfSilently = sideStoreImportsAccountConfigSilently(delivered.appPath)
-      if (!importsSideconfSilently) {
-        ctx.say("install.accountPromptingImporter", { app: app.name }, "warn")
-      }
 
       await seedPairing(device, identifier, app.name, ctx, udid, {
         email,
@@ -3645,6 +3642,9 @@ async function seedPairing(
   if (target.sideStoreHome === "liveContainer" && !carriesGuest) {
     ctx.say("install.pairingStandalone", { app: displayName })
     return
+  }
+  if (target.sideStoreHome !== null && !account.importsSideconfSilently) {
+    ctx.say("install.accountPromptingImporter", { app: displayName }, "warn")
   }
 
   const file = new PairStore().load()

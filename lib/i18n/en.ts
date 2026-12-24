@@ -416,7 +416,7 @@ export const en = {
   "install.memoryAlready": "Memory capabilities already enabled ({count}).",
   "install.memoryGranted": "Enabled {name}.",
   "install.memoryRefused": "Failed to enable {name}: {message}",
-  "install.machOTooLarge": "{file} is {size} MB (max 1024 MB).",
+  "install.machOTooLarge": "{file} is {size} MB (max 4096 MB).",
   "install.phase.prepare": "Preparing IPA…",
   "install.phase.portal": "Signing in…",
   "install.phase.sign": "Signing {done} / {total}",

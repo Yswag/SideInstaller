@@ -415,7 +415,7 @@ export const zhHant: Catalog = {
   "install.memoryAlready": "記憶體權限已全部啟用（{count} 項）。",
   "install.memoryGranted": "已啟用 {name}。",
   "install.memoryRefused": "無法啟用 {name}：{message}",
-  "install.machOTooLarge": "{file} 為 {size} MB，上限為 1024 MB。",
+  "install.machOTooLarge": "{file} 為 {size} MB，上限為 4096 MB。",
   "install.phase.prepare": "準備 IPA…",
   "install.phase.portal": "驗證帳號…",
   "install.phase.sign": "簽名 {done} / {total}",
