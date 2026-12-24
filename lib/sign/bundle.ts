@@ -661,7 +661,8 @@ async function signLargeExecutable(path: string, size: number, options: SignExec
   } finally {
     file.close()
   }
-  const cdhash = slices === null ? await signFile(path, options) : await signFatFile(path, slices, options)
+  if (slices === null) return signFile(path, options)
+  const cdhash = await signFatFile(path, slices, options)
   return { cdhash, digests: await digestFileInPieces(path) }
 }
 
@@ -674,7 +675,7 @@ async function signFatFile(path: string, slices: FatSlice[], options: SignExecut
     for (const [index, slice] of slices.entries()) {
       const slicePath = `${folder}/${index}`
       writeFileRanges([{ path, offset: slice.offset, length: slice.size }], slicePath)
-      const cdhash = await signFile(slicePath, options)
+      const { cdhash } = await signFile(slicePath, options)
       signed.push({ path: slicePath, size: fileSize(slicePath), cdhash })
     }
     const cdhash = arm64Hash(slices, signed)
@@ -694,11 +695,10 @@ async function signFatFile(path: string, slices: FatSlice[], options: SignExecut
   }
 }
 
-async function signFile(path: string, options: SignExecutableOptions): Promise<string> {
+async function signFile(path: string, options: SignExecutableOptions): Promise<SignedExecutable> {
   const image = new FileImage(path)
   const { plan, signature, cdhash } = await signImage(image, options)
-  await image.write(plan, signature)
-  return cdhash
+  return { cdhash, digests: await image.write(plan, signature) }
 }
 
 async function signBytes(file: Bytes, options: SignExecutableOptions): Promise<{ file: Bytes, cdhash: string }> {

@@ -250,13 +250,19 @@ export async function crc32Files(paths: string[]): Promise<Map<string, number>> 
   return result
 }
 
-export async function digestFileInPieces(path: string): Promise<FileDigests> {
+export async function hashWithPython(path: string, script: string): Promise<string> {
   if (pythonHeld() && !pythonHosted()) throw new Error(`file: ${path} has to be hashed in pieces, and Python is held by the device link`)
-  const result = await runPython(streamingDigestScript(path))
-  const digests = result.exitCode === 0 ? parseStreamingDigest(result.output) : null
-  if (digests === null) {
+  const result = await runPython(script)
+  if (result.exitCode !== 0) {
     const reason = result.cancelled === true ? "cancelled" : result.timedOut === true ? "timed out" : `exit ${result.exitCode}`
     throw new Error(`file: hashing ${path} failed (${reason}): ${result.output.trim().slice(-400)}`)
   }
+  return result.output
+}
+
+export async function digestFileInPieces(path: string): Promise<FileDigests> {
+  const output = await hashWithPython(path, streamingDigestScript(path))
+  const digests = parseStreamingDigest(output)
+  if (digests === null) throw new Error(`file: hashing ${path} failed: ${output.trim().slice(-400)}`)
   return digests
 }

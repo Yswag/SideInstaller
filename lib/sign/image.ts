@@ -1,9 +1,8 @@
-import { fileSize, patchFile, RandomAccessFile, yieldToRuntime, type Bytes } from "../util"
+import { fileSize, patchFile, RandomAccessFile, type Bytes, type FileDigests } from "../util"
 import { applySignaturePlan, signatureHeadLength, writeSignature, type SignaturePlan, type SignatureRegion } from "./attach"
 import { loadCommandsEnd, MachO, MACHO_PREFIX_BYTES } from "./macho"
-import { codeSlotHashes, codeSlotsFor, type CodeSlots } from "./writer"
-
-const PIECE_BYTES = 8 * 1024 * 1024
+import { finishDigest, hashPages, type UnfinishedDigest } from "./page-hash"
+import { codeSlotsFor, type CodeSlots } from "./writer"
 
 export interface ThinImage {
   readonly macho: MachO
@@ -31,6 +30,7 @@ export class MemoryImage implements ThinImage {
 
 export class FileImage implements ThinImage {
   readonly macho: MachO
+  private hashed: { plan: SignaturePlan, prefix: UnfinishedDigest } | null = null
 
   constructor(private readonly path: string) {
     const length = fileSize(path)
@@ -44,28 +44,16 @@ export class FileImage implements ThinImage {
   }
 
   async codeSlots(plan: SignaturePlan): Promise<CodeSlots> {
-    const slots: CodeSlots = { sha1: [], sha256: [] }
-    const file = new RandomAccessFile(this.path)
-    try {
-      for (let at = 0; at < plan.codeLimit; at += PIECE_BYTES) {
-        const piece = new Uint8Array(Math.min(PIECE_BYTES, plan.codeLimit - at))
-        const kept = Math.min(piece.length, plan.zeroFrom - at)
-        if (kept > 0) piece.set(file.read(at, kept))
-        if (at < plan.head.length) piece.set(plan.head.subarray(at, at + piece.length))
-        for (const algorithm of ["sha1", "sha256"] as const) {
-          for (const hash of codeSlotHashes(piece, algorithm, piece.length)) slots[algorithm].push(hash)
-        }
-        await yieldToRuntime()
-      }
-    } finally {
-      file.close()
-    }
+    const { slots, prefix } = await hashPages(this.path, plan)
+    this.hashed = { plan, prefix }
     return slots
   }
 
-  async write(plan: SignaturePlan, signature: Bytes): Promise<void> {
+  async write(plan: SignaturePlan, signature: Bytes): Promise<FileDigests> {
+    if (this.hashed?.plan !== plan) throw new Error("sign: the pages were never hashed")
     const tail = new Uint8Array(plan.zeroTo - plan.zeroFrom)
     tail.set(signature, plan.codeLimit - plan.zeroFrom)
     await patchFile(this.path, [{ offset: 0, bytes: plan.head }, { offset: plan.zeroFrom, bytes: tail }], plan.length)
+    return finishDigest(this.path, this.hashed.prefix)
   }
 }
