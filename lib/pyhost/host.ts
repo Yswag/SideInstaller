@@ -754,6 +754,10 @@ AFC_APPEND = 5
 
 LEND_INFLATE_CHUNK = 1 << 18
 LEND_OPEN_AHEAD = 8
+LEND_INFLATERS = 3
+LEND_INFLATE_FILES = 32
+LEND_INFLATE_BLOCKS = 4
+LEND_INFLATE_BYTES = 48 << 20
 
 class PartReader:
     def __init__(self, parts):
@@ -763,6 +767,7 @@ class PartReader:
         self.left = 0
         self.part = None
         self.inflater = None
+        self.packed = b""
         self.produced = 0
         self.crc = 0
         self.buffer = b""
@@ -780,6 +785,7 @@ class PartReader:
         self.handle.seek(self.part["offset"])
         self.left = self.part["length"]
         self.inflater = zlib.decompressobj(-15) if self.part.get("inflate") is not None else None
+        self.packed = b""
         self.produced = 0
         self.crc = 0
 
@@ -811,7 +817,7 @@ class PartReader:
                 if not self.parts:
                     break
                 self.begin()
-            if self.left == 0:
+            if self.left == 0 and not self.packed:
                 self.buffer, self.at = self.finish(), 0
                 continue
             if self.inflater is None:
@@ -823,14 +829,16 @@ class PartReader:
                     return block
                 out += block
                 continue
-            compressed = self.handle.read(min(LEND_INFLATE_CHUNK, self.left))
-            if not compressed:
-                raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
-            self.left -= len(compressed)
-            inflated = self.inflater.decompress(compressed)
+            if not self.packed:
+                self.packed = self.handle.read(min(LEND_INFLATE_CHUNK, self.left))
+                if not self.packed:
+                    raise ValueError("%s ended %d bytes early" % (self.part["path"], self.left))
+                self.left -= len(self.packed)
+            inflated = self.inflater.decompress(self.packed, size - len(out))
+            self.packed = self.inflater.unconsumed_tail
             self.produced += len(inflated)
             self.crc = zlib.crc32(inflated, self.crc)
-            self.buffer, self.at = inflated, 0
+            out += inflated
         return bytes(out)
 
     def end(self):
@@ -843,6 +851,103 @@ class PartReader:
             self.handle = None
         self.path = None
 
+class InflatedFile:
+    def __init__(self, ahead, parts, size):
+        self.ahead = ahead
+        self.parts = parts
+        self.left = size
+        self.held = min(size, LEND_INFLATE_BLOCKS * LEND_CHUNK)
+        self.blocks = collections.deque()
+        self.problem = None
+        self.finished = False
+        self.closed = False
+
+    def inflate(self):
+        reader = PartReader(self.parts)
+        try:
+            while self.left > 0 and self.wait_for_room():
+                block = reader.read(min(LEND_CHUNK, self.left))
+                if not block:
+                    return
+                self.left -= len(block)
+                with self.ahead.changed:
+                    if self.closed:
+                        return
+                    self.blocks.append(block)
+                    self.ahead.changed.notify_all()
+            if self.left == 0:
+                reader.end()
+        except Exception as problem:
+            self.problem = problem
+        finally:
+            reader.close()
+            with self.ahead.changed:
+                self.finished = True
+                self.ahead.changed.notify_all()
+
+    def wait_for_room(self):
+        with self.ahead.changed:
+            self.ahead.changed.wait_for(lambda: self.closed or len(self.blocks) < LEND_INFLATE_BLOCKS)
+            return not self.closed
+
+    def read(self, size):
+        with self.ahead.changed:
+            self.ahead.changed.wait_for(lambda: self.blocks or self.finished)
+            if self.blocks:
+                block = self.blocks.popleft()
+                self.ahead.changed.notify_all()
+                return block
+        if self.problem is not None:
+            raise self.problem
+        return b""
+
+    def end(self):
+        if self.read(1):
+            raise ValueError("the parts hold more than the size they were sent as")
+
+    def close(self):
+        with self.ahead.changed:
+            if not self.closed:
+                self.closed = True
+                self.blocks.clear()
+                self.ahead.held -= self.held
+                self.ahead.changed.notify_all()
+
+class InflateAhead:
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.waiting = collections.deque()
+        self.workers = 0
+        self.held = 0
+
+    def room(self, size):
+        return self.held == 0 or self.held + min(size, LEND_INFLATE_BLOCKS * LEND_CHUNK) <= LEND_INFLATE_BYTES
+
+    def open(self, parts, size):
+        file = InflatedFile(self, parts, size)
+        with self.changed:
+            if self.workers < LEND_INFLATERS:
+                try:
+                    threading.Thread(target=self.work, daemon=True).start()
+                    self.workers += 1
+                except RuntimeError:
+                    if self.workers == 0:
+                        raise
+            self.held += file.held
+            self.waiting.append(file)
+            self.changed.notify_all()
+        return file
+
+    def work(self):
+        while True:
+            with self.changed:
+                if not self.changed.wait_for(lambda: self.waiting, 0.5):
+                    self.workers -= 1
+                    return
+                file = self.waiting.popleft()
+            if not file.closed:
+                file.inflate()
+
 class LentOperation:
     def __init__(self, message):
         field = message["fields"]
@@ -851,6 +956,7 @@ class LentOperation:
         self.path = field["path"].encode()
         self.local = field.get("local")
         self.parts = field.get("parts")
+        self.inflates = self.parts is not None and any(part.get("inflate") is not None for part in self.parts)
         self.append = field.get("append") is True
         self.size = field.get("size", 0)
         self.remaining = self.size
@@ -883,6 +989,20 @@ class AfcWork:
         self.done = False
         self.replies = []
         self.touched = time.monotonic()
+        self.ahead = InflateAhead()
+
+    def open_contents(self, operation):
+        if operation.inflates:
+            return self.ahead.open(operation.parts, operation.size)
+        return PartReader(operation.parts) if operation.parts is not None else open(operation.local, "rb")
+
+    def inflate_ahead(self):
+        for operation in self.operations[:LEND_INFLATE_FILES]:
+            if not operation.inflates or operation.file is not None or operation.remaining == 0 or operation.error is not None:
+                continue
+            if not self.ahead.room(operation.size):
+                return
+            operation.file = self.open_contents(operation)
 
     def request(self, code, header_payload, body, operation, kind):
         header_length = AFC_HEADER + len(header_payload)
@@ -911,6 +1031,7 @@ class AfcWork:
     def emit(self):
         while self.operations and self.pending_bytes < LEND_FLIGHT and len(self.awaiting) < self.request_limit:
             self.open_ahead()
+            self.inflate_ahead()
             operation = self.operations[0]
             if operation.kind == "mkdir":
                 self.request(AFC_MAKE_DIR, operation.path, b"", operation, "mkdir")
@@ -927,7 +1048,7 @@ class AfcWork:
                 handle = struct.pack("<Q", operation.handle)
                 if operation.remaining > 0 and operation.error is None:
                     if operation.file is None:
-                        operation.file = PartReader(operation.parts) if operation.parts is not None else open(operation.local, "rb")
+                        operation.file = self.open_contents(operation)
                     try:
                         data = operation.file.read(min(LEND_CHUNK, operation.remaining))
                     except (OSError, ValueError, zlib.error) as problem:
@@ -941,7 +1062,7 @@ class AfcWork:
                     operation.remaining -= len(data)
                     self.request(AFC_WRITE, handle, data, operation, "write")
                     continue
-                if operation.error is None and isinstance(operation.file, PartReader):
+                if operation.error is None and operation.parts is not None and operation.file is not None:
                     try:
                         operation.file.end()
                     except (OSError, ValueError, zlib.error) as problem:
