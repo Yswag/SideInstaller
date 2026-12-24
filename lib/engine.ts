@@ -34,7 +34,7 @@ import {
   InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
 import {
-  certificateBlocksRefresh, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
+  certificateBlocksRefresh, conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
   recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
   statusOfRecord, updateCertificateStatus, updateDeviceStates, updateInstalledDates,
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
@@ -1951,6 +1951,51 @@ export async function askWhichCertificateToRevoke(
   return sure ? chosen.serialNumber : null
 }
 
+// MARK: - an app already there under another signature
+
+type InstallTalk = Pick<EngineContext, "t" | "say">
+type AppLink = Pick<DeviceLink, "open">
+
+async function withInstaller<T>(device: AppLink, body: (proxy: InstallationProxy) => Promise<T>): Promise<T> {
+  const proxy = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "sideinstaller-installed")
+  try {
+    return await body(proxy)
+  } finally {
+    await proxy.disconnect()
+  }
+}
+
+export async function mustReplace(
+  ctx: InstallTalk, device: AppLink, app: { identifier: string, name: string }, claimed: () => Promise<string>,
+): Promise<boolean> {
+  const installed = await withInstaller(device, proxy => proxy.lookup([app.identifier])).then(
+    apps => apps[app.identifier],
+    (error: unknown) => {
+      ctx.say("install.replace.unchecked", { message: textOf(error) }, "warn")
+      return undefined
+    },
+  )
+  if (installed === undefined) return false
+  const signature = conflictingSignature(installed, await claimed())
+  if (signature === null) return false
+  ctx.say("install.replace.found", { name: app.name, signature }, "warn")
+  const agreed = await confirm(
+    ctx.t("install.replace.title", { name: app.name }), ctx.t("install.replace.message"), ctx.t("install.replace.button"),
+  )
+  if (!agreed) throw new StepError("install.replace.declined", { name: app.name })
+  return true
+}
+
+export async function removeInstalled(ctx: InstallTalk, device: AppLink, app: { identifier: string, name: string }): Promise<void> {
+  try {
+    await withInstaller(device, proxy => proxy.uninstall(app.identifier))
+    if (await withInstaller(device, proxy => proxy.isInstalled(app.identifier))) throw new Error("the app is still installed")
+  } catch (error) {
+    throw new StepError("install.replace.failed", { name: app.name, message: textOf(error) })
+  }
+  ctx.say("install.replace.removed", { name: app.name })
+}
+
 // MARK: - entitlements
 
 /**
@@ -3209,6 +3254,10 @@ interface Provisioned {
   identity: SigningIdentity
 }
 
+function portalIdentifier(app: AppInfo, teamId: string): string {
+  return `${app.identifier}.${teamId}`
+}
+
 /**
  * The portal half of an install: register this device, cut an App ID, and take the profile for it.
  * This is the only place in the flow that spends the account's quota. It needs only what the
@@ -3219,7 +3268,7 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
   const client = await savedPortal(ctx, email)
   if (client === null) throw new StepError("identity.noSession", { email })
 
-  const identifier = `${app.identifier}.${teamId}`
+  const identifier = portalIdentifier(app, teamId)
   const groupIdentifier = appGroupIdentifier(identifier, teamId, app.guest)
   const signing = loadOrCreateSigningKey(email).then(async ({ key, jwk }) =>
     ({ key, jwk, identity: await signingIdentityFor(ctx, client, teamId, key) }))
@@ -3394,6 +3443,11 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       }
       const provisioned = provisioning
       const device = await linking
+      const target = { identifier: customBundle !== null ? app.identifier : portalIdentifier(app, teamId), name: app.name }
+      let replaces = await mustReplace(ctx, device, target, async () => {
+        const { profile, identifier } = await provisioned
+        return String(entitlementsFor(profile, identifier)["application-identifier"])
+      })
       const meter = new RateMeter()
       let foreground: ForegroundTask | null = { key: "install.phase.portal" }
       let sent = 0
@@ -3478,6 +3532,10 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           },
         }).catch((error: unknown) => { throw machOTooLarge(error, target.appPath) })
         ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
+        if (replaces) {
+          await removeInstalled(ctx, device, { identifier, name: app.name })
+          replaces = false
+        }
         foreground = null
         meter.restart()
         reportTransfer()
