@@ -59,7 +59,7 @@ import { awaitReflectorClient, reflectorStatus, startReflector, type ReflectorSt
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
-import { extractIpaIcon } from "./icons"
+import { extractIpaIcon, placeholderIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import { deliverApp, prepareBundle, type DeliveryKind, type DeliveryRetry, type PreparedBundle } from "./install"
 import {
@@ -3382,7 +3382,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const manager: any = (globalThis as any).FileManager
     if (manager === undefined) throw new StepError("install.noFileManager")
     if (!manager.existsSync(ipaPath)) throw new StepError("install.ipaMissing", { path: ipaPath })
-    await extractIpaIcon(ipaPath)
+    const iconPath = (await extractIpaIcon(ipaPath))?.path ?? null
     const manifest = await readIpaManifest(ipaPath)
     const early = manifest === null ? null : appInfoFrom(manifest)
 
@@ -3546,6 +3546,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       const delivered = await deliverApp(ipaPath, prepared, device, {
         unpackDirectory: unpackDirectory(),
         glue: archivePath(`glue-${Date.now()}.bin`),
+        icon: iconPath === null ? undefined : placeholderIcon(iconPath) ?? undefined,
         handlers: {
           sign,
           onAttempt: (kind, shape) => {

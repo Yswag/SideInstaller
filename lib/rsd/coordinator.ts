@@ -1,6 +1,6 @@
 import type { PackageRecord } from "../pyhost"
 import {
-  encodeXpcBody, XPC_FLAG, xpcDictionary, xpcFileTransfer, xpcInt64, xpcString, xpcUInt64, type XpcValue,
+  encodeXpcBody, XPC_FLAG, xpcData, xpcDictionary, xpcFileTransfer, xpcInt64, xpcString, xpcUInt64, type XpcValue,
 } from "../rpp"
 import { StreamLoanError, type ConnectionLender, type StreamRemainder } from "../tunnel"
 import { fromUtf8, type Bytes } from "../util"
@@ -14,6 +14,7 @@ import { SERVICES } from "./stream"
 
 const INSTALL_COORDINATION = "com.apple.remote.installcoordination_proxy"
 const TRANSFER_ID = 1n
+const ICON_PNG = 1n
 const MESSAGE = { progress: 2, installed: 3, failed: 4 } as const
 const PHASE_INSTALL = 2
 const PROGRESS_MS = 250
@@ -35,6 +36,7 @@ export interface StreamedApp {
   identifier: string
   version: string
   name: string
+  icon?: Bytes
   package: StreamPackage
 }
 
@@ -84,6 +86,9 @@ export function installRequest(app: StreamedApp): XpcValue {
       ["BundleVersion", xpcString(app.version)],
       ["LocalizedName", xpcString(app.name)],
       ["TargetLastPathComponent", xpcString(app.package.wrapper)],
+      ...(app.icon === undefined ? [] : [
+        ["IconData", xpcData(app.icon)], ["IconDataType", xpcUInt64(ICON_PNG)],
+      ] as Array<[string, XpcValue]>),
     ])],
   ])
 }

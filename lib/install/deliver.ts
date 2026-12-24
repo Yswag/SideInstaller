@@ -3,7 +3,7 @@ import {
   type BundleUploader, type DeliveryStage, type DeviceLink, type InstallProgress, type Staged,
 } from "../rsd"
 import { ArchiveSource, ArchiveSourceUnsupportedError, DirectorySource, untouchedBySigning, type BundleSource } from "../sign"
-import { asDict, parsePlist, planIpaHead, planIpaTail, readZipDirectory, str, unpackIpa, type ZipEntry } from "../util"
+import { asDict, parsePlist, planIpaHead, planIpaTail, readZipDirectory, str, unpackIpa, type Bytes, type ZipEntry } from "../util"
 import {
   archivedContents, contentsTree, NO_CONTENTS, shapeOf, signedContents, unaccounted,
   type ContentsShape, type InstallContents,
@@ -37,6 +37,7 @@ export interface DeliveryHandlers {
 export interface DeliveryOptions {
   unpackDirectory: string
   glue: string
+  icon?: Bytes
   handlers: DeliveryHandlers
 }
 
@@ -127,7 +128,7 @@ export async function deliverApp(
     handlers.onAttempt?.("stream", shapeOf(target.entries, target.bundleName))
     handlers.onUpload?.(0, made.wireBytes)
     try {
-      await installStreamed(device, { ...signedApp(target.appPath), package: made }, {
+      await installStreamed(device, { ...signedApp(target.appPath), icon: options.icon, package: made }, {
         onUpload: handlers.onUpload, onInstall: handlers.onInstall, onStage: handlers.onStage, onPause: handlers.onPause,
       })
     } catch (error) {
