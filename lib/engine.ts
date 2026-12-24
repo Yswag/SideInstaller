@@ -3473,6 +3473,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         }).catch((error: unknown) => { throw machOTooLarge(error, target.appPath) })
         ctx.say("install.signed", { bundles: 1 + signed.nested.length, libraries: signed.libraries.length })
         foreground = null
+        meter.restart()
         reportTransfer()
       }
 
@@ -3487,6 +3488,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
             sent = 0
             planned = 0
             lastDecile = -1
+            meter.restart()
             ctx.say(DELIVERY_KIND[kind], { files: shape.files, megabytes: (shape.bytes / (1024 * 1024)).toFixed(1) })
           },
           onRetry: (next, error) => {
