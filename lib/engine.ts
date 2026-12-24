@@ -3306,7 +3306,6 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       : (Storage.get<string>("device.name") ?? "iPhone").trim()
     const customCertRecord = activeCustomCert()
     const customBundle = customCertRecord !== null ? loadCustomCertificateBundle(customCertRecord.serial) : null
-    const stripExtensions = customBundle !== null && !customBundle.record.wildcard
     const email = customBundle !== null ? customBundle.record.name : (activeAccount() ?? "")
     if (customBundle === null && email === "") throw new StepError("identity.noAccount")
     const teamId = customBundle !== null ? customBundle.record.teamId : loadTeam(email)
@@ -3334,7 +3333,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     // all at once: the portal needs only what the archive calls itself, the device link needs nothing
     // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
-    const preparing = prepareBundle(ipaPath, unpackDirectory(), stripExtensions ? "tree" : "archive")
+    const preparing = prepareBundle(ipaPath, unpackDirectory(), "archive")
     if (plan.kind === "rp") ctx.say("install.connecting", { address: plan.address })
     else ctx.say("install.connectingDirect", { name: plan.label })
     const linking = deviceLinkForPlan(plan, message => ctx.sayRaw(message))
@@ -3460,7 +3459,6 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           identifier,
           altAppGroups,
           source: target.source,
-          stripExtensions,
           onBundle: async (path, bundleIdentifier) => {
             ctx.say("install.signedBundle", {
               path: path.slice(target.appPath.length + 1) || target.bundleName,
