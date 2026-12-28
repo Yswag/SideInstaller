@@ -169,6 +169,7 @@ export const en = {
   "signin.verified": "Signed in ({teams} team(s)).",
   "signin.noTeams": "No developer team found. Accept the Apple Developer Agreement first.",
   "signin.saved": "Session saved.",
+  "startup.migrated": "Moved {count} legacy items to the Keychain.",
 
   "step.identity.title": "Signing Certificate",
   "step.identity.summary": "Prepare signing certificate",

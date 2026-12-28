@@ -169,6 +169,7 @@ export const zhHant: Catalog = {
   "signin.verified": "已登入（{teams} 個團隊）。",
   "signin.noTeams": "找不到開發團隊，請先同意 Apple 開發者協議。",
   "signin.saved": "已儲存登入狀態。",
+  "startup.migrated": "已把 {count} 項舊資料搬到鑰匙圈。",
 
   "step.identity.title": "簽署憑證",
   "step.identity.summary": "準備簽署憑證",

@@ -65,13 +65,13 @@ export { logHost, outcomeOf, recentSignInLines, recordSignIn, signInLogPath, tri
 
 // --- the session between runs ------------------------------------------------------------------
 
-export { clearSession, isSessionUsable, loadSession, saveSession, verdictFor } from "./session"
+export { clearSession, isSessionUsable, loadSession, migrateSessionsToKeychain, saveSession, verdictFor } from "./session"
 
 // --- the Apple IDs this device knows, and which one is in use ----------------------------------
 
 export {
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
-  rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
+  migrateAccountStateToKeychain, rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   type AppIdQuota,
 } from "./accounts"
 
