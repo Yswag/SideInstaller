@@ -22,8 +22,9 @@ import {
   type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import {
-  capabilitiesHeldBy, capabilitiesIn, capabilitiesToRestore, capabilityName, remoteCapabilityEnabled,
+  capabilitiesHeldBy, capabilitiesIn, capabilityName, remoteCapabilityEnabled,
 } from "./entitlements"
+import { fetchRenewedProfile, readableProfiles, removeSupersededProfiles } from "./refresh"
 import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
@@ -34,9 +35,9 @@ import {
   InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
 } from "./progress"
 import {
-  certificateBlocksRefresh, conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, forgetInstalled, loadRefreshScope,
-  recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
-  statusOfRecord, updateCertificateStatus, updateDeviceStates, updateInstalledDates,
+  conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, isSignedElsewhere, forgetInstalled, loadRefreshScope,
+  missingRecords, recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
+  updateCertificateStatus, updateDeviceStates, updateInstalledDates,
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
@@ -792,6 +793,17 @@ export class Engine {
     this.notify()
   }
 
+  private forgetMissing(apps: DeviceApp[]): void {
+    const gone = missingRecords(this.installedApps, apps)
+    for (const record of gone) {
+      forgetInstalled(record.identifier)
+      this.say("apps.forgotten", { name: record.name })
+    }
+    const identifiers = new Set(gone.map(record => record.identifier))
+    this.jobs = this.jobs.filter(job => !identifiers.has(job.bundleId))
+    if (gone.length > 0) this.notify()
+  }
+
   // MARK: JIT
 
   private jitTarget: string | null = null
@@ -1070,14 +1082,23 @@ export class Engine {
       let client: PortalClient | null = null
       let listedAppIds: AppId[] = []
       let listedCertificates: ListedCertificate[] = []
+      const renewed: string[] = []
 
       try {
+        const apps = await this.readApps(device)
+        this.forgetMissing(apps)
         for (const [index, job] of this.jobs.entries()) {
           if (this.refreshStop) break
           setJob(index, { state: "working" })
           this.say("apps.refreshing", { name: job.name })
           try {
-            const target = targets[index]
+            const target = targets.find(record => record.identifier === job.bundleId)
+            const app = apps.find(candidate => candidate.bundleIdentifier === job.bundleId)
+            if (target === undefined || app === undefined) throw new StepError("apps.forgotten", { name: job.name })
+            if (isSignedElsewhere(target, app)) {
+              updateDeviceStates([{ identifier: target.identifier, state: "foreign" }])
+              throw new StepError("apps.signedElsewhere", { name: target.name })
+            }
             const targetAccount = target.account.trim() || this.savedAccount || ""
             const targetTeam = target.teamId.trim() || loadTeam(targetAccount)
             if (targetAccount === "" || targetTeam === "") {
@@ -1106,9 +1127,13 @@ export class Engine {
               this.say("apps.certificates", { count: listedCertificates.length })
             }
 
-            const profile = await this.renewProfile(
-              target, listedAppIds, client, currentTeamId, device, listedCertificates)
+            const profile = await fetchRenewedProfile({
+              record: target, signed: app.entitlements, teamId: currentTeamId, client,
+              appIds: listedAppIds, certificates: listedCertificates, say: this.sayFor,
+            })
+            await this.withProfileStore(device, store => store.install(profile.raw))
             updateInstalledDates(job.bundleId, profile)
+            if (profile.applicationIdentifier !== null) renewed.push(profile.applicationIdentifier)
             // The certificate behind that profile is the one just used, so this reading is the good
             // one — a row that said REVOKED a moment ago says a countdown again. A record written
             // before the certificate was kept has nothing to re-read, so it stays unknown.
@@ -1129,6 +1154,7 @@ export class Engine {
             this.say("apps.refreshFailed", { name: job.name, message: reason }, "error")
           }
         }
+        if (renewed.length > 0) await this.tidyProfiles(device, renewed)
       } finally {
         await device.close()
       }
@@ -1189,7 +1215,7 @@ export class Engine {
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
       let facts: DeviceFacts
       try {
-        facts = await this.readDevice(device, records)
+        facts = await this.readDevice(device)
       } finally {
         await device.close()
       }
@@ -1199,6 +1225,7 @@ export class Engine {
         state: deviceStateOf(record, facts),
       }))
       updateDeviceStates(states)
+      this.forgetMissing(facts.apps)
       const count = (state: DeviceState) => states.filter(entry => entry.state === state).length
       const ours = count("ours")
       const missing = count("missing")
@@ -1216,112 +1243,46 @@ export class Engine {
     }
   }
 
-  /**
-   * The two device facts a record is checked against: what is installed, and which profiles the
-   * device holds. One request each — a second call per record would ask for an answer already in
-   * hand.
-   */
-  private async readDevice(device: DeviceLink, records: InstalledRecord[]): Promise<DeviceFacts> {
-    const apps: DeviceApp[] = []
+  private async readApps(device: DeviceLink): Promise<DeviceApp[]> {
     const installer = await InstallationProxy.connect(
       await device.open(SERVICES.installationProxy), "installer")
     try {
-      const listing = await installer.lookup()
-      for (const record of records) {
-        const info = listing[record.identifier]
-        if (info === undefined) continue
-        apps.push(deviceAppFrom(record.identifier, info))
-      }
+      const apps = Object.entries(await installer.lookup()).map(([identifier, info]) => deviceAppFrom(identifier, info))
+      if (apps.length === 0) throw new StepError("apps.deviceListEmpty")
+      return apps
     } finally {
       await installer.disconnect()
     }
-
-    const profiles: DeviceProfile[] = []
-    const misagent = await MisagentClient.connect(await device.open(SERVICES.misagent), "misagent")
-    try {
-      for (const raw of await misagent.copyAll()) {
-        // A profile this parser cannot read is not evidence about any record here.
-        try {
-          const parsed = parseProvisioningProfile(raw)
-          const split = splitApplicationIdentifier(parsed.applicationIdentifier ?? "")
-          if (split === null) continue
-          profiles.push({ applicationIdentifier: split.applicationIdentifier, expirationDate: parsed.expirationDate })
-        } catch {
-          continue
-        }
-      }
-    } finally {
-      await misagent.disconnect()
-    }
-    return { apps, profiles }
   }
 
-  /**
-   * One app's refresh: cut a profile for its App ID again, and install it on the device.
-   *
-   * The app is not touched — its bundle, its signature and its data stay as they are. What changes is
-   * the profile the device holds for that App ID, which is what its seven days are. The caller takes
-   * the new expiry from the profile this returns.
-   */
-  private async renewProfile(
-    record: InstalledRecord,
-    appIds: AppId[],
-    client: PortalClient,
-    teamId: string,
-    device: DeviceLink,
-    certificates: ListedCertificate[],
-  ): Promise<ProvisioningProfile> {
-    // SideStore's two certificate steps, in one: a revoked or expired certificate leaves nothing a
-    // new profile can fix, so the app is failed with the reason and the row is marked with it.
-    const certificateStatus = statusOfRecord(record, certificates)
-    if (certificateBlocksRefresh(certificateStatus)) {
-      updateCertificateStatus(record.identifier, certificateStatus)
-      throw new StepError(
-        certificateStatus === "revoked" ? "apps.certificateRevoked" : "apps.certificateExpired",
-        { name: record.name },
-      )
-    }
-
-    let appId = appIds.find(candidate => candidate.identifier === record.identifier)
-    if (appId === undefined) {
-      // SideStore registers an App ID again rather than failing the refresh: the app is on the
-      // device, so the ID it was signed as belongs on the account.
-      appId = await client.addAppId(teamId, record.identifier, record.name)
-      appIds.push(appId)
-      this.say("apps.appIdAdded", { identifier: record.identifier })
-    }
-
-    // The App Group goes first, exactly as it did at install: a profile grants one only when the App
-    // ID may hold it, and an app that keeps its data in a group will not launch without it.
-    if (record.appGroup !== null) {
-      const group = await client.ensureAppGroup(teamId, record.name, record.appGroup)
-      const withGroup = await client.ensureAppGroupCapability(teamId, appId)
-      await client.assignAppGroup(teamId, group, withGroup.appIdId)
-    }
-
-    const missing = capabilitiesToRestore(record.capabilities, appId.features)
-    if (missing.length > 0) {
-      const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing, appId)
-      const refused = outcomes.find(outcome => !outcome.ok)
-      if (refused !== undefined) {
-        throw new StepError("apps.capabilityRestoreFailed", {
-          name: capabilityName(refused.capability), message: refused.error,
-        })
-      }
-      this.say("apps.capabilitiesRestored", { names: missing.map(capabilityName).join(", ") }, "ok")
-    }
-
-    const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
-    const profile = parseProvisioningProfile(reply.encodedProfile)
-
-    const misagent = await MisagentClient.connect(
-      await device.open(SERVICES.misagent), `misagent: install ${record.identifier}`)
+  private async withProfileStore<T>(device: DeviceLink, use: (store: MisagentClient) => Promise<T>): Promise<T> {
+    const store = await MisagentClient.connect(await device.open(SERVICES.misagent), "misagent")
     try {
-      await misagent.install(profile.raw)
+      return await use(store)
     } finally {
-      await misagent.disconnect()
+      await store.disconnect()
     }
-    return profile
+  }
+
+  private async tidyProfiles(device: DeviceLink, applicationIdentifiers: string[]): Promise<void> {
+    try {
+      const count = await this.withProfileStore(device, store => removeSupersededProfiles(store, applicationIdentifiers))
+      if (count > 0) this.say("apps.profilesTidied", { count })
+    } catch (error) {
+      this.say("apps.profilesTidyFailed", { message: this.describe(error) }, "warn")
+    }
+  }
+
+  private async readDevice(device: DeviceLink): Promise<DeviceFacts> {
+    const apps = await this.readApps(device)
+    const raw = await this.withProfileStore(device, store => store.copyAll())
+    const profiles: DeviceProfile[] = readableProfiles(raw).flatMap(profile => {
+      const split = splitApplicationIdentifier(profile.applicationIdentifier ?? "")
+      return split === null
+        ? []
+        : [{ applicationIdentifier: split.applicationIdentifier, expirationDate: profile.expirationDate }]
+    })
+    return { apps, profiles }
   }
 
   // MARK: what a milestone's popup names
