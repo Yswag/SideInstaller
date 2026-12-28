@@ -30,8 +30,15 @@ export type { AnisetteClaim, AnisetteIdentity, AnisetteServerEntry, Provisioning
 
 export {
   isLocalAnisette, localAnisetteIsRunning, localAnisetteUrl, startLocalAnisette, stopLocalAnisette,
-  LOCAL_CLIENT_INFO, LOCAL_USER_AGENT,
 } from "./local-anisette"
+export {
+  clientInfoValid, loadMachineSettings, MACHINE_PRESETS, machineFieldValid, machineProfileOf, parseClientInfo,
+  readCustomMachine, readMachineDetails, readMachineProfile, saveMachineSettings, selectedMachine, userAgentValid,
+  withMachineDetails,
+} from "./machine-profile"
+export type {
+  MachineChoice, MachineDetails, MachineField, MachinePlatform, MachineProfile, MachineSettings,
+} from "./machine-profile"
 
 // --- GrandSlam: the URL bag, then the two SRP legs up to a developer token ----------------------
 

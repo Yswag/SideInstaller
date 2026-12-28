@@ -21,6 +21,17 @@ export const zhHant: Catalog = {
   "settings.account.forget": "移除此 Apple ID",
   "settings.account.forgot": "已移除 Apple ID。",
 
+  "settings.machine": "登入身分",
+  "settings.machine.device": "裝置",
+  "settings.machine.custom": "自訂",
+  "settings.machine.platform": "平台",
+  "settings.machine.model": "機型",
+  "settings.machine.version": "系統版本",
+  "settings.machine.build": "Build",
+  "settings.machine.customTitle": "自訂身分",
+  "settings.machine.clientInfo": "Client Info",
+  "settings.machine.userAgent": "User Agent",
+
   "settings.customCert": "自訂憑證",
   "settings.customCert.import": "匯入 .p12 憑證",
   "settings.customCert.passwordTitle": "憑證密碼",

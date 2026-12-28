@@ -56,6 +56,17 @@ export const en = {
   "settings.connection.reflectorFailed": "Export failed: {message}",
   "settings.connection.hostNote": "Default is {default}. Change only if your proxy uses a different address.",
 
+  "settings.machine": "Sign-In Identity",
+  "settings.machine.device": "Device",
+  "settings.machine.custom": "Custom",
+  "settings.machine.platform": "Platform",
+  "settings.machine.model": "Model",
+  "settings.machine.version": "System Version",
+  "settings.machine.build": "Build",
+  "settings.machine.customTitle": "Custom Identity",
+  "settings.machine.clientInfo": "Client Info",
+  "settings.machine.userAgent": "User Agent",
+
   "settings.refresh": "App Refresh",
   "settings.refresh.scope": "Refresh Scope",
   "settings.refresh.currentAccount": "Current Account",

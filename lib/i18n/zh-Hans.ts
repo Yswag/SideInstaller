@@ -55,6 +55,17 @@ export const zhHans: Catalog = {
   "settings.connection.reflectorFailed": "导出失败：{message}",
   "settings.connection.hostNote": "默认为 {default}，仅在使用其他代理地址时修改。",
 
+  "settings.machine": "登录身份",
+  "settings.machine.device": "设备",
+  "settings.machine.custom": "自定义",
+  "settings.machine.platform": "平台",
+  "settings.machine.model": "机型",
+  "settings.machine.version": "系统版本",
+  "settings.machine.build": "Build",
+  "settings.machine.customTitle": "自定义身份",
+  "settings.machine.clientInfo": "Client Info",
+  "settings.machine.userAgent": "User Agent",
+
   "settings.refresh": "App 刷新",
   "settings.refresh.scope": "全部刷新范围",
   "settings.refresh.currentAccount": "当前账号",
