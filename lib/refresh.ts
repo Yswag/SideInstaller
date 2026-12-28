@@ -3,8 +3,9 @@ import {
   appGroupsOf, certificateBlocksRefresh, lackingEntitlements, listsCertificate, statusOfRecord, supersededProfiles,
   updateCertificateStatus, type InstalledRecord, type ListedCertificate,
 } from "./apps"
-import { StepError, type EngineContext } from "./engine"
+import { StepError, type EngineContext, type RefreshJob, type Translate } from "./engine"
 import { capabilitiesClaimedBy, capabilitiesToRestore, capabilityName, entitlementName } from "./entitlements"
+import { RunCache } from "./run-cache"
 import { certificateSerialsOf, parseProvisioningProfile, type ProvisioningProfile } from "./sign"
 import type { Bytes, PlistDict } from "./util"
 
@@ -25,6 +26,67 @@ export interface Renewal {
   appIds: AppId[]
   certificates: ListedCertificate[]
   say: EngineContext["say"]
+}
+
+export interface AccountKey {
+  account: string
+  teamId: string
+}
+
+export interface RefreshHost<Account> {
+  isStopped(): boolean
+  isListed(identifier: string): boolean
+  accountOf(record: InstalledRecord): AccountKey
+  open(key: AccountKey): Promise<Account>
+  renew(record: InstalledRecord, key: AccountKey, account: Account): Promise<void>
+  onStart(record: InstalledRecord): void
+  onDone(record: InstalledRecord): void
+  onFailed(record: InstalledRecord, error: unknown): void
+}
+
+export async function refreshEach<Account>(records: readonly InstalledRecord[], host: RefreshHost<Account>): Promise<void> {
+  const accounts = new RunCache()
+  for (const record of records) {
+    if (host.isStopped()) return
+    if (!host.isListed(record.identifier)) continue
+    host.onStart(record)
+    try {
+      const key = host.accountOf(record)
+      const account = await accounts.once(`${key.account.toLowerCase()}|${key.teamId}`, () => host.open(key))
+      await host.renew(record, key, account)
+      host.onDone(record)
+    } catch (error) {
+      host.onFailed(record, error)
+    }
+  }
+}
+
+export interface RefreshSummary {
+  total: number
+  refreshed: number
+  failures: { name: string, reason: string }[]
+  isFinished: boolean
+  message: string | null
+}
+
+export function summarizeRefresh(jobs: readonly RefreshJob[], message: string | null = null): RefreshSummary {
+  const failed = jobs.filter(job => job.state === "failed")
+  const refreshed = jobs.filter(job => job.state === "done").length
+  return {
+    total: jobs.length,
+    refreshed,
+    failures: failed.map(({ name, reason }) => ({ name, reason })),
+    isFinished: refreshed + failed.length === jobs.length,
+    message,
+  }
+}
+
+export function refreshReport(summary: RefreshSummary, t: Translate): string {
+  if (summary.message !== null) return summary.message
+  const count = t(summary.isFinished ? "intent.done" : "intent.unfinished", {
+    refreshed: summary.refreshed, total: summary.total,
+  })
+  return [count, ...summary.failures.map(({ name, reason }) => t("apps.refreshFailed", { name, message: reason }))].join("\n")
 }
 
 function requireCertificate({ record, certificates }: Renewal): void {

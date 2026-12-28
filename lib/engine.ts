@@ -24,7 +24,11 @@ import {
 import {
   capabilitiesHeldBy, capabilitiesIn, capabilityName, remoteCapabilityEnabled,
 } from "./entitlements"
-import { fetchRenewedProfile, readableProfiles, removeSupersededProfiles } from "./refresh"
+import {
+  fetchRenewedProfile, readableProfiles, refreshEach, removeSupersededProfiles, summarizeRefresh,
+  type AccountKey, type RefreshSummary,
+} from "./refresh"
+import type { ExpiryReminders } from "./reminders"
 import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
@@ -37,7 +41,7 @@ import {
 import {
   conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, isSignedElsewhere, forgetInstalled, loadRefreshScope,
   missingRecords, recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
-  updateCertificateStatus, updateDeviceStates, updateInstalledDates,
+  updateCertificateStatus, updateDeviceStates, updateInstalledDates, updateRefreshFailure,
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
   type InstalledRecord, type ListedCertificate, type RefreshScope,
 } from "./apps"
@@ -170,6 +174,7 @@ export interface EngineOptions {
   directory?: string
   /** Defaults to none: the pairing step still works, it just logs the code. */
   surface?: PairingCodeSurface
+  reminders?: ExpiryReminders
 }
 
 // MARK: - errors
@@ -254,15 +259,10 @@ export interface RefreshOptions {
   background?: boolean
 }
 
-/** What a run did, for a caller that is not the page (a Shortcut). */
-export interface RefreshSummary {
-  ok: boolean
-  /** How many apps the run meant to renew. */
-  total: number
-  /** How many of them now have a new profile. */
-  refreshed: number
-  /** Why nothing happened, or the run's failure; null when every app was renewed. */
-  message: string | null
+interface RefreshAccount {
+  client: PortalClient
+  appIds: AppId[]
+  certificates: ListedCertificate[]
 }
 
 /** What one look at the device said about the records. */
@@ -326,6 +326,7 @@ export class Engine {
   private readonly t: Translate
   readonly directory: string
   private readonly surface: PairingCodeSurface | null
+  private readonly reminders: ExpiryReminders | null
   private readonly state = new Map<StepId, StepState>()
   private readonly details = new Map<StepId, string>()
   /** The catalogue key a step failed with, for the pages that answer to one particular failure. */
@@ -355,6 +356,7 @@ export class Engine {
     this.t = options.t ?? passthrough
     this.directory = options.directory ?? Script.directory
     this.surface = options.surface ?? null
+    this.reminders = options.reminders ?? null
     for (const step of steps) this.state.set(step.id, "pending")
   }
 
@@ -791,6 +793,7 @@ export class Engine {
     this.jobs = this.jobs.filter(job => job.bundleId !== identifier)
     this.say("apps.removed", { name: record.name }, "ok")
     this.notify()
+    void this.syncReminders()
   }
 
   private forgetMissing(apps: DeviceApp[]): void {
@@ -1026,157 +1029,141 @@ export class Engine {
    * Shortcut runs it with `options.background`.
    */
   async refreshApps(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
-    const nothing = (key: TranslationKey): RefreshSummary => ({
-      ok: false, total: 0, refreshed: 0, message: this.t(key),
-    })
-    if (this.refreshing || this.isRunning) {
-      this.say("log.busy", undefined, "warn")
-      return nothing("log.busy")
+    const nothing = (key: TranslationKey): RefreshSummary => {
+      this.say(key, undefined, "warn")
+      return summarizeRefresh([], this.t(key))
     }
+    if (this.refreshing || this.isRunning) return nothing("log.busy")
     const refreshable = this.refreshableApps
     const targets = bundleIds === undefined
       ? refreshable
       : refreshable.filter(record => bundleIds.includes(record.identifier))
     if (targets.length === 0) {
       const email = this.savedAccount ?? ""
-      const teamId = loadTeam(email)
-      if (email === "" || teamId === "") {
-        this.say("apps.refreshNoTeam", undefined, "warn")
-        return nothing("apps.refreshNoTeam")
-      }
-      this.say("apps.nothingToRefresh", undefined, "warn")
-      return nothing("apps.nothingToRefresh")
+      return nothing(email === "" || loadTeam(email) === "" ? "apps.refreshNoTeam" : "apps.nothingToRefresh")
     }
 
     this.refreshing = true
     this.refreshStop = false
-    this.jobs = targets.map(record => ({
-      bundleId: record.identifier,
-      name: record.name,
-      state: "pending" as RefreshState,
-      reason: "",
-    }))
+    this.jobs = targets.map(({ identifier, name }) => ({ bundleId: identifier, name, state: "pending", reason: "" }))
     this.notify()
-    this.say("apps.refreshBegin", { count: this.jobs.length })
+    this.say("apps.refreshBegin", { count: targets.length })
 
-    // Every change to a job replaces it rather than filling the old one in: the page is handed the
-    // list, and a list of the same objects with new fields inside reads as unchanged to it.
-    const setJob = (index: number, patch: Partial<RefreshJob>) => {
-      this.jobs = this.jobs.map((job, at) => (at === index ? { ...job, ...patch } : job))
-      this.notify()
-    }
-
-    let done = 0
-    let firstFailure: string | null = null
+    let aborted: string | null = null
     try {
-      // One session and one device link for the whole run: the portal is rate-limited, and a tunnel
-      // allows four connections at a time.
       const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
       const plan = await deviceLinkPlan(this.context(), options.background === true)
       if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
       else this.say("apps.addressDirect", { name: plan.label })
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
-
-      let currentAccount = ""
-      let currentTeamId = ""
-      let client: PortalClient | null = null
-      let listedAppIds: AppId[] = []
-      let listedCertificates: ListedCertificate[] = []
-      const renewed: string[] = []
-
       try {
-        const apps = await this.readApps(device)
-        this.forgetMissing(apps)
-        for (const [index, job] of this.jobs.entries()) {
-          if (this.refreshStop) break
-          setJob(index, { state: "working" })
-          this.say("apps.refreshing", { name: job.name })
-          try {
-            const target = targets.find(record => record.identifier === job.bundleId)
-            const app = apps.find(candidate => candidate.bundleIdentifier === job.bundleId)
-            if (target === undefined || app === undefined) throw new StepError("apps.forgotten", { name: job.name })
-            if (isSignedElsewhere(target, app)) {
-              updateDeviceStates([{ identifier: target.identifier, state: "foreign" }])
-              throw new StepError("apps.signedElsewhere", { name: target.name })
-            }
-            const targetAccount = target.account.trim() || this.savedAccount || ""
-            const targetTeam = target.teamId.trim() || loadTeam(targetAccount)
-            if (targetAccount === "" || targetTeam === "") {
-              throw new StepError("apps.refreshNoTeam")
-            }
-
-            if (client === null || targetAccount.toLowerCase() !== currentAccount.toLowerCase()) {
-              currentAccount = targetAccount
-              currentTeamId = targetTeam
-              client = await openSavedSession(targetAccount, this.sayFor, bag, provisioningFrom(bag))
-              if (client === null) throw new StepError("identity.noSession", { email: targetAccount })
-              this.say("apps.session", { email: targetAccount })
-              const listed = await client.listAppIds(targetTeam)
-              saveAppIdQuota(targetAccount, {
-                used: listed.appIds.length,
-                total: listed.maxQuantity ?? 10,
-                updatedAt: new Date().toISOString(),
-              })
-              listedAppIds = listed.appIds
-              this.say("apps.listing", { count: listedAppIds.length })
-
-              // SideStore's verifyCertificate, once per account: the certificates Apple still
-              // honours. A profile cut for one it does not installs and leaves a dead app, so the
-              // reading is taken before any request is spent on one.
-              listedCertificates = await client.listCertificates(currentTeamId)
-              this.say("apps.certificates", { count: listedCertificates.length })
-            }
-
-            const profile = await fetchRenewedProfile({
-              record: target, signed: app.entitlements, teamId: currentTeamId, client,
-              appIds: listedAppIds, certificates: listedCertificates, say: this.sayFor,
-            })
-            await this.withProfileStore(device, store => store.install(profile.raw))
-            updateInstalledDates(job.bundleId, profile)
-            if (profile.applicationIdentifier !== null) renewed.push(profile.applicationIdentifier)
-            // The certificate behind that profile is the one just used, so this reading is the good
-            // one — a row that said REVOKED a moment ago says a countdown again. A record written
-            // before the certificate was kept has nothing to re-read, so it stays unknown.
-            if (target.certificateSerial !== null) updateCertificateStatus(job.bundleId, "valid")
-            // The device now holds the profile this run installed, so a row that said the profile
-            // differed does not any more. Whether the app itself is still there was not this run's
-            // question; that answer stays as the last check left it.
-            if (target.deviceState === "stale") {
-              updateDeviceStates([{ identifier: job.bundleId, state: "ours" }])
-            }
-            setJob(index, { state: "done" })
-            done++
-            this.say("apps.refreshed", { name: job.name }, "ok")
-          } catch (error) {
-            const reason = this.describe(error)
-            setJob(index, { state: "failed", reason })
-            if (firstFailure === null) firstFailure = `${job.name}: ${reason}`
-            this.say("apps.refreshFailed", { name: job.name, message: reason }, "error")
-          }
-        }
-        if (renewed.length > 0) await this.tidyProfiles(device, renewed)
+        await this.refreshOver(device, bag, targets)
       } finally {
-        await device.close()
+        await device.close().catch((error: unknown) => this.sayRaw(this.describe(error), "warn"))
       }
     } catch (error) {
-      // Failing before the loop is the run's failure, not one app's.
-      const reason = this.describe(error)
-      if (firstFailure === null) firstFailure = reason
-      this.jobs = this.jobs.map(job => job.state === "pending" ? { ...job, state: "failed", reason } : job)
-      this.say("apps.refreshAborted", { message: reason }, "error")
+      aborted = this.describe(error)
+      for (const job of this.jobs.filter(job => job.state === "pending")) this.failJob(job.bundleId, aborted)
+      this.say("apps.refreshAborted", { message: aborted }, "error")
     } finally {
       this.refreshing = false
       this.notify()
       setTimeout(() => {
-        if (!this.refreshing) {
-          this.jobs = []
-          this.notify()
-        }
+        if (this.refreshing) return
+        this.jobs = []
+        this.notify()
       }, 1500)
     }
 
-    this.say("apps.refreshDone", { done, total: this.jobs.length }, done === this.jobs.length ? "ok" : "warn")
-    return { ok: done === this.jobs.length, total: this.jobs.length, refreshed: done, message: firstFailure }
+    const summary = summarizeRefresh(this.jobs, aborted)
+    this.say("apps.refreshDone", { done: summary.refreshed, total: summary.total },
+      summary.refreshed === summary.total ? "ok" : "warn")
+    return summary
+  }
+
+  get refreshSummary(): RefreshSummary {
+    return summarizeRefresh(this.jobs)
+  }
+
+  async syncReminders(): Promise<void> {
+    try {
+      await this.reminders?.sync(this.installedApps)
+    } catch (error) {
+      this.say("reminder.failed", { message: this.describe(error) }, "warn")
+    }
+  }
+
+  private setJob(bundleId: string, patch: Partial<RefreshJob>): void {
+    this.jobs = this.jobs.map(job => job.bundleId === bundleId ? { ...job, ...patch } : job)
+    this.notify()
+  }
+
+  private failJob(bundleId: string, reason: string): void {
+    updateRefreshFailure(bundleId, reason)
+    this.setJob(bundleId, { state: "failed", reason })
+  }
+
+  private async refreshOver(device: DeviceLink, bag: Record<string, string>, targets: InstalledRecord[]): Promise<void> {
+    const apps = await this.readApps(device)
+    this.forgetMissing(apps)
+    const renewed: string[] = []
+    await refreshEach<RefreshAccount>(targets, {
+      isStopped: () => this.refreshStop,
+      isListed: identifier => this.jobs.some(job => job.bundleId === identifier),
+      accountOf: record => this.refreshAccountOf(record, apps),
+      open: key => this.openRefreshAccount(key, bag),
+      renew: async (record, { teamId }, { client, appIds, certificates }) => {
+        const profile = await fetchRenewedProfile({
+          record, signed: apps.find(app => app.bundleIdentifier === record.identifier)?.entitlements ?? {},
+          teamId, client, appIds, certificates, say: this.sayFor,
+        })
+        await this.withProfileStore(device, store => store.install(profile.raw))
+        updateInstalledDates(record.identifier, profile)
+        if (record.certificateSerial !== null) updateCertificateStatus(record.identifier, "valid")
+        if (record.deviceState === "stale") updateDeviceStates([{ identifier: record.identifier, state: "ours" }])
+        if (profile.applicationIdentifier !== null) renewed.push(profile.applicationIdentifier)
+      },
+      onStart: record => {
+        this.setJob(record.identifier, { state: "working" })
+        this.say("apps.refreshing", { name: record.name })
+      },
+      onDone: record => {
+        this.setJob(record.identifier, { state: "done" })
+        this.say("apps.refreshed", { name: record.name }, "ok")
+      },
+      onFailed: (record, error) => {
+        const reason = this.describe(error)
+        this.failJob(record.identifier, reason)
+        this.say("apps.refreshFailed", { name: record.name, message: reason }, "error")
+      },
+    })
+    await this.syncReminders()
+    if (renewed.length > 0) await this.tidyProfiles(device, renewed)
+  }
+
+  private refreshAccountOf(record: InstalledRecord, apps: DeviceApp[]): AccountKey {
+    const app = apps.find(candidate => candidate.bundleIdentifier === record.identifier)
+    if (app === undefined) throw new StepError("apps.forgotten", { name: record.name })
+    if (isSignedElsewhere(record, app)) {
+      updateDeviceStates([{ identifier: record.identifier, state: "foreign" }])
+      throw new StepError("apps.signedElsewhere", { name: record.name })
+    }
+    const account = record.account.trim() || this.savedAccount || ""
+    const teamId = record.teamId.trim() || loadTeam(account)
+    if (account === "" || teamId === "") throw new StepError("apps.refreshNoTeam")
+    return { account, teamId }
+  }
+
+  private async openRefreshAccount({ account, teamId }: AccountKey, bag: Record<string, string>): Promise<RefreshAccount> {
+    const client = await openSavedSession(account, this.sayFor, bag, provisioningFrom(bag))
+    if (client === null) throw new StepError("identity.noSession", { email: account })
+    this.say("apps.session", { email: account })
+    const { appIds, maxQuantity } = await client.listAppIds(teamId)
+    saveAppIdQuota(account, { used: appIds.length, total: maxQuantity ?? 10, updatedAt: new Date().toISOString() })
+    this.say("apps.listing", { count: appIds.length })
+    const certificates = await client.listCertificates(teamId)
+    this.say("apps.certificates", { count: certificates.length })
+    return { client, appIds, certificates }
   }
 
   /** Stops the run after the app being refreshed; a profile install is not interrupted. */
@@ -1226,6 +1213,7 @@ export class Engine {
       }))
       updateDeviceStates(states)
       this.forgetMissing(facts.apps)
+      await this.syncReminders()
       const count = (state: DeviceState) => states.filter(entry => entry.state === state).length
       const ours = count("ours")
       const missing = count("missing")
@@ -1519,6 +1507,7 @@ export class Engine {
       const seconds = ((Date.now() - t0) / 1000).toFixed(1)
       this.setState(id, "done", this.t("log.stepFinishedIn", { title: this.titleOf(step), seconds }))
       this.say("log.stepDone", { title: this.titleOf(step) }, "ok")
+      if (id === "install") void this.syncReminders()
     } catch (e) {
       if (e instanceof StepError) this.failureKeys.set(id, e.key)
       const detail = this.describe(e)

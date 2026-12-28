@@ -3,6 +3,7 @@
 export {
   expiryOf, forgetInstalled, installedRecords, loadRefreshScope, recordAfterRefresh, recordOfInstall, rememberInstalled,
   saveInstalledRecords, saveRefreshScope, updateCertificateStatus, updateDeviceStates, updateInstalledDates,
+  updateRefreshFailure,
   type CertificateStatus, type DeviceState, type InstallFacts, type InstalledRecord, type RefreshScope,
 } from "./record"
 export {
