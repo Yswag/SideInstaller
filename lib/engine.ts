@@ -73,8 +73,9 @@ import { extractIpaIcon, placeholderIcon } from "./icons"
 import { RunCache } from "./run-cache"
 import { deliverApp, prepareBundle, type DeliveryKind, type DeliveryRetry, type PreparedBundle } from "./install"
 import {
-  asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str,
-  unpackDirectory, yieldToRuntime, type AppPlatform, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
+  asDict, archivePath, holdBackground, isValidBundleIdentifier, parsePlist, readIpaManifest, readUnpackedManifest,
+  removeUnpackedDirectory, str, unpackDirectory, yieldToRuntime,
+  type AppPlatform, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -140,6 +141,7 @@ export interface EngineContext {
   forcePairing?: boolean
   /** The Apple TV to target, by its pairing record's UDID. Absent means this iPhone. */
   tvUdid?: string
+  customBundleId?: string
   requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
   cache?: RunCache
@@ -223,6 +225,7 @@ export function redact(text: string): string {
 const SOURCE_KEY = "install.source"
 const CHANNEL_KEY = "install.channel"
 const MORE_MEMORY_KEY = "install.moreMemory"
+const CUSTOM_BUNDLE_KEY = "install.customBundleId"
 const TV_TARGET_KEY = "atv.target"
 
 /** How long a fetched release list is reused, as the Swift app does. */
@@ -542,6 +545,19 @@ export class Engine {
   setRequestMoreMemory(on: boolean) {
     if (this.requestMoreMemory === on) return
     Storage.set(MORE_MEMORY_KEY, on)
+    this.notify()
+  }
+
+  get customBundleId(): string | null {
+    const saved = Storage.get<string>(CUSTOM_BUNDLE_KEY)
+    return typeof saved === "string" ? saved : null
+  }
+
+  setCustomBundleId(value: string | null) {
+    const next = value === null ? null : value.trim()
+    if (this.customBundleId === next) return
+    if (next === null) Storage.remove(CUSTOM_BUNDLE_KEY)
+    else Storage.set(CUSTOM_BUNDLE_KEY, next)
     this.notify()
   }
 
@@ -1804,6 +1820,7 @@ export class Engine {
     return {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
+      customBundleId: this.customBundleId ?? undefined,
       tvUdid: this.tvTargetUdid ?? undefined,
       cache: this.runCache ?? new RunCache(),
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
@@ -1854,6 +1871,10 @@ export class Engine {
         }
       }
       this.say("log.allDone", undefined, "ok")
+      if (this.stateOf("install") === "done" && this.customBundleId !== null) {
+        Storage.remove(CUSTOM_BUNDLE_KEY)
+        this.notify()
+      }
     } finally {
       this.batch -= 1
       if (this.batch === 0) this.runCache = null
@@ -3493,6 +3514,7 @@ interface ProvisionRequest {
   deviceName: string
   app: AppInfo
   platform: AppPlatform
+  customIdentifier?: string
 }
 
 interface Provisioned {
@@ -3518,12 +3540,12 @@ function portalIdentifier(app: AppInfo, teamId: string): string {
  * archive calls itself, so it runs while the archive is still being unpacked.
  */
 async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Promise<Provisioned> {
-  const { email, teamId, udid, deviceName, app, platform } = request
+  const { email, teamId, udid, deviceName, app, platform, customIdentifier } = request
   const client = await savedPortal(ctx, email)
   if (client === null) throw new StepError("identity.noSession", { email })
   const portalPlatform = platform === "tvOS" ? "tvos" as const : "ios" as const
 
-  const identifier = portalIdentifier(app, teamId)
+  const identifier = customIdentifier ?? portalIdentifier(app, teamId)
   const groupIdentifier = appGroupIdentifier(identifier, teamId, app.guest)
   const signing = loadOrCreateSigningKey(email).then(async ({ key, jwk }) =>
     ({ key, jwk, identity: await signingIdentityFor(ctx, client, teamId, key) }))
@@ -3661,6 +3683,11 @@ function installOutcomeError(error: unknown): unknown {
 }
 
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
+    const customInput = ctx.customBundleId
+    const customIdentifier = customInput === undefined ? undefined : customInput.trim()
+    if (customIdentifier !== undefined && !isValidBundleIdentifier(customIdentifier)) {
+      throw new StepError("install.customIdInvalid", { id: customIdentifier })
+    }
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
     // true on its own, and `Connection refused` at the device link is what that looks like.
@@ -3714,12 +3741,12 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const linking: Promise<InstallLink> = tvRecord !== null
       ? openTvForInstall(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
       : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
-    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform })
-    const provisionCustom = (app: AppInfo) => {
+    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform, customIdentifier })
+    const provisionCustom = async (app: AppInfo) => {
       requirePlatforms(app, customBundle!.profile, platform)
-      return Promise.resolve({
+      return {
       client: null as PortalClient | null,
-      identifier: app.identifier,
+      identifier: customIdentifier ?? app.identifier,
       group: null as AppGroup | null,
       granted: [] as string[],
       capabilities: [] as string[],
@@ -3736,7 +3763,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         },
       },
       extraChain: customBundle!.chain,
-      })
+      }
     }
     let provisioning: Promise<{
       client: PortalClient | null
@@ -3774,7 +3801,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         }
       }
       const appLink: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
-      const target = { identifier: customBundle !== null ? app.identifier : portalIdentifier(app, teamId), name: app.name }
+      const target = { identifier: customIdentifier ?? (customBundle !== null ? app.identifier : portalIdentifier(app, teamId)), name: app.name }
       let replaces = await mustReplace(ctx, appLink, target, async () => {
         const { profile, identifier } = await provisioned
         return String(entitlementsFor(profile, identifier)["application-identifier"])

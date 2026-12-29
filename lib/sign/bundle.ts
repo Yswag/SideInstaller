@@ -97,6 +97,46 @@ export function rewriteBundleIdentifier(info: PlistDict, identifier: string): Pl
   return { ...info, CFBundleIdentifier: identifier }
 }
 
+function dictionaryOf(value: unknown): PlistDict | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date) return null
+  return value as PlistDict
+}
+
+export function rewriteNestedReferences(info: PlistDict, oldIdentifier: string, newIdentifier: string): PlistDict {
+  if (oldIdentifier === newIdentifier) return info
+  const replace = (value: string): string => value.split(oldIdentifier).join(newIdentifier)
+  let out = info
+  const writable = (): PlistDict => {
+    if (out === info) out = { ...info }
+    return out
+  }
+  const companion = info.WKCompanionAppBundleIdentifier
+  if (typeof companion === "string") {
+    const next = replace(companion)
+    if (next !== companion) writable().WKCompanionAppBundleIdentifier = next
+  }
+  const extensionInfo = dictionaryOf(info.NSExtension)
+  if (extensionInfo === null) return out
+  const attributes = dictionaryOf(extensionInfo.NSExtensionAttributes)
+  const companionApp = attributes === null ? undefined : attributes.WKAppBundleIdentifier
+  let nextExtension: PlistDict | null = null
+  if (typeof companionApp === "string") {
+    const next = replace(companionApp)
+    if (next !== companionApp) {
+      nextExtension = { ...extensionInfo, NSExtensionAttributes: { ...attributes!, WKAppBundleIdentifier: next } }
+    }
+  }
+  const documentGroup = extensionInfo.NSExtensionFileProviderDocumentGroup
+  if (typeof documentGroup === "string") {
+    const next = replace(documentGroup)
+    if (next !== documentGroup) {
+      nextExtension = { ...(nextExtension ?? extensionInfo), NSExtensionFileProviderDocumentGroup: next }
+    }
+  }
+  if (nextExtension !== null) writable().NSExtension = nextExtension
+  return out
+}
+
 /**
  * Whether a directory is a nested code bundle this signer descends into.
  *
@@ -391,6 +431,8 @@ const CODE_SIGNATURE_DIR = "_CodeSignature"
 interface HostContext {
   /** The identifier the host had before this run; a plugin's identifier is derived from it. */
   identifierBefore: string
+  /** The application's original identifier, for cross-references inside nested bundles. */
+  rootIdentifierBefore: string
   /** The host's profile, copied into each extension. */
   profile: Bytes
 }
@@ -447,10 +489,11 @@ async function signOne(
 
   // 1. nested bundles first, so the outer envelope sees their final bytes. Each is told what its
   // host was before this run, which is what it derives its own identifier from.
+  const rootIdentifierBefore = host === null ? wasIdentifier : host.rootIdentifierBefore
   const childResults: SignedBundleResult[] = []
   for (const relative of nestedBefore) {
     childResults.push(await signOne(`${bundlePath}/${relative}`, { ...options, source }, {
-      identifierBefore: wasIdentifier, profile,
+      identifierBefore: wasIdentifier, rootIdentifierBefore, profile,
     }))
   }
   const nested: SignedBundle[] = childResults.map(result => result.signed)
@@ -463,7 +506,9 @@ async function signOne(
 
   // 3. Info.plist, because slot 1 hashes it. Written when the identifier moves, and whenever a key
   // has to go in — a framework's file keeps the bytes it shipped with either way.
-  const infoAfter = withAltAppGroups(infoBefore, options, host, isExtension)
+  const infoAfter = host === null
+    ? withAltAppGroups(infoBefore, options, host, isExtension)
+    : rewriteNestedReferences(withAltAppGroups(infoBefore, options, host, isExtension), rootIdentifierBefore, options.identifier)
   if (identifier !== wasIdentifier || infoAfter !== infoBefore) {
     writeBytes(`${bundlePath}/Info.plist`, new TextEncoder().encode(writeXml(
       identifier === wasIdentifier ? infoAfter : rewriteBundleIdentifier(infoAfter, identifier))))

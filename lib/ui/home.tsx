@@ -1,6 +1,6 @@
 import {
   Button, HStack, Image, Menu, Navigation, NavigationStack, Picker, Rectangle, RoundedRectangle, ScrollView, Spacer, Text,
-  Toggle, Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useObservable,
+  TextField, Toggle, Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useObservable,
   type Color,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type StepDefinition } from "../engine"
@@ -10,7 +10,7 @@ import {
   type InstallSource, type ReleaseChannel,
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
-import { importedArchivePath } from "../util"
+import { importedArchivePath, isValidBundleIdentifier } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
 import { extractIpaIcon } from "../icons"
 import { BUILD_LOOK } from "./app-icons"
@@ -557,6 +557,59 @@ function useTvLink(tv: TvRecord | null): TvLinkState | "checking" {
   return link.value ?? "checking"
 }
 
+function InstallOptions({ disabled }: { disabled: boolean }) {
+  useLiveTick()
+  const custom = engine.customBundleId
+  const showMoreMemory = engine.activeCustomCertificate === null
+  return (
+    <VStack spacing={0} padding={{ horizontal: MARGIN, top: 28 }}>
+      <Hairline />
+      {showMoreMemory
+        ? (
+          <>
+            <Toggle
+              title={t("install.moreMemory")}
+              value={engine.requestMoreMemory}
+              onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
+              disabled={disabled}
+              font="subheadline"
+              padding={{ vertical: 12 }}
+            />
+            <Hairline />
+          </>
+        )
+        : null}
+      <Toggle
+        title={t("install.customBundleId")}
+        value={custom !== null}
+        onChanged={(on: boolean) => engine.setCustomBundleId(on ? "" : null)}
+        disabled={disabled}
+        font="subheadline"
+        padding={{ vertical: 12 }}
+      />
+      {custom !== null
+        ? (
+          <HStack spacing={12} padding={{ bottom: 12 }}>
+            <Text font="subheadline" foregroundStyle="secondaryLabel">{t("install.customBundleId.label")}</Text>
+            <TextField
+              title=""
+              value={custom}
+              multilineTextAlignment="trailing"
+              fontDesign="monospaced"
+              autocorrectionDisabled
+              textInputAutocapitalization="never"
+              foregroundStyle={custom.length === 0 || isValidBundleIdentifier(custom) ? "label" : "systemRed"}
+              onChanged={(value: string) => engine.setCustomBundleId(value)}
+              disabled={disabled}
+            />
+          </HStack>
+        )
+        : null}
+      <Hairline />
+    </VStack>
+  )
+}
+
 export function HomePage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -670,22 +723,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               {PLATES.map(kind => <PlateView key={kind} kind={kind} disabled={running} onRun={run} />)}
             </HStack>
           </ScrollView>
-          {engine.activeCustomCertificate === null
-            ? (
-              <VStack spacing={0} padding={{ horizontal: MARGIN, top: 28 }}>
-                <Hairline />
-                <Toggle
-                  title={t("install.moreMemory")}
-                  value={engine.requestMoreMemory}
-                  onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
-                  disabled={running}
-                  font="subheadline"
-                  padding={{ vertical: 12 }}
-                />
-                <Hairline />
-              </VStack>
-            )
-            : null}
+          <InstallOptions disabled={running} />
         </VStack>
       </ScrollView>
     </NavigationStack>
