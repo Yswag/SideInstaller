@@ -260,38 +260,6 @@ function VersionMenu({ source, disabled }: { source: InstallSource, disabled: bo
   )
 }
 
-function TargetMenu({ disabled }: { disabled: boolean }) {
-  useLiveTick()
-  const records = new TvRecordStore().list()
-  const current = engine.tvTargetUdid
-  const chosen = current === null ? null : records.find(record => record.udid === current) ?? null
-  const label = chosen !== null ? chosen.name : t("install.target.thisDevice")
-  return (
-    <Menu
-      disabled={disabled}
-      label={
-        <HStack spacing={4} contentShape="rect" padding={{ vertical: 4, leading: 8 }}>
-          <Caption color={chosen !== null ? "label" : "secondaryLabel"}>{label}</Caption>
-          <Image systemName="chevron.down" font={9} fontWeight="bold" foregroundStyle="tertiaryLabel" />
-        </HStack>
-      }
-    >
-      <Picker
-        key={`${current ?? ""}|${records.map(record => record.udid).join(",")}`}
-        title={t("install.target")}
-        value={chosen !== null ? current ?? "" : ""}
-        onChanged={(value: unknown) => {
-          const udid = String(value)
-          engine.setTvTargetUdid(udid.length === 0 ? null : udid)
-        }}
-      >
-        <Text tag="">{t("install.target.thisDevice")}</Text>
-        {records.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
-      </Picker>
-    </Menu>
-  )
-}
-
 function ImportArtwork({ size }: { size: number }) {
   return (
     <ZStack frame={{ width: size, height: size }} clipShape={squircle(size)}>
@@ -554,6 +522,9 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
   const stopped = stoppedStepOf(steps)
   const showStage = running || (stageDismissed.value !== true && (engine.doneCount > 0 || stopped !== null))
   const status = heroStatus(link)
+  const tvRecords = new TvRecordStore().list()
+  const targetUdid = engine.tvTargetUdid
+  const targetRecord = targetUdid === null ? null : tvRecords.find(record => record.udid === targetUdid) ?? null
 
   const run = () => {
     withAnimation(SWAP, () => {
@@ -595,16 +566,37 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               )
               : (
                 <VStack key="hero" alignment="leading" spacing={0} padding={{ top: 10, bottom: 22 }} transition={STAGE_IN}>
-                  <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6}>
-                    {engine.pairedDevice?.name ?? "iPhone"}
-                  </Text>
-                  <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={status.color}>
-                    {t(status.key)}
+                  <Menu
+                    disabled={running}
+                    label={
+                      <HStack alignment="firstTextBaseline" spacing={8} contentShape="rect">
+                        <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6}>
+                          {targetRecord !== null ? targetRecord.name : engine.pairedDevice?.name ?? "iPhone"}
+                        </Text>
+                        <Image systemName="chevron.down" font={20} fontWeight="bold" foregroundStyle="tertiaryLabel" />
+                      </HStack>
+                    }
+                  >
+                    <Picker
+                      key={`${targetUdid ?? ""}|${tvRecords.map(record => record.udid).join(",")}`}
+                      title={t("install.target")}
+                      value={targetRecord !== null ? targetUdid ?? "" : ""}
+                      onChanged={(value: unknown) => {
+                        const udid = String(value)
+                        engine.setTvTargetUdid(udid.length === 0 ? null : udid)
+                      }}
+                    >
+                      <Text tag="">{engine.pairedDevice?.name ?? t("install.target.thisDevice")}</Text>
+                      {tvRecords.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
+                    </Picker>
+                  </Menu>
+                  <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={targetRecord !== null ? "tertiaryLabel" : status.color}>
+                    {targetRecord !== null ? targetRecord.model : t(status.key)}
                   </Text>
                 </VStack>
               )}
             <Readout cells={readoutCells(link, onSettings)} />
-            <HStack padding={{ top: 34, bottom: 6 }}>
+            <HStack padding={{ top: 34, bottom: 14 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />
               <Picker
@@ -617,11 +609,6 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               >
                 {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
               </Picker>
-            </HStack>
-            <HStack spacing={2} padding={{ bottom: 14 }}>
-              <Caption>{t("install.target")}</Caption>
-              <TargetMenu disabled={running} />
-              <Spacer />
             </HStack>
           </VStack>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="viewAligned" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
