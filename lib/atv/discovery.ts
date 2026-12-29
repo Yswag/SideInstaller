@@ -79,11 +79,11 @@ host = send(info, objc.sel_registerName(b"hostName"))
 print(send_str(host, objc.sel_registerName(b"UTF8String")).decode() if host else "")
 `
 
-function sweepScript(local: string[], waitSeconds: number): string {
+function queryScript(hosts: string[], waitSeconds: number): string {
   return `
 import json, select, socket, struct, time
 
-LOCAL = ${JSON.stringify(local)}
+HOSTS = ${JSON.stringify(hosts)}
 WAIT = ${waitSeconds}
 
 TYPE_A, TYPE_PTR, TYPE_TXT, TYPE_AAAA, TYPE_SRV = 1, 12, 16, 28, 33
@@ -177,24 +177,11 @@ def parse_message(data):
         pos = end
     return records
 
-hosts = []
-for address in LOCAL:
-    if address.startswith(("127.", "169.254.")):
-        continue
-    parts = address.split(".")
-    if len(parts) != 4:
-        continue
-    prefix = ".".join(parts[:3])
-    for n in range(1, 255):
-        candidate = prefix + "." + str(n)
-        if candidate not in hosts:
-            hosts.append(candidate)
-
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.setblocking(False)
 packet = build_query(["_remotepairing._tcp.local", "_remotepairing-manual-pairing._tcp.local"])
 sent = 0
-for host in hosts:
+for host in HOSTS:
     for attempt in range(50):
         try:
             sock.sendto(packet, (host, 5353))
@@ -263,16 +250,35 @@ interface SweepResult {
   responses: RawResponse[]
 }
 
-export async function discoverTvs(timeoutMs = 1200): Promise<TvDiscoveryResult> {
-  const local = await localAddresses()
-  const localSet = new Set(local)
-  const output = await run(sweepScript(local, timeoutMs / 1000))
+function subnetHosts(local: string[]): string[] {
+  const hosts: string[] = []
+  const seen = new Set<string>()
+  for (const address of local) {
+    if (address.startsWith("127.") || address.startsWith("169.254.")) continue
+    const parts = address.split(".")
+    if (parts.length !== 4) continue
+    const prefix = parts.slice(0, 3).join(".")
+    for (let n = 1; n <= 254; n++) {
+      const candidate = `${prefix}.${n}`
+      if (seen.has(candidate)) continue
+      seen.add(candidate)
+      hosts.push(candidate)
+    }
+  }
+  return hosts
+}
+
+async function sweepHosts(hosts: string[], timeoutMs: number): Promise<SweepResult> {
+  if (hosts.length === 0) return { sent: 0, responses: [] }
+  const output = await run(queryScript(hosts, timeoutMs / 1000))
   const marker = "TVJSON:"
   const at = output.lastIndexOf(marker)
   if (at < 0) throw new Error("Apple TV 掃描沒有輸出")
   const line = output.slice(at + marker.length).split("\n")[0].trim()
-  const sweep = JSON.parse(line) as SweepResult
+  return JSON.parse(line) as SweepResult
+}
 
+function servicesFromResponses(sweep: SweepResult): TvServiceInfo[] {
   const byIp = new Map<string, { at: number, records: RawRecord[] }[]>()
   for (const response of sweep.responses) {
     const list = byIp.get(response.ip) ?? []
@@ -323,7 +329,14 @@ export async function discoverTvs(timeoutMs = 1200): Promise<TvDiscoveryResult> 
       })
     }
   }
+  return services
+}
 
+export async function discoverTvs(timeoutMs = 1200): Promise<TvDiscoveryResult> {
+  const local = await localAddresses()
+  const localSet = new Set(local)
+  const sweep = await sweepHosts(subnetHosts(local), timeoutMs)
+  const services = servicesFromResponses(sweep)
   return {
     devices: services.filter(service => !localSet.has(service.ip)),
     selfServices: services.filter(service => localSet.has(service.ip)),
@@ -331,4 +344,9 @@ export async function discoverTvs(timeoutMs = 1200): Promise<TvDiscoveryResult> 
     sent: sweep.sent,
     answers: sweep.responses.length,
   }
+}
+
+export async function discoverTvAt(address: string, timeoutMs = 800): Promise<TvServiceInfo[]> {
+  const sweep = await sweepHosts([address], timeoutMs)
+  return servicesFromResponses(sweep).filter(service => service.ip === address)
 }

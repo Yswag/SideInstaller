@@ -2,7 +2,7 @@
 // tunnel plus RSD, and installing a signed bundle through AFC and installation_proxy.
 
 export {
-  discoverTvs, localAddresses, localHostName,
+  discoverTvAt, discoverTvs, localAddresses, localHostName,
   type TvDiscoveryResult, type TvServiceInfo, type TvServiceKind,
 } from "./discovery"
 
@@ -16,3 +16,8 @@ export {
   installAppOnTv, installStagedOnTv, tvStagingPath, uploadAppToTv,
   type TvInstallHooks, type UploadProgress, type UploadResult,
 } from "./install"
+
+export {
+  deviceInfoFromKvs, probeTvPort, scanOpenPorts, scanTvPorts,
+  type OpenPortsOptions, type OpenPortsResult, type ScanTvPortsOptions, type TvPortProbe, type TvProbePeer, type TvScanResult,
+} from "./scan"

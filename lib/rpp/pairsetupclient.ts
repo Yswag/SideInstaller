@@ -17,6 +17,7 @@ export interface ManualHandshakePeer {
   model: string | null
   udid: string | null
   identifier: string | null
+  kvsData: string | null
 }
 
 export interface ManualHandshake {
@@ -79,6 +80,32 @@ function pairVerifyFailedEvent(): unknown {
   return { event: { _0: { pairVerifyFailed: {} } } }
 }
 
+async function handshakeOver(frames: PeerFrames): Promise<ManualHandshake> {
+  await frames.send(verifyHandshakeRequest())
+  const payload = payloadOf(await frames.receive())
+  const handshake = dig(payload, "response", "_1", "handshake", "_0")
+  if (handshake === undefined || handshake === null) {
+    throw new Error(`handshake: unexpected response ${JSON.stringify(payload).slice(0, 200)}`)
+  }
+  const peer = handshake.peerDeviceInfo ?? null
+  return {
+    wireProtocolVersion: Number(handshake.wireProtocolVersion ?? 0),
+    minimumSupportedWireProtocolVersion: Number(handshake.minimumSupportedWireProtocolVersion ?? 0),
+    deviceOptions: handshake.deviceOptions ?? {},
+    peer: peer === null ? null : {
+      name: typeof peer.name === "string" ? peer.name : null,
+      model: typeof peer.model === "string" ? peer.model : null,
+      udid: typeof peer.udid === "string" ? peer.udid : null,
+      identifier: typeof peer.identifier === "string" ? peer.identifier : null,
+      kvsData: typeof peer.deviceKVSData === "string" ? peer.deviceKVSData : null,
+    },
+  }
+}
+
+export async function probeHandshake(peer: RPPeer): Promise<ManualHandshake> {
+  return handshakeOver(new PeerFrames(peer, "handshake"))
+}
+
 export class PairSetupClient {
   private readonly frames: PeerFrames
   private challenge: PairSetupChallenge | null = null
@@ -89,24 +116,7 @@ export class PairSetupClient {
   }
 
   async handshake(): Promise<ManualHandshake> {
-    await this.frames.send(verifyHandshakeRequest())
-    const payload = payloadOf(await this.frames.receive())
-    const handshake = dig(payload, "response", "_1", "handshake", "_0")
-    if (handshake === undefined || handshake === null) {
-      throw new Error(`handshake: unexpected response ${JSON.stringify(payload).slice(0, 200)}`)
-    }
-    const peer = handshake.peerDeviceInfo ?? null
-    return {
-      wireProtocolVersion: Number(handshake.wireProtocolVersion ?? 0),
-      minimumSupportedWireProtocolVersion: Number(handshake.minimumSupportedWireProtocolVersion ?? 0),
-      deviceOptions: handshake.deviceOptions ?? {},
-      peer: peer === null ? null : {
-        name: typeof peer.name === "string" ? peer.name : null,
-        model: typeof peer.model === "string" ? peer.model : null,
-        udid: typeof peer.udid === "string" ? peer.udid : null,
-        identifier: typeof peer.identifier === "string" ? peer.identifier : null,
-      },
-    }
+    return handshakeOver(this.frames)
   }
 
   async start(): Promise<PairSetupChallenge> {

@@ -3,7 +3,7 @@
 
 export { PairSetupHost, PINLESS_PIN, type RPPeer, SocketPeer } from "./pairsetup"
 export {
-  PairSetupClient,
+  PairSetupClient, probeHandshake,
   type DeviceIdentity,
   type ManualHandshake,
   type ManualHandshakePeer,
