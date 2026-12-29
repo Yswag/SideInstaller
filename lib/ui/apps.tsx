@@ -75,19 +75,24 @@ interface Entry {
   record: InstalledRecord
   device: string
   tv: boolean
+  tvUdid: string | null
 }
 
 function RecordRow({ entry, owned }: { entry: Entry, owned: boolean }) {
   useLiveTick()
-  const { record, tv, device } = entry
-  const job = tv ? undefined : engine.refreshJobs.find(candidate => candidate.bundleId === record.identifier)
+  const { record, tv, tvUdid, device } = entry
+  const job = engine.refreshJobs.find(candidate => candidate.bundleId === record.identifier && candidate.device === tvUdid)
   const enabling = !tv && engine.enablingJIT === record.identifier
   const status = statusOf(record, job, enabling)
   const look = lookOf(record.identifier, record.teamId)
   const gone = record.deviceState === "missing" || record.deviceState === "foreign"
-  const canRefresh = owned && !tv && !gone && !status.busy
+  const canRefresh = owned && !gone && !status.busy
   const refreshFailure = status.busy || gone ? null : record.refreshFailure
-  const failure = tv ? "" : refreshFailure ?? engine.jitFailureOf(record.identifier)
+  const failure = tv ? refreshFailure ?? "" : refreshFailure ?? engine.jitFailureOf(record.identifier)
+  const refreshOne = () => {
+    if (tvUdid === null) void engine.refreshApps([record.identifier])
+    else void engine.refreshTvApps(tvUdid, [record.identifier])
+  }
   const gauge = (
     <VStack alignment="trailing" spacing={7} contentShape="rect">
       <ZStack frame={{ height: 18 }} alignment="trailing">
@@ -106,16 +111,20 @@ function RecordRow({ entry, owned }: { entry: Entry, owned: boolean }) {
       padding={{ vertical: 14 }}
       contentShape="rect"
       opacity={record.deviceState === "missing" ? 0.45 : 1}
-      contextMenu={tv
+      contextMenu={tv && !canRefresh
         ? undefined
         : {
           menuItems: (
             <VStack>
               {canRefresh
-                ? <Button title={t("sources.refresh")} systemImage="arrow.clockwise" action={() => { engine.refreshApps([record.identifier]) }} />
+                ? <Button title={t("sources.refresh")} systemImage="arrow.clockwise" action={refreshOne} />
                 : null}
-              <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />
-              <Button title={t("apps.removeAction")} systemImage="trash" role="destructive" action={() => { void askToRemove(record) }} />
+              {tv
+                ? null
+                : <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />}
+              {tv
+                ? null
+                : <Button title={t("apps.removeAction")} systemImage="trash" role="destructive" action={() => { void askToRemove(record) }} />}
             </VStack>
           ),
         }}
@@ -131,13 +140,9 @@ function RecordRow({ entry, owned }: { entry: Entry, owned: boolean }) {
             {record.version.length > 0 ? `${record.identifier} · ${record.version}` : record.identifier}
           </Text>
         </VStack>
-        {tv
-          ? gauge
-          : (
-            <Button action={() => { engine.refreshApps([record.identifier]) }} buttonStyle="plain" disabled={!canRefresh}>
-              {gauge}
-            </Button>
-          )}
+        <Button action={refreshOne} buttonStyle="plain" disabled={!canRefresh}>
+          {gauge}
+        </Button>
       </HStack>
       {failure.length > 0
         ? <Text font="footnote" foregroundStyle="systemRed" multilineTextAlignment="leading" padding={{ leading: 66 }}>{failure}</Text>
@@ -154,14 +159,14 @@ interface Group {
   entries: Entry[]
 }
 
-function groupsOf(entries: Entry[], current: string | null, refreshable: Set<string>): Group[] {
+function groupsOf(entries: Entry[], current: string | null, owned: Set<string>): Group[] {
   const groups = new Map<string, Group>()
   for (const entry of entries) {
     const record = entry.record
     const account = record.account.trim()
     const team = record.teamId.trim()
     const key = account.length > 0 ? account.toLowerCase() : team.length > 0 ? team : "unknown"
-    const mine = (!entry.tv && refreshable.has(record.identifier)) || (current !== null && account.toLowerCase() === current.toLowerCase())
+    const mine = owned.has(entry.key) || (current !== null && account.toLowerCase() === current.toLowerCase())
     const group = groups.get(key) ?? { key, account, teamId: team, current: false, entries: [] }
     group.current = group.current || mine
     group.entries.push(entry)
@@ -226,21 +231,26 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
 
   const records = engine.installedApps
   const refreshable = new Set(engine.refreshableApps.map(record => record.identifier))
+  const refreshableKeys = new Set<string>([
+    ...[...refreshable].map(identifier => `ios:${identifier}`),
+    ...engine.refreshableTvApps().map(record => `tv:${record.tvUdid}:${record.identifier}`),
+  ])
   const selfName = engine.pairedDevice?.name ?? t("install.target.thisDevice")
   const tvNames = new Map(new TvRecordStore().list().map(tv => [tv.udid, tv.name]))
   const entries: Entry[] = [
-    ...records.map(record => ({ key: `ios:${record.identifier}`, record, device: selfName, tv: false })),
+    ...records.map(record => ({ key: `ios:${record.identifier}`, record, device: selfName, tv: false, tvUdid: null })),
     ...new TvInstalledStore().list().map(record => ({
       key: `tv:${record.tvUdid}:${record.identifier}`,
       record,
       device: tvNames.get(record.tvUdid) ?? t("apps.tv.badge"),
       tv: true,
+      tvUdid: record.tvUdid,
     })),
   ]
   const total = entries.length
   const refreshing = engine.isRefreshing
   const checking = engine.isCheckingDevice
-  const groups = groupsOf(entries, engine.savedAccount, refreshable)
+  const groups = groupsOf(entries, engine.savedAccount, refreshableKeys)
 
   const switchTo = (account: string) => {
     if (switching.value !== null || engine.isRunning || engine.accountBusy) return
@@ -272,27 +282,27 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
             : (
               <VStack alignment="leading" spacing={0}>
                 {records.length > 0
-                  ? (
-                    <VStack alignment="leading" spacing={0}>
-                      <Soonest records={records} owned={[...refreshable]} />
-                      <HStack spacing={12} padding={{ top: 20 }}>
-                        <WideButton
-                          title={refreshing ? t("apps.stop") : t("apps.refreshAll")}
-                          palette={refreshing ? STOP : NEUTRAL}
-                          disabled={!refreshing && (refreshable.size === 0 || engine.isRunning)}
-                          action={() => { if (refreshing) engine.cancelRefresh(); else engine.refreshApps() }}
-                        />
-                        <Button action={() => { void engine.checkDeviceRecords() }} buttonStyle="plain" disabled={checking || refreshing || engine.isRunning}>
-                          <ZStack frame={{ width: 50, height: 50 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
-                            {checking
-                              ? <ProgressView controlSize="small" />
-                              : <Image systemName="antenna.radiowaves.left.and.right" font="body" fontWeight="semibold" foregroundStyle="label" accessibilityLabel={t("apps.check")} />}
-                          </ZStack>
-                        </Button>
-                      </HStack>
-                    </VStack>
-                  )
+                  ? <Soonest records={records} owned={[...refreshable]} />
                   : null}
+                <HStack spacing={12} padding={{ top: 20 }}>
+                  <WideButton
+                    title={refreshing ? t("apps.stop") : t("apps.refreshAll")}
+                    palette={refreshing ? STOP : NEUTRAL}
+                    disabled={!refreshing && (refreshableKeys.size === 0 || engine.isRunning)}
+                    action={() => { if (refreshing) engine.cancelRefresh(); else void engine.refreshAll() }}
+                  />
+                  {records.length > 0
+                    ? (
+                      <Button action={() => { void engine.checkDeviceRecords() }} buttonStyle="plain" disabled={checking || refreshing || engine.isRunning}>
+                        <ZStack frame={{ width: 50, height: 50 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
+                          {checking
+                            ? <ProgressView controlSize="small" />
+                            : <Image systemName="antenna.radiowaves.left.and.right" font="body" fontWeight="semibold" foregroundStyle="label" accessibilityLabel={t("apps.check")} />}
+                        </ZStack>
+                      </Button>
+                    )
+                    : null}
+                </HStack>
                 {groups.map(group => (
                   <VStack key={group.key} alignment="leading" spacing={0}>
                     <GroupHeader group={group} switching={switching.value?.toLowerCase() === group.account.toLowerCase()} onSwitch={switchTo} />
@@ -300,7 +310,7 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
                     {group.entries.map((entry, index) => (
                       <VStack key={entry.key} spacing={0}>
                         {index > 0 ? <Hairline /> : null}
-                        <RecordRow entry={entry} owned={!entry.tv && refreshable.has(entry.record.identifier)} />
+                        <RecordRow entry={entry} owned={refreshableKeys.has(entry.key)} />
                       </VStack>
                     ))}
                     <Hairline />

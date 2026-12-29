@@ -1,4 +1,5 @@
-import { recordOfInstall, type InstallFacts, type InstalledRecord } from "../apps"
+import { recordAfterRefresh, recordOfInstall, type CertificateStatus, type DeviceState, type InstallFacts, type InstalledRecord } from "../apps"
+import type { ProvisioningProfile } from "../sign"
 import { globalStore, type KeyValueStore } from "../util"
 
 export interface TvInstalledRecord extends InstalledRecord {
@@ -34,7 +35,38 @@ export class TvInstalledStore {
     this.store.set(KEY, records)
   }
 
+  forget(tvUdid: string, identifier: string): void {
+    this.store.set(KEY, this.list().filter(record => record.tvUdid !== tvUdid || record.identifier !== identifier))
+  }
+
   forgetTv(tvUdid: string): void {
     this.store.set(KEY, this.list().filter(record => record.tvUdid !== tvUdid))
+  }
+
+  updateDates(tvUdid: string, identifier: string, profile: ProvisioningProfile, now = new Date()): void {
+    this.update(tvUdid, identifier, record => ({ ...recordAfterRefresh(record, profile, now), tvUdid }))
+  }
+
+  setCertificateStatus(tvUdid: string, identifier: string, status: CertificateStatus): void {
+    this.update(tvUdid, identifier, record => ({ ...record, certificateStatus: status }))
+  }
+
+  setDeviceStates(tvUdid: string, updates: { identifier: string, state: DeviceState }[]): void {
+    const checkedAt = new Date().toISOString()
+    for (const update of updates) {
+      this.update(tvUdid, update.identifier, record => ({ ...record, deviceState: update.state, checkedAt }))
+    }
+  }
+
+  setRefreshFailure(tvUdid: string, identifier: string, failure: string | null): void {
+    this.update(tvUdid, identifier, record => ({ ...record, refreshFailure: failure }))
+  }
+
+  private update(tvUdid: string, identifier: string, change: (record: TvInstalledRecord) => TvInstalledRecord): void {
+    const records = this.list()
+    const index = records.findIndex(record => record.tvUdid === tvUdid && record.identifier === identifier)
+    if (index < 0) return
+    records[index] = change(records[index])
+    this.store.set(KEY, records)
   }
 }

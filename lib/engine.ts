@@ -50,7 +50,11 @@ import {
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
-import { TvInstalledStore, TvRecordStore, TvTunnelPortError, installAppOnTv, openTvLink, openTvSession, tvRecordOfInstall, type TvRecord } from "./atv"
+import {
+  TvInstalledStore, TvRecordStore, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession,
+  readTvFacts, tvRecordOfInstall,
+  type TvInstalledRecord, type TvRecord, type TvSession,
+} from "./atv"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
@@ -245,6 +249,8 @@ export type RefreshState = "pending" | "working" | "done" | "failed"
 
 /** One app in a refresh run, and how it went. */
 export interface RefreshJob {
+  /** Null for this iPhone; the Apple TV udid otherwise. */
+  device: string | null
   /** The record's identifier, which is also the app's bundle id on the device. */
   bundleId: string
   name: string
@@ -252,6 +258,10 @@ export interface RefreshJob {
   /** Why it failed, in the reader's language. */
   reason: string
 }
+
+type RefreshDevice =
+  | { kind: "iphone", records: InstalledRecord[] }
+  | { kind: "appleTv", tv: TvRecord, records: TvInstalledRecord[] }
 
 /** How a run is run. */
 export interface RefreshOptions {
@@ -822,7 +832,7 @@ export class Engine {
     const record = this.installedApps.find(candidate => candidate.identifier === identifier)
     if (record === undefined) return
     forgetInstalled(identifier)
-    this.jobs = this.jobs.filter(job => job.bundleId !== identifier)
+    this.jobs = this.jobs.filter(job => job.device !== null || job.bundleId !== identifier)
     this.say("apps.removed", { name: record.name }, "ok")
     this.notify()
     void this.syncReminders()
@@ -835,7 +845,7 @@ export class Engine {
       this.say("apps.forgotten", { name: record.name })
     }
     const identifiers = new Set(gone.map(record => record.identifier))
-    this.jobs = this.jobs.filter(job => !identifiers.has(job.bundleId))
+    this.jobs = this.jobs.filter(job => job.device !== null || !identifiers.has(job.bundleId))
     if (gone.length > 0) this.notify()
   }
 
@@ -957,21 +967,33 @@ export class Engine {
     // to apply to: asking Apple for one would spend a request and change nothing.
     const present = this.installedApps.filter(record =>
       record.signerKind !== "customCert" && refreshableOnDevice(record.deviceState))
+    return present.filter(record => this.refreshableAccount(record))
+  }
+
+  /** The recorded Apple TV apps this account can renew. */
+  get installedTvApps(): TvInstalledRecord[] {
+    return new TvInstalledStore().list()
+  }
+
+  refreshableTvApps(tvUdid?: string): TvInstalledRecord[] {
+    return this.installedTvApps.filter(record =>
+      record.signerKind !== "customCert"
+      && refreshableOnDevice(record.deviceState)
+      && (tvUdid === undefined || record.tvUdid === tvUdid)
+      && this.refreshableAccount(record))
+  }
+
+  private refreshableAccount(record: InstalledRecord): boolean {
     const scope = this.refreshScope
     if (scope === "allAccounts") {
       const saved = this.savedAccounts.map(a => a.toLowerCase())
-      return present.filter(record => {
-        const acc = record.account.trim().toLowerCase()
-        const team = record.teamId.trim()
-        if (acc.length > 0 && saved.includes(acc)) {
-          return loadTeam(record.account) !== ""
-        }
-        return this.savedAccounts.some(account => loadTeam(account) === team)
-      })
+      const acc = record.account.trim().toLowerCase()
+      const team = record.teamId.trim()
+      if (acc.length > 0 && saved.includes(acc)) return loadTeam(record.account) !== ""
+      return this.savedAccounts.some(account => loadTeam(account) === team)
     }
     const teamId = loadTeam(this.savedAccount ?? "")
-    if (teamId === "") return []
-    return present.filter(record => record.teamId === teamId)
+    return teamId !== "" && record.teamId === teamId
   }
 
   get isRefreshing(): boolean {
@@ -1061,41 +1083,78 @@ export class Engine {
    * Shortcut runs it with `options.background`.
    */
   async refreshApps(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
-    const nothing = (key: TranslationKey): RefreshSummary => {
-      this.say(key, undefined, "warn")
-      return summarizeRefresh([], this.t(key))
-    }
-    if (this.refreshing || this.isRunning) return nothing("log.busy")
+    if (this.refreshing || this.isRunning) return this.refreshRefusal("log.busy")
     const refreshable = this.refreshableApps
     const targets = bundleIds === undefined
       ? refreshable
       : refreshable.filter(record => bundleIds.includes(record.identifier))
-    if (targets.length === 0) {
-      const email = this.savedAccount ?? ""
-      return nothing(email === "" || loadTeam(email) === "" ? "apps.refreshNoTeam" : "apps.nothingToRefresh")
-    }
+    if (targets.length === 0) return this.refreshNothing()
+    return this.runRefresh([{ kind: "iphone", records: targets }], options)
+  }
 
+  /** Renews the recorded apps on Apple TV: one TV when named, every paired TV otherwise. */
+  async refreshTvApps(tvUdid?: string, bundleIds?: string[]): Promise<RefreshSummary> {
+    if (this.refreshing || this.isRunning) return this.refreshRefusal("log.busy")
+    if (tvUdid !== undefined && new TvRecordStore().get(tvUdid) === null) return this.refreshRefusal("install.tvNotPaired")
+    const devices: RefreshDevice[] = []
+    for (const tv of new TvRecordStore().list()) {
+      if (tvUdid !== undefined && tv.udid !== tvUdid) continue
+      const refreshable = this.refreshableTvApps(tv.udid)
+      const records = bundleIds === undefined ? refreshable : refreshable.filter(record => bundleIds.includes(record.identifier))
+      if (records.length > 0) devices.push({ kind: "appleTv", tv, records })
+    }
+    if (devices.length === 0) return this.refreshNothing()
+    return this.runRefresh(devices, {})
+  }
+
+  /** Renews every refreshable app: this iPhone first, then each Apple TV in turn. */
+  async refreshAll(options: RefreshOptions = {}): Promise<RefreshSummary> {
+    if (this.refreshing || this.isRunning) return this.refreshRefusal("log.busy")
+    const devices: RefreshDevice[] = []
+    const phone = this.refreshableApps
+    if (phone.length > 0) devices.push({ kind: "iphone", records: phone })
+    for (const tv of new TvRecordStore().list()) {
+      const records = this.refreshableTvApps(tv.udid)
+      if (records.length > 0) devices.push({ kind: "appleTv", tv, records })
+    }
+    if (devices.length === 0) return this.refreshNothing()
+    return this.runRefresh(devices, options)
+  }
+
+  private refreshRefusal(key: TranslationKey): RefreshSummary {
+    this.say(key, undefined, "warn")
+    return summarizeRefresh([], this.t(key))
+  }
+
+  private refreshNothing(): RefreshSummary {
+    const email = this.savedAccount ?? ""
+    return this.refreshRefusal(email === "" || loadTeam(email) === "" ? "apps.refreshNoTeam" : "apps.nothingToRefresh")
+  }
+
+  private async runRefresh(devices: RefreshDevice[], options: RefreshOptions): Promise<RefreshSummary> {
     this.refreshing = true
     this.refreshStop = false
-    this.jobs = targets.map(({ identifier, name }) => ({ bundleId: identifier, name, state: "pending", reason: "" }))
+    this.jobs = devices.flatMap(device => device.records.map(({ identifier, name }) => ({
+      device: device.kind === "iphone" ? null : device.tv.udid,
+      bundleId: identifier,
+      name,
+      state: "pending" as const,
+      reason: "",
+    })))
     this.notify()
-    this.say("apps.refreshBegin", { count: targets.length })
+    this.say("apps.refreshBegin", { count: this.jobs.length })
 
     let aborted: string | null = null
     try {
       const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-      const plan = await deviceLinkPlan(this.context(), options.background === true)
-      if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
-      else this.say("apps.addressDirect", { name: plan.label })
-      const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
-      try {
-        await this.refreshOver(device, bag, targets)
-      } finally {
-        await device.close().catch((error: unknown) => this.sayRaw(this.describe(error), "warn"))
+      for (const device of devices) {
+        if (this.refreshStop) break
+        if (device.kind === "iphone") await this.refreshPhoneDevice(device.records, bag, options)
+        else await this.refreshTvDevice(device.tv, bag, device.records)
       }
     } catch (error) {
       aborted = this.describe(error)
-      for (const job of this.jobs.filter(job => job.state === "pending")) this.failJob(job.bundleId, aborted)
+      for (const job of this.jobs.filter(job => job.state === "pending")) this.failJob(job.device, job.bundleId, aborted)
       this.say("apps.refreshAborted", { message: aborted }, "error")
     } finally {
       this.refreshing = false
@@ -1113,6 +1172,116 @@ export class Engine {
     return summary
   }
 
+  private async refreshPhoneDevice(targets: InstalledRecord[], bag: Record<string, string>, options: RefreshOptions): Promise<void> {
+    try {
+      const plan = await deviceLinkPlan(this.context(), options.background === true)
+      if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
+      else this.say("apps.addressDirect", { name: plan.label })
+      const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
+      try {
+        await this.refreshOver(device, bag, targets)
+      } finally {
+        await device.close().catch((error: unknown) => this.sayRaw(this.describe(error), "warn"))
+      }
+    } catch (error) {
+      const reason = this.describe(error)
+      for (const job of this.jobs.filter(job => job.device === null && job.state === "pending")) this.failJob(job.device, job.bundleId, reason)
+      this.say("apps.refreshAborted", { message: reason }, "error")
+    }
+  }
+
+  private async refreshTvDevice(tv: TvRecord, bag: Record<string, string>, targets: TvInstalledRecord[]): Promise<void> {
+    let session: TvSession | null = null
+    try {
+      const tvSession = await openTvLink(tv, { onStep: message => this.sayRaw(message) })
+      session = tvSession
+      const store = new TvInstalledStore()
+      const facts = await readTvFacts(tvSession)
+      const gone = missingRecords(targets, facts.apps)
+      for (const record of gone) {
+        store.forget(tv.udid, record.identifier)
+        this.say("apps.forgotten", { name: record.name })
+      }
+      const goneIds = new Set(gone.map(record => record.identifier))
+      if (gone.length > 0) {
+        this.jobs = this.jobs.filter(job => !(job.device === tv.udid && goneIds.has(job.bundleId)))
+        this.notify()
+      }
+      const renewed: string[] = []
+      await refreshEach<RefreshAccount>(targets.filter(record => !goneIds.has(record.identifier)), {
+        isStopped: () => this.refreshStop,
+        isListed: identifier => this.jobs.some(job => job.device === tv.udid && job.bundleId === identifier),
+        accountOf: record => this.refreshTvAccountOf(tv.udid, record, facts.apps),
+        open: key => this.openRefreshAccount(key, bag),
+        renew: async (record, { teamId }, { client, appIds, certificates }) => {
+          const profile = await fetchRenewedProfile({
+            record,
+            signed: facts.apps.find(app => app.bundleIdentifier === record.identifier)?.entitlements ?? {},
+            teamId, client, appIds, certificates, say: this.sayFor,
+            platform: "tvos",
+            onCertificateStatus: status => store.setCertificateStatus(tv.udid, record.identifier, status),
+          })
+          const profiles = await openTvProfileStore(tvSession)
+          try {
+            await profiles.install(profile.raw)
+          } finally {
+            await profiles.close()
+          }
+          store.updateDates(tv.udid, record.identifier, profile)
+          if (record.certificateSerial !== null) store.setCertificateStatus(tv.udid, record.identifier, "valid")
+          if (record.deviceState === "stale") store.setDeviceStates(tv.udid, [{ identifier: record.identifier, state: "ours" }])
+          if (profile.applicationIdentifier !== null) renewed.push(profile.applicationIdentifier)
+        },
+        onStart: record => {
+          this.setJob(tv.udid, record.identifier, { state: "working" })
+          this.say("apps.refreshing", { name: record.name })
+        },
+        onDone: record => {
+          this.setJob(tv.udid, record.identifier, { state: "done" })
+          this.say("apps.refreshed", { name: record.name }, "ok")
+        },
+        onFailed: (record, error) => {
+          const reason = this.describe(error)
+          this.failJob(tv.udid, record.identifier, reason)
+          this.say("apps.refreshFailed", { name: record.name, message: reason }, "error")
+        },
+      })
+      if (renewed.length > 0) {
+        try {
+          const profiles = await openTvProfileStore(tvSession)
+          let count = 0
+          try {
+            count = await removeSupersededProfiles(profiles, renewed, false)
+          } finally {
+            await profiles.close()
+          }
+          if (count > 0) this.say("apps.profilesTidied", { count })
+        } catch (error) {
+          this.say("apps.profilesTidyFailed", { message: this.describe(error) }, "warn")
+        }
+      }
+    } catch (error) {
+      const wrapped = error instanceof TvTunnelPortError ? new StepError("install.tvTunnelNotFound", { ip: error.ip }) : error
+      const reason = this.describe(wrapped)
+      for (const job of this.jobs.filter(job => job.device === tv.udid && job.state === "pending")) this.failJob(job.device, job.bundleId, reason)
+      this.say("apps.refreshAborted", { message: reason }, "error")
+    } finally {
+      if (session !== null) await session.close().catch(() => {})
+    }
+  }
+
+  private refreshTvAccountOf(tvUdid: string, record: InstalledRecord, apps: DeviceApp[]): AccountKey {
+    const app = apps.find(candidate => candidate.bundleIdentifier === record.identifier)
+    if (app === undefined) throw new StepError("apps.forgotten", { name: record.name })
+    if (isSignedElsewhere(record, app)) {
+      new TvInstalledStore().setDeviceStates(tvUdid, [{ identifier: record.identifier, state: "foreign" }])
+      throw new StepError("apps.signedElsewhere", { name: record.name })
+    }
+    const account = record.account.trim() || this.savedAccount || ""
+    const teamId = record.teamId.trim() || loadTeam(account)
+    if (account === "" || teamId === "") throw new StepError("apps.refreshNoTeam")
+    return { account, teamId }
+  }
   get refreshSummary(): RefreshSummary {
     return summarizeRefresh(this.jobs)
   }
@@ -1125,14 +1294,15 @@ export class Engine {
     }
   }
 
-  private setJob(bundleId: string, patch: Partial<RefreshJob>): void {
-    this.jobs = this.jobs.map(job => job.bundleId === bundleId ? { ...job, ...patch } : job)
+  private setJob(device: string | null, bundleId: string, patch: Partial<RefreshJob>): void {
+    this.jobs = this.jobs.map(job => job.device === device && job.bundleId === bundleId ? { ...job, ...patch } : job)
     this.notify()
   }
 
-  private failJob(bundleId: string, reason: string): void {
-    updateRefreshFailure(bundleId, reason)
-    this.setJob(bundleId, { state: "failed", reason })
+  private failJob(device: string | null, bundleId: string, reason: string): void {
+    if (device === null) updateRefreshFailure(bundleId, reason)
+    else new TvInstalledStore().setRefreshFailure(device, bundleId, reason)
+    this.setJob(device, bundleId, { state: "failed", reason })
   }
 
   private async refreshOver(device: DeviceLink, bag: Record<string, string>, targets: InstalledRecord[]): Promise<void> {
@@ -1156,16 +1326,16 @@ export class Engine {
         if (profile.applicationIdentifier !== null) renewed.push(profile.applicationIdentifier)
       },
       onStart: record => {
-        this.setJob(record.identifier, { state: "working" })
+        this.setJob(null, record.identifier, { state: "working" })
         this.say("apps.refreshing", { name: record.name })
       },
       onDone: record => {
-        this.setJob(record.identifier, { state: "done" })
+        this.setJob(null, record.identifier, { state: "done" })
         this.say("apps.refreshed", { name: record.name }, "ok")
       },
       onFailed: (record, error) => {
         const reason = this.describe(error)
-        this.failJob(record.identifier, reason)
+        this.failJob(null, record.identifier, reason)
         this.say("apps.refreshFailed", { name: record.name, message: reason }, "error")
       },
     })
