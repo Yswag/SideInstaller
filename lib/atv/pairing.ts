@@ -1,7 +1,8 @@
 import { PairSetupClient, PairStore, SocketPeer, type HostIdentity, type ManualHandshake } from "../rpp"
 import { toBase64 } from "../util"
-import { localHostName } from "./discovery"
 import type { TvRecord } from "./records"
+
+const HOST_NAME = "Signet"
 
 export interface TvPairingOptions {
   ip: string
@@ -41,7 +42,7 @@ export class TvPairing {
   static async start(options: TvPairingOptions): Promise<TvPairing> {
     const say = options.onStep ?? (() => {})
     const timeoutMs = options.timeoutMs ?? 8000
-    const hostname = options.hostname ?? ((await localHostName()) || "Signet")
+    const hostname = options.hostname ?? HOST_NAME
     const pairStore = new PairStore()
     const identity = await pairStore.identity()
     const signingKey = await pairStore.signingKey(identity)
