@@ -1,0 +1,18 @@
+// Apple TV over RemotePairing: discovery on the LAN, manual pairing with a PIN, the encrypted
+// tunnel plus RSD, and installing a signed bundle through AFC and installation_proxy.
+
+export {
+  discoverTvs, localAddresses, localHostName,
+  type TvDiscoveryResult, type TvServiceInfo, type TvServiceKind,
+} from "./discovery"
+
+export { TvRecordStore, type TvHostKey, type TvRecord } from "./records"
+
+export { TvPairing, type TvPairingOptions } from "./pairing"
+
+export { openTvSession, TV_TUNNEL_PORT, type OpenTvSessionOptions, type TvSession } from "./session"
+
+export {
+  installAppOnTv, installStagedOnTv, tvStagingPath, uploadAppToTv,
+  type TvInstallHooks, type UploadProgress, type UploadResult,
+} from "./install"

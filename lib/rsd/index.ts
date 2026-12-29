@@ -2,7 +2,7 @@
 // install apps (installation_proxy). Internal framing (length-prefixed plist) is hidden.
 
 // Stream layer
-export { PlistStream, rsdCheckin, SERVICES, type ByteStream } from "./stream"
+export { PlistStream, rsdCheckin, SERVICES, TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
 
 // Reaching the device: the tunnel and the service table on it
 export {
@@ -42,7 +42,7 @@ export {
 } from "./pairing"
 
 // Deploy & install
-export { afcUploader, openBundleUploader, openNativeAfcUploader, treeBytes, type BundleUploader, type TreeFile, type UploadTree, type UploadedTree } from "./uploader"
+export { afcUploader, openBundleUploader, openNativeAfcUploader, openServiceUploader, treeBytes, type BundleUploader, type ServiceLink, type TreeFile, type UploadTree, type UploadedTree } from "./uploader"
 export { InstallationProxy, installCommand, readInstallStatus, stagingPath, type InstallProgress } from "./installation"
 export {
   canStreamInstall, installStreamed, StreamInstallError,
