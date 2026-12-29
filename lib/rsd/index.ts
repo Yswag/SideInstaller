@@ -43,7 +43,7 @@ export {
 
 // Deploy & install
 export { afcUploader, openBundleUploader, openNativeAfcUploader, openServiceUploader, treeBytes, type BundleUploader, type ServiceLink, type TreeFile, type UploadTree, type UploadedTree } from "./uploader"
-export { InstallationProxy, installCommand, readInstallStatus, stagingPath, type InstallProgress } from "./installation"
+export { InstallationProxy, installCommand, upgradeCommand, readInstallStatus, stagingPath, type InstallProgress } from "./installation"
 export {
   canStreamInstall, installStreamed, StreamInstallError,
   type StreamedApp, type StreamFailure, type StreamInstallHandlers, type StreamPackage,

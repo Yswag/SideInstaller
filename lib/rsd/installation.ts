@@ -73,8 +73,17 @@ function failureFrom(dict: PlistDict): string | null {
 
 /** The install command, with the one option this project passes. */
 export function installCommand(packagePath: string): PlistDict {
+  return packageCommand("Install", packagePath)
+}
+
+/** Replaces an app that is already installed under the same bundle identifier. */
+export function upgradeCommand(packagePath: string): PlistDict {
+  return packageCommand("Upgrade", packagePath)
+}
+
+function packageCommand(command: string, packagePath: string): PlistDict {
   return {
-    Command: "Install",
+    Command: command,
     ClientOptions: { PackageType: "Developer" },
     PackagePath: packagePath,
   }
@@ -126,6 +135,11 @@ export class InstallationProxy {
    */
   async install(packagePath: string, options: InstallOptions = {}): Promise<void> {
     await this.follow(installCommand(packagePath), options)
+  }
+
+  /** Replaces an app already on the device, streaming progress the same way. */
+  async upgrade(packagePath: string, options: InstallOptions = {}): Promise<void> {
+    await this.follow(upgradeCommand(packagePath), options)
   }
 
   async uninstall(bundleId: string): Promise<void> {

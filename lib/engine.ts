@@ -3849,7 +3849,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       let delivered: { appPath: string, bundleName: string, files: number }
       if (opened.kind === "appleTv") {
         await sign(prepared)
-        const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, {
+        const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
           onUpload: progress => trailing(progress.bytes, progress.total),
           onInstall: reportInstall,
         })

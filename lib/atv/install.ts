@@ -82,12 +82,17 @@ export async function uploadAppToTv(
 export async function installStagedOnTv(
   session: TvSession,
   bundleName: string,
+  identifier: string,
   onProgress?: (progress: InstallProgress) => void,
 ): Promise<void> {
   const stream = await session.open(SERVICES.installationProxy)
   const proxy = await InstallationProxy.connect(stream, "Signet")
   try {
-    await proxy.install(tvStagingPath(bundleName), onProgress === undefined ? {} : { onProgress })
+    const target = tvStagingPath(bundleName)
+    const installed = await proxy.isInstalled(identifier).catch(() => false)
+    const options = onProgress === undefined ? {} : { onProgress }
+    if (installed) await proxy.upgrade(target, options)
+    else await proxy.install(target, options)
   } finally {
     await proxy.disconnect()
   }
@@ -97,9 +102,10 @@ export async function installAppOnTv(
   session: TvSession,
   appPath: string,
   bundleName: string,
+  identifier: string,
   hooks: TvInstallHooks = {},
 ): Promise<UploadResult> {
   const uploaded = await uploadAppToTv(session, appPath, bundleName, hooks.onUpload)
-  await installStagedOnTv(session, bundleName, hooks.onInstall)
+  await installStagedOnTv(session, bundleName, identifier, hooks.onInstall)
   return uploaded
 }
