@@ -53,16 +53,29 @@ function collectTree(appPath: string, remoteApp: string): UploadTree {
   return { directories: [remoteApp, ...directories], files }
 }
 
+function openUploader(session: TvSession) {
+  return openServiceUploader({
+    open: serviceName => session.open(serviceName),
+    ...(session.lender === null ? {} : { lender: session.lender }),
+  }, "Signet")
+}
+
+export async function preflightTvInstall(session: TvSession): Promise<void> {
+  const uploader = await openUploader(session)
+  try {
+    if (!(await uploader.exists(STAGING_DIR))) await uploader.makeDirectory(STAGING_DIR)
+  } finally {
+    await uploader.close()
+  }
+}
+
 export async function uploadAppToTv(
   session: TvSession,
   appPath: string,
   bundleName: string,
   onProgress?: (progress: UploadProgress) => void,
 ): Promise<UploadResult> {
-  const uploader = await openServiceUploader({
-    open: serviceName => session.open(serviceName),
-    ...(session.lender === null ? {} : { lender: session.lender }),
-  }, "Signet")
+  const uploader = await openUploader(session)
 
   try {
     const remoteApp = tvStagingPath(bundleName)

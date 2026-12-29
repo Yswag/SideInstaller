@@ -22,7 +22,7 @@ export {
 } from "./device"
 
 export {
-  installAppOnTv, installStagedOnTv, tvStagingPath, uploadAppToTv,
+  installAppOnTv, installStagedOnTv, preflightTvInstall, tvStagingPath, uploadAppToTv,
   type TvInstallHooks, type UploadProgress, type UploadResult,
 } from "./install"
 

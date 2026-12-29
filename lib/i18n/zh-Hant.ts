@@ -270,6 +270,8 @@ export const zhHant: Catalog = {
   "install.tvNotPaired": "這台 Apple TV 尚未配對（{udid}）。",
   "install.connectingTv": "正在連線 {name}…",
   "install.tvTunnelNotFound": "找不到 {ip} 的 Apple TV 隧道埠。",
+  "install.tvAfcUnavailable": "Apple TV 的檔案服務無法使用：{message}",
+  "install.tvRetrying": "Apple TV 沒有回應，30 秒後重試。",
   "install.target": "安裝到",
   "install.target.thisDevice": "這台 iPhone",
   "install.signedBundle": "已簽名 {path}（{identifier}）。",

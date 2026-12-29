@@ -46,13 +46,13 @@ import {
   type InstalledRecord, type InstallFacts, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
-  InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
+  InstallationProxy, InstallUnconfirmedError, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
   TvInstalledStore, TvRecordStore, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession,
-  readTvFacts, tvRecordOfInstall, uninstallFromTv,
+  preflightTvInstall, readTvFacts, tvRecordOfInstall, uninstallFromTv,
   type TvInstalledRecord, type TvRecord, type TvSession,
 } from "./atv"
 import {
@@ -3629,6 +3629,12 @@ type InstallLink =
   | { kind: "iphone", link: DeviceLink }
   | { kind: "appleTv", session: Awaited<ReturnType<typeof openTvSession>> }
 
+const TV_LINK_RETRY_MS = 30_000
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 async function openTvFor(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
   try {
     return await openTvLink(tv, { onStep: message => ctx.sayRaw(message) })
@@ -3637,6 +3643,21 @@ async function openTvFor(tv: TvRecord, ctx: EngineContext): Promise<Awaited<Retu
     if (error instanceof TvTunnelPortError) throw new StepError("install.tvTunnelNotFound", { ip: error.ip })
     throw error
   }
+}
+
+async function openTvForInstall(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
+  try {
+    return await openTvFor(tv, ctx)
+  } catch (error) {
+    if (error instanceof StepError && error.key === "install.tvNotPaired") throw error
+    ctx.say("install.tvRetrying", undefined, "warn")
+    await waitMs(TV_LINK_RETRY_MS)
+    return openTvFor(tv, ctx)
+  }
+}
+
+function installOutcomeError(error: unknown): unknown {
+  return error instanceof InstallUnconfirmedError ? new StepError("install.unanswered") : error
 }
 
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
@@ -3691,7 +3712,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
     else ctx.say("install.connectingTv", { name: deviceName })
     const linking: Promise<InstallLink> = tvRecord !== null
-      ? openTvFor(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
+      ? openTvForInstall(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
       : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform })
     const provisionCustom = (app: AppInfo) => {
@@ -3745,6 +3766,13 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       }
       const provisioned = provisioning
       const opened = await linking
+      if (opened.kind === "appleTv") {
+        try {
+          await preflightTvInstall(opened.session)
+        } catch (error) {
+          throw new StepError("install.tvAfcUnavailable", { message: textOf(error) })
+        }
+      }
       const appLink: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
       const target = { identifier: customBundle !== null ? app.identifier : portalIdentifier(app, teamId), name: app.name }
       let replaces = await mustReplace(ctx, appLink, target, async () => {
@@ -3852,7 +3880,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
           onUpload: progress => trailing(progress.bytes, progress.total),
           onInstall: reportInstall,
-        })
+        }).catch((error: unknown) => { throw installOutcomeError(error) })
         delivered = { appPath: prepared.appPath, bundleName: prepared.bundleName, files: uploaded.files }
       } else {
         delivered = await deliverApp(ipaPath, prepared, opened.link, {
@@ -3893,7 +3921,10 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
               reportTransfer()
             },
           },
-        }).catch((error: unknown) => { throw withoutResult(error) })
+        }).catch((error: unknown) => {
+          const ready = withoutResult(error)
+          throw installOutcomeError(ready)
+        })
       }
       const { client, identifier, group, granted, capabilities, profile, jwk, identity } = await provisioned
       const guest = app.guest
