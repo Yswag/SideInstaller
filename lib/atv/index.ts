@@ -17,7 +17,7 @@ export { openTvLink, TvTunnelPortError } from "./connect"
 export { TvInstalledStore, tvRecordOfInstall, type TvInstalledRecord } from "./installed"
 
 export {
-  openTvProfileStore, readTvApps, readTvFacts, readTvProfiles,
+  openTvProfileStore, readTvApps, readTvFacts, readTvProfiles, uninstallFromTv,
   type TvDeviceFacts, type TvProfileStore,
 } from "./device"
 

@@ -52,7 +52,7 @@ import {
 } from "./rsd"
 import {
   TvInstalledStore, TvRecordStore, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession,
-  readTvFacts, tvRecordOfInstall,
+  readTvFacts, tvRecordOfInstall, uninstallFromTv,
   type TvInstalledRecord, type TvRecord, type TvSession,
 } from "./atv"
 import {
@@ -836,6 +836,25 @@ export class Engine {
     this.say("apps.removed", { name: record.name }, "ok")
     this.notify()
     void this.syncReminders()
+  }
+
+  /** Uninstalls one recorded app from an Apple TV and drops its record. */
+  async uninstallTvApp(tvUdid: string, identifier: string): Promise<void> {
+    const store = new TvInstalledStore()
+    const record = store.list(tvUdid).find(candidate => candidate.identifier === identifier)
+    if (record === undefined) return
+    const tv = new TvRecordStore().get(tvUdid)
+    if (tv === null) throw new StepError("install.tvNotPaired", { udid: tvUdid })
+    const session = await openTvFor(tv, this.context())
+    try {
+      await uninstallFromTv(session, identifier)
+    } finally {
+      await session.close().catch(() => {})
+    }
+    store.forget(tvUdid, identifier)
+    this.jobs = this.jobs.filter(job => !(job.device === tvUdid && job.bundleId === identifier))
+    this.say("apps.removed", { name: record.name }, "ok")
+    this.notify()
   }
 
   private forgetMissing(apps: DeviceApp[]): void {

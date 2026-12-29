@@ -16,6 +16,16 @@ export interface TvProfileStore {
   close(): Promise<void>
 }
 
+export async function uninstallFromTv(session: TvSession, bundleId: string): Promise<void> {
+  const stream = await session.open(SERVICES.installationProxy)
+  const proxy = await InstallationProxy.connect(stream, "Signet")
+  try {
+    await proxy.uninstall(bundleId)
+  } finally {
+    await proxy.disconnect()
+  }
+}
+
 export async function readTvApps(session: TvSession): Promise<DeviceApp[]> {
   const stream = await session.open(SERVICES.installationProxy)
   const proxy = await InstallationProxy.connect(stream, "installer")
