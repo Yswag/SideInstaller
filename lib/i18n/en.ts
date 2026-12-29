@@ -268,6 +268,8 @@ export const en = {
   "install.profileWithoutDevice": "Profile does not include this device ({udid}).",
   "install.ipaPlatformMismatch": "This IPA is built for {platforms}, not for this device.",
   "install.profilePlatformMismatch": "The provisioning profile covers {platforms}, not this device.",
+  "install.tvNotPaired": "This Apple TV is not paired ({udid}).",
+  "install.connectingTv": "Connecting to {name}…",
   "install.signedBundle": "Signed {path} ({identifier}).",
   "install.signed": "Signed {bundles} bundle(s), {libraries} dylib(s).",
   "install.connecting": "Connecting to {address}…",

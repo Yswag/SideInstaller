@@ -50,6 +50,7 @@ import {
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
+import { TvRecordStore, installAppOnTv, openTvSession, type TvRecord } from "./atv"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
@@ -133,6 +134,8 @@ export interface EngineContext {
   build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null } | { source: "source", target: SourceTarget }
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
+  /** The Apple TV to target, by its pairing record's UDID. Absent means this iPhone. */
+  tvUdid?: string
   requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
   cache?: RunCache
@@ -2984,13 +2987,11 @@ function sameApp(a: AppInfo, b: AppInfo): boolean {
     && a.platforms.join(",") === b.platforms.join(",")
 }
 
-const TARGET_PLATFORM: AppPlatform = "iOS"
-
-function requirePlatforms(app: AppInfo, profile: ProvisioningProfile): void {
-  if (app.platforms.length > 0 && !app.platforms.includes(TARGET_PLATFORM)) {
+function requirePlatforms(app: AppInfo, profile: ProvisioningProfile, platform: AppPlatform): void {
+  if (app.platforms.length > 0 && !app.platforms.includes(platform)) {
     throw new StepError("install.ipaPlatformMismatch", { platforms: app.platforms.join(", ") })
   }
-  if (!supportsPlatform(profile, TARGET_PLATFORM)) {
+  if (!supportsPlatform(profile, platform)) {
     throw new StepError("install.profilePlatformMismatch", { platforms: profile.platforms.join(", ") })
   }
 }
@@ -3217,6 +3218,7 @@ interface ProvisionRequest {
   udid: string
   deviceName: string
   app: AppInfo
+  platform: AppPlatform
 }
 
 interface Provisioned {
@@ -3242,9 +3244,10 @@ function portalIdentifier(app: AppInfo, teamId: string): string {
  * archive calls itself, so it runs while the archive is still being unpacked.
  */
 async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Promise<Provisioned> {
-  const { email, teamId, udid, deviceName, app } = request
+  const { email, teamId, udid, deviceName, app, platform } = request
   const client = await savedPortal(ctx, email)
   if (client === null) throw new StepError("identity.noSession", { email })
+  const portalPlatform = platform === "tvOS" ? "tvos" as const : "ios" as const
 
   const identifier = portalIdentifier(app, teamId)
   const groupIdentifier = appGroupIdentifier(identifier, teamId, app.guest)
@@ -3253,7 +3256,7 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
   signing.catch(() => {})
 
   const [registration, listing, ensuredGroup] = await Promise.all([
-    client.ensureDeviceRegistered(teamId, deviceName, udid),
+    client.ensureDeviceRegistered(teamId, deviceName, udid, portalPlatform),
     client.listAppIds(teamId),
     client.ensureAppGroup(teamId, app.name, groupIdentifier),
   ])
@@ -3280,9 +3283,9 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
   await client.assignAppGroup(teamId, group, appId.appIdId)
   ctx.say("install.appGroupAssigned", { appId: appId.identifier })
 
-  const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
+  const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId, portalPlatform)
   const profile = parseProvisioningProfile(reply.encodedProfile)
-  requirePlatforms(app, profile)
+  requirePlatforms(app, profile, platform)
   ctx.say("install.profile", { name: profile.name ?? reply.filename })
   // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
   const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
@@ -3323,23 +3326,53 @@ interface InstallTracker {
 
 const INSTALL_TICK_MS = 500
 
+export type TargetKind = "iphone" | "appleTv"
+
+export interface DeviceTarget {
+  kind: TargetKind
+  platform: AppPlatform
+  udid: string
+  name: string
+  tv: TvRecord | null
+}
+
+function resolveDeviceTarget(ctx: EngineContext, directRecord: LockdownRecord | null): DeviceTarget {
+  const tvUdid = (ctx.tvUdid ?? "").trim()
+  if (tvUdid.length > 0) {
+    const tv = new TvRecordStore().get(tvUdid)
+    if (tv === null) throw new StepError("install.tvNotPaired", { udid: tvUdid })
+    return { kind: "appleTv", platform: "tvOS", udid: tv.udid, name: tv.name, tv }
+  }
+  const udid = (directRecord !== null ? directRecord.udid : (Storage.get<string>("device.udid") ?? "")).trim()
+  if (udid === "") throw new StepError("install.notPaired")
+  const name = directRecord !== null
+    ? (directRecord.deviceName.trim().length > 0 ? directRecord.deviceName.trim() : "iPhone")
+    : (Storage.get<string>("device.name") ?? "iPhone").trim()
+  return { kind: "iphone", platform: "iOS", udid, name, tv: null }
+}
+
+type InstallLink =
+  | { kind: "iphone", link: DeviceLink }
+  | { kind: "appleTv", session: Awaited<ReturnType<typeof openTvSession>> }
+
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
     // true on its own, and `Connection refused` at the device link is what that looks like.
-    const plan = await deviceLinkPlan(ctx)
-    if (plan.kind === "rp") {
+    const tvRequested = (ctx.tvUdid ?? "").trim().length > 0
+    const plan = tvRequested ? null : await deviceLinkPlan(ctx)
+    if (plan !== null && plan.kind === "rp") {
       // The device's pairing listener exists only on its Wi-Fi interface. Without Wi-Fi the download
       // and the signature below would be spent before anything could reach the device.
       const link = await reflectionSnapshot()
       if (link.state === "noService" && link.wifi === false) throw new StepError("install.needsWifi")
     }
-    const directRecord = plan.kind === "lockdown" ? plan.record : null
-    const udid = (directRecord !== null ? directRecord.udid : (Storage.get<string>("device.udid") ?? "")).trim()
-    if (udid === "") throw new StepError("install.notPaired")
-    const deviceName = directRecord !== null
-      ? (directRecord.deviceName.trim().length > 0 ? directRecord.deviceName.trim() : "iPhone")
-      : (Storage.get<string>("device.name") ?? "iPhone").trim()
+    const directRecord = plan !== null && plan.kind === "lockdown" ? plan.record : null
+    const deviceTarget = resolveDeviceTarget(ctx, directRecord)
+    const udid = deviceTarget.udid
+    const deviceName = deviceTarget.name
+    const platform = deviceTarget.platform
+    const tvRecord = deviceTarget.tv
     const customCertRecord = activeCustomCert()
     const customBundle = customCertRecord !== null ? loadCustomCertificateBundle(customCertRecord.serial) : null
     const email = customBundle !== null ? customBundle.record.name : (activeAccount() ?? "")
@@ -3369,13 +3402,16 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     // all at once: the portal needs only what the archive calls itself, the device link needs nothing
     // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
-    const preparing = prepareBundle(ipaPath, unpackDirectory(), "archive")
-    if (plan.kind === "rp") ctx.say("install.connecting", { address: plan.address })
-    else ctx.say("install.connectingDirect", { name: plan.label })
-    const linking = deviceLinkForPlan(plan, message => ctx.sayRaw(message))
-    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })
+    const preparing = prepareBundle(ipaPath, unpackDirectory(), tvRecord !== null ? "tree" : "archive")
+    if (plan !== null && plan.kind === "rp") ctx.say("install.connecting", { address: plan.address })
+    else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
+    else ctx.say("install.connectingTv", { name: deviceName })
+    const linking: Promise<InstallLink> = tvRecord !== null
+      ? openTvSession(tvRecord, { onStep: message => ctx.sayRaw(message) }).then(session => ({ kind: "appleTv" as const, session }))
+      : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
+    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform })
     const provisionCustom = (app: AppInfo) => {
-      requirePlatforms(app, customBundle!.profile)
+      requirePlatforms(app, customBundle!.profile, platform)
       return Promise.resolve({
       client: null as PortalClient | null,
       identifier: app.identifier,
@@ -3424,9 +3460,10 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         provisioning.catch(() => {})
       }
       const provisioned = provisioning
-      const device = await linking
+      const opened = await linking
+      const appLink: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
       const target = { identifier: customBundle !== null ? app.identifier : portalIdentifier(app, teamId), name: app.name }
-      let replaces = await mustReplace(ctx, device, target, async () => {
+      let replaces = await mustReplace(ctx, appLink, target, async () => {
         const { profile, identifier } = await provisioned
         return String(entitlementsFor(profile, identifier)["application-identifier"])
       })
@@ -3515,7 +3552,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         }).catch((error: unknown) => { throw machOTooLarge(error, target.appPath) })
         ctx.say("install.signed", { bundles: bundleTotal, libraries: signed.libraries.length })
         if (replaces) {
-          await removeInstalled(ctx, device, { identifier, name: app.name })
+          await removeInstalled(ctx, appLink, { identifier, name: app.name })
           replaces = false
         }
         foreground = null
@@ -3525,45 +3562,55 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
 
       // 4. Hand it over, as one IPA or as a folder, whichever the device unpacks sooner.
       const deliveredAt = Date.now()
-      const delivered = await deliverApp(ipaPath, prepared, device, {
-        unpackDirectory: unpackDirectory(),
-        glue: archivePath(`glue-${Date.now()}.bin`),
-        icon: iconPath === null ? undefined : placeholderIcon(iconPath) ?? undefined,
-        handlers: {
-          sign,
-          onAttempt: (kind, shape) => {
-            sent = 0
-            planned = 0
-            lastDecile = -1
-            meter.restart()
-            ctx.say(DELIVERY_KIND[kind], { files: shape.files, megabytes: (shape.bytes / (1024 * 1024)).toFixed(1) })
-          },
-          onRetry: (next, error) => {
-            foreground = null
-            ctx.say(DELIVERY_RETRY[next], { message: textOf(error) }, "warn")
-          },
-          onUpload: trailing,
+      let delivered: { appPath: string, bundleName: string, files: number }
+      if (opened.kind === "appleTv") {
+        await sign(prepared)
+        const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, {
+          onUpload: progress => trailing(progress.bytes, progress.total),
           onInstall: reportInstall,
-          onStage: (stage: DeliveryStage) => {
-            ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
-            if (stage === "installStarted") {
+        })
+        delivered = { appPath: prepared.appPath, bundleName: prepared.bundleName, files: uploaded.files }
+      } else {
+        delivered = await deliverApp(ipaPath, prepared, opened.link, {
+          unpackDirectory: unpackDirectory(),
+          glue: archivePath(`glue-${Date.now()}.bin`),
+          icon: iconPath === null ? undefined : placeholderIcon(iconPath) ?? undefined,
+          handlers: {
+            sign,
+            onAttempt: (kind, shape) => {
+              sent = 0
+              planned = 0
+              lastDecile = -1
+              meter.restart()
+              ctx.say(DELIVERY_KIND[kind], { files: shape.files, megabytes: (shape.bytes / (1024 * 1024)).toFixed(1) })
+            },
+            onRetry: (next, error) => {
               foreground = null
-              enterDevice()
-              reportDevice()
-              return
-            }
-            foreground = { key: "install.phase.staging" }
-            reportTransfer()
+              ctx.say(DELIVERY_RETRY[next], { message: textOf(error) }, "warn")
+            },
+            onUpload: trailing,
+            onInstall: reportInstall,
+            onStage: (stage: DeliveryStage) => {
+              ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
+              if (stage === "installStarted") {
+                foreground = null
+                enterDevice()
+                reportDevice()
+                return
+              }
+              foreground = { key: "install.phase.staging" }
+              reportTransfer()
+            },
+            onPause: paused => {
+              ctx.say(paused ? "install.paused" : "install.resumed")
+              if (tracker.timeline.phase !== "transfer") return
+              foreground = paused ? { key: "install.phase.paused" } : null
+              meter.restart()
+              reportTransfer()
+            },
           },
-          onPause: paused => {
-            ctx.say(paused ? "install.paused" : "install.resumed")
-            if (tracker.timeline.phase !== "transfer") return
-            foreground = paused ? { key: "install.phase.paused" } : null
-            meter.restart()
-            reportTransfer()
-          },
-        },
-      }).catch((error: unknown) => { throw withoutResult(error) })
+        }).catch((error: unknown) => { throw withoutResult(error) })
+      }
       const { client, identifier, group, granted, capabilities, profile, jwk, identity } = await provisioned
       const guest = app.guest
       // What the archives this step hands over are protected with: AltStore-family apps expect the
@@ -3573,34 +3620,37 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
       // group that App ID holds. Nothing reads the device for that — this is the record.
-      rememberInstalled(recordOfInstall({
-        identifier,
-        name: app.name,
-        version: app.version,
-        appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
-        teamId,
-        account: email,
-        profile,
-        // What a refresh asks Apple about: the signature carries this certificate, and its expiry
-        // tells "revoked" apart from "expired" once the serial is no longer in the listing.
-        certificateSerial: identity.certificate.serialNumber,
-        certificateExpiresAt: identity.certificate.expirationDate,
-        signerKind: customBundle !== null ? "customCert" : "appleId",
-        capabilities,
-      }))
+      if (opened.kind === "iphone") {
+        rememberInstalled(recordOfInstall({
+          identifier,
+          name: app.name,
+          version: app.version,
+          appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
+          teamId,
+          account: email,
+          profile,
+          // What a refresh asks Apple about: the signature carries this certificate, and its expiry
+          // tells "revoked" apart from "expired" once the serial is no longer in the listing.
+          certificateSerial: identity.certificate.serialNumber,
+          certificateExpiresAt: identity.certificate.expirationDate,
+          signerKind: customBundle !== null ? "customCert" : "appleId",
+          capabilities,
+        }))
+      }
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
       // kind would ask for a file password on every launch instead, so it gets nothing.
-      const importsSideconfSilently = sideStoreImportsAccountConfigSilently(delivered.appPath)
-
-      await seedPairing(device, identifier, app.name, ctx, udid, {
-        email,
-        jwk,
-        certificateDer: identity.certificateDer,
-        password: certificatePassword,
-        anisette: client?.anisette.identity ?? null,
-        importsSideconfSilently,
-      }, guest, directRecord !== null ? lockdownRecordXml() : null)
+      if (opened.kind === "iphone") {
+        const importsSideconfSilently = sideStoreImportsAccountConfigSilently(delivered.appPath)
+        await seedPairing(opened.link, identifier, app.name, ctx, udid, {
+          email,
+          jwk,
+          certificateDer: identity.certificateDer,
+          password: certificatePassword,
+          anisette: client?.anisette.identity ?? null,
+          importsSideconfSilently,
+        }, guest, directRecord !== null ? lockdownRecordXml() : null)
+      }
 
       // What the finished run's popup names, which outlives this line.
       Storage.set("install.name", app.name)
@@ -3623,13 +3673,16 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       ctx.say("install.done", { name: app.name, version: app.version }, "ok")
       // The original app's own guide ends here, and it is not decoration: iOS opens no
       // development-signed app until its certificate is trusted.
-      if (trust !== "none") {
+      if (trust !== "none" && opened.kind === "iphone") {
         ctx.say(trust === "developer" ? "install.trustDeveloper" : "install.trust", { name: app.name }, "warn")
       }
     } finally {
       const settled = await Promise.allSettled([preparing, linking, provisioning])
       const opened = settled[1]
-      if (opened.status === "fulfilled") await opened.value.close()
+      if (opened.status === "fulfilled") {
+        if (opened.value.kind === "iphone") await opened.value.link.close()
+        else await opened.value.session.close()
+      }
       removeUnpackedDirectory()
     }
 }
