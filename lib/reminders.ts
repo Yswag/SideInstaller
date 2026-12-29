@@ -60,7 +60,7 @@ export function planReminders(records: readonly InstalledRecord[], now: Date = n
   }
   return groups.map(group => {
     const fireAt = group[0].expiresAt - LEAD_MS
-    const names = group.map(app => app.name)
+    const names = [...new Set(group.map(app => app.name))]
     return { key: `${fireAt}|${names.join("|")}`, fireAt: new Date(fireAt), expiresAt: new Date(group[0].expiresAt), names }
   })
 }

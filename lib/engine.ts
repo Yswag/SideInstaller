@@ -855,6 +855,7 @@ export class Engine {
     this.jobs = this.jobs.filter(job => !(job.device === tvUdid && job.bundleId === identifier))
     this.say("apps.removed", { name: record.name }, "ok")
     this.notify()
+    await this.syncReminders()
   }
 
   private forgetMissing(apps: DeviceApp[]): void {
@@ -1103,10 +1104,7 @@ export class Engine {
    */
   async refreshApps(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
     if (this.refreshing || this.isRunning) return this.refreshRefusal("log.busy")
-    const refreshable = this.refreshableApps
-    const targets = bundleIds === undefined
-      ? refreshable
-      : refreshable.filter(record => bundleIds.includes(record.identifier))
+    const targets = this.pickApps(this.refreshableApps, bundleIds)
     if (targets.length === 0) return this.refreshNothing()
     return this.runRefresh([{ kind: "iphone", records: targets }], options)
   }
@@ -1118,8 +1116,7 @@ export class Engine {
     const devices: RefreshDevice[] = []
     for (const tv of new TvRecordStore().list()) {
       if (tvUdid !== undefined && tv.udid !== tvUdid) continue
-      const refreshable = this.refreshableTvApps(tv.udid)
-      const records = bundleIds === undefined ? refreshable : refreshable.filter(record => bundleIds.includes(record.identifier))
+      const records = this.pickApps(this.refreshableTvApps(tv.udid), bundleIds)
       if (records.length > 0) devices.push({ kind: "appleTv", tv, records })
     }
     if (devices.length === 0) return this.refreshNothing()
@@ -1127,17 +1124,21 @@ export class Engine {
   }
 
   /** Renews every refreshable app: this iPhone first, then each Apple TV in turn. */
-  async refreshAll(options: RefreshOptions = {}): Promise<RefreshSummary> {
+  async refreshAll(bundleIds?: string[], options: RefreshOptions = {}): Promise<RefreshSummary> {
     if (this.refreshing || this.isRunning) return this.refreshRefusal("log.busy")
     const devices: RefreshDevice[] = []
-    const phone = this.refreshableApps
+    const phone = this.pickApps(this.refreshableApps, bundleIds)
     if (phone.length > 0) devices.push({ kind: "iphone", records: phone })
     for (const tv of new TvRecordStore().list()) {
-      const records = this.refreshableTvApps(tv.udid)
+      const records = this.pickApps(this.refreshableTvApps(tv.udid), bundleIds)
       if (records.length > 0) devices.push({ kind: "appleTv", tv, records })
     }
     if (devices.length === 0) return this.refreshNothing()
     return this.runRefresh(devices, options)
+  }
+
+  private pickApps<T extends InstalledRecord>(records: T[], bundleIds?: string[]): T[] {
+    return bundleIds === undefined ? records : records.filter(record => bundleIds.includes(record.identifier))
   }
 
   private refreshRefusal(key: TranslationKey): RefreshSummary {
@@ -1279,6 +1280,7 @@ export class Engine {
           this.say("apps.profilesTidyFailed", { message: this.describe(error) }, "warn")
         }
       }
+      await this.syncReminders()
     } catch (error) {
       const wrapped = error instanceof TvTunnelPortError ? new StepError("install.tvTunnelNotFound", { ip: error.ip }) : error
       const reason = this.describe(wrapped)
@@ -1307,7 +1309,7 @@ export class Engine {
 
   async syncReminders(): Promise<void> {
     try {
-      await this.reminders?.sync(this.installedApps)
+      await this.reminders?.sync([...this.installedApps, ...this.installedTvApps])
     } catch (error) {
       this.say("reminder.failed", { message: this.describe(error) }, "warn")
     }
@@ -1410,45 +1412,98 @@ export class Engine {
       this.say("log.busy", undefined, "warn")
       return nothing("log.busy")
     }
-    const records = this.installedApps
-    if (records.length === 0) return nothing("apps.empty")
+    const phone = this.installedApps
+    const tvStore = new TvInstalledStore()
+    const tvRecords = tvStore.list()
+    if (phone.length === 0 && tvRecords.length === 0) return nothing("apps.empty")
 
     this.checkingDevice = true
     this.notify()
-    this.say("apps.checkBegin", { count: records.length })
+    this.say("apps.checkBegin", { count: phone.length + tvRecords.length })
+    const checked: { identifier: string, state: DeviceState }[] = []
+    const failures: string[] = []
     try {
-      const plan = await deviceLinkPlan(this.context(), false, "apps.checkNeedsDevice")
-      if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
-      else this.say("apps.addressDirect", { name: plan.label })
-      const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
-      let facts: DeviceFacts
-      try {
-        facts = await this.readDevice(device)
-      } finally {
-        await device.close()
+      if (phone.length > 0) {
+        try {
+          checked.push(...await this.checkPhoneRecords(phone))
+        } catch (error) {
+          const reason = this.describe(error)
+          failures.push(reason)
+          this.say("apps.checkFailed", { message: reason }, "error")
+        }
       }
-
-      const states = records.map(record => ({
-        identifier: record.identifier,
-        state: deviceStateOf(record, facts),
-      }))
-      updateDeviceStates(states)
-      this.forgetMissing(facts.apps)
+      for (const tvUdid of [...new Set(tvRecords.map(record => record.tvUdid))]) {
+        const records = tvRecords.filter(record => record.tvUdid === tvUdid)
+        const tv = new TvRecordStore().get(tvUdid)
+        try {
+          if (tv === null) throw new StepError("install.tvNotPaired", { udid: tvUdid })
+          checked.push(...await this.checkTvRecords(tv, records))
+        } catch (error) {
+          const reason = `${tv?.name ?? tvUdid}: ${this.describe(error)}`
+          failures.push(reason)
+          this.say("apps.checkFailed", { message: reason }, "error")
+        }
+      }
       await this.syncReminders()
-      const count = (state: DeviceState) => states.filter(entry => entry.state === state).length
-      const ours = count("ours")
-      const missing = count("missing")
-      const foreign = count("foreign")
-      const stale = count("stale")
-      this.say("apps.checkDone", { ours, missing, foreign, stale }, "ok")
-      return { ok: true, total: states.length, ours, missing, foreign, stale, message: null }
-    } catch (error) {
-      const reason = this.describe(error)
-      this.say("apps.checkFailed", { message: reason }, "error")
-      return { ok: false, total: 0, ours: 0, missing: 0, foreign: 0, stale: 0, message: reason }
+      const count = (state: DeviceState) => checked.filter(entry => entry.state === state).length
+      const summary: DeviceCheckSummary = {
+        ok: failures.length === 0,
+        total: checked.length,
+        ours: count("ours"),
+        missing: count("missing"),
+        foreign: count("foreign"),
+        stale: count("stale"),
+        message: failures.length > 0 ? failures.join("; ") : null,
+      }
+      if (checked.length > 0) {
+        this.say("apps.checkDone", {
+          ours: summary.ours, missing: summary.missing, foreign: summary.foreign, stale: summary.stale,
+        }, failures.length === 0 ? "ok" : "warn")
+      }
+      return summary
     } finally {
       this.checkingDevice = false
       this.notify()
+    }
+  }
+
+  private async checkPhoneRecords(records: InstalledRecord[]): Promise<{ identifier: string, state: DeviceState }[]> {
+    const plan = await deviceLinkPlan(this.context(), false, "apps.checkNeedsDevice")
+    if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
+    else this.say("apps.addressDirect", { name: plan.label })
+    const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
+    let facts: DeviceFacts
+    try {
+      facts = await this.readDevice(device)
+    } finally {
+      await device.close()
+    }
+    const states = records.map(record => ({ identifier: record.identifier, state: deviceStateOf(record, facts) }))
+    updateDeviceStates(states)
+    this.forgetMissing(facts.apps)
+    return states
+  }
+
+  private async checkTvRecords(tv: TvRecord, records: TvInstalledRecord[]): Promise<{ identifier: string, state: DeviceState }[]> {
+    const session = await openTvFor(tv, this.context())
+    try {
+      const facts = await readTvFacts(session)
+      const states = records.map(record => ({ identifier: record.identifier, state: deviceStateOf(record, facts) }))
+      const store = new TvInstalledStore()
+      store.setDeviceStates(tv.udid, states)
+      const gone = missingRecords(records, facts.apps)
+      for (const record of gone) {
+        store.forget(tv.udid, record.identifier)
+        this.say("apps.forgotten", { name: record.name })
+      }
+      const goneIds = new Set(gone.map(record => record.identifier))
+      if (gone.length > 0) {
+        this.jobs = this.jobs.filter(job => !(job.device === tv.udid && goneIds.has(job.bundleId)))
+        this.notify()
+      }
+      return states
+    } finally {
+      await session.close().catch(() => {})
     }
   }
 

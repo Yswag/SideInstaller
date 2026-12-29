@@ -304,7 +304,7 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
                     disabled={!refreshing && (refreshableKeys.size === 0 || engine.isRunning)}
                     action={() => { if (refreshing) engine.cancelRefresh(); else void engine.refreshAll() }}
                   />
-                  {records.length > 0
+                  {total > 0
                     ? (
                       <Button action={() => { void engine.checkDeviceRecords() }} buttonStyle="plain" disabled={checking || refreshing || engine.isRunning}>
                         <ZStack frame={{ width: 50, height: 50 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
