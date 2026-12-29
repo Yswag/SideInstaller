@@ -513,6 +513,7 @@ export const zhHans: Catalog = {
   "apps.refreshAll": "全部刷新",
   "apps.stop": "停止",
   "apps.empty": "暂无已安装的 App",
+  "apps.tv.badge": "Apple TV",
   "apps.removeTitle": "移除 {name}？",
   "apps.removeMessage": "仅从列表移除，不会删除设备上的 App。",
   "apps.removeAction": "移除",

@@ -1,6 +1,6 @@
 import { Button, HStack, Image, ProgressView, Spacer, Text, TextField, VStack, useObservable, useEffect } from "scripting"
 import {
-  discoverManualPairingPort, discoverTvs, isTvIpv4, TvPairing, TvRecordStore,
+  discoverManualPairingPort, discoverTvs, isTvIpv4, TvInstalledStore, TvPairing, TvRecordStore,
   type ManualDiscoveryProgress, type TvRecord, type TvServiceInfo,
 } from "../atv"
 import { t } from "../i18n"
@@ -326,6 +326,7 @@ export function AppleTvSection() {
     })
     if (!confirmed) return
     new TvRecordStore().remove(record.udid)
+    new TvInstalledStore().forgetTv(record.udid)
     if (engine.tvTargetUdid === record.udid) engine.setTvTargetUdid(null)
     bump()
   }

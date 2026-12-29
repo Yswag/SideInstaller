@@ -43,14 +43,14 @@ import {
   missingRecords, recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
   updateCertificateStatus, updateDeviceStates, updateInstalledDates, updateRefreshFailure,
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
-  type InstalledRecord, type ListedCertificate, type RefreshScope,
+  type InstalledRecord, type InstallFacts, type ListedCertificate, type RefreshScope,
 } from "./apps"
 import {
   InstallationProxy, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
-import { discoverManualTunnelPort, TvRecordStore, installAppOnTv, openTvSession, type TvRecord } from "./atv"
+import { TvInstalledStore, TvRecordStore, TvTunnelPortError, installAppOnTv, openTvLink, openTvSession, tvRecordOfInstall, type TvRecord } from "./atv"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
@@ -3385,14 +3385,14 @@ type InstallLink =
   | { kind: "iphone", link: DeviceLink }
   | { kind: "appleTv", session: Awaited<ReturnType<typeof openTvSession>> }
 
-async function openTvLink(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
-  const say = (message: string) => ctx.sayRaw(message)
-  if (!tv.manual) return openTvSession(tv, { onStep: say })
-  if (tv.ip === null) throw new StepError("install.tvNotPaired", { udid: tv.udid })
-  const found = await discoverManualTunnelPort(tv.ip)
-  if (found.kind !== "found") throw new StepError("install.tvTunnelNotFound", { ip: tv.ip })
-  ctx.sayRaw(`Apple TV tunnel port ${found.port}`)
-  return openTvSession({ ...tv, port: found.port }, { onStep: say })
+async function openTvFor(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
+  try {
+    return await openTvLink(tv, { onStep: message => ctx.sayRaw(message) })
+  } catch (error) {
+    if (tv.manual && tv.ip === null) throw new StepError("install.tvNotPaired", { udid: tv.udid })
+    if (error instanceof TvTunnelPortError) throw new StepError("install.tvTunnelNotFound", { ip: error.ip })
+    throw error
+  }
 }
 
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
@@ -3447,7 +3447,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
     else ctx.say("install.connectingTv", { name: deviceName })
     const linking: Promise<InstallLink> = tvRecord !== null
-      ? openTvLink(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
+      ? openTvFor(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
       : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform })
     const provisionCustom = (app: AppInfo) => {
@@ -3660,23 +3660,23 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
 
       // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
       // group that App ID holds. Nothing reads the device for that — this is the record.
-      if (opened.kind === "iphone") {
-        rememberInstalled(recordOfInstall({
-          identifier,
-          name: app.name,
-          version: app.version,
-          appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
-          teamId,
-          account: email,
-          profile,
-          // What a refresh asks Apple about: the signature carries this certificate, and its expiry
-          // tells "revoked" apart from "expired" once the serial is no longer in the listing.
-          certificateSerial: identity.certificate.serialNumber,
-          certificateExpiresAt: identity.certificate.expirationDate,
-          signerKind: customBundle !== null ? "customCert" : "appleId",
-          capabilities,
-        }))
+      const installFacts: InstallFacts = {
+        identifier,
+        name: app.name,
+        version: app.version,
+        appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
+        teamId,
+        account: email,
+        profile,
+        // What a refresh asks Apple about: the signature carries this certificate, and its expiry
+        // tells "revoked" apart from "expired" once the serial is no longer in the listing.
+        certificateSerial: identity.certificate.serialNumber,
+        certificateExpiresAt: identity.certificate.expirationDate,
+        signerKind: customBundle !== null ? "customCert" : "appleId",
+        capabilities,
       }
+      if (opened.kind === "iphone") rememberInstalled(recordOfInstall(installFacts))
+      else new TvInstalledStore().remember(tvRecordOfInstall(udid, installFacts))
 
       // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
       // kind would ask for a file password on every launch instead, so it gets nothing.

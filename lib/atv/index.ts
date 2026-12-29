@@ -12,6 +12,10 @@ export { TvPairing, type TvPairingOptions } from "./pairing"
 
 export { openTvSession, TV_TUNNEL_PORT, type OpenTvSessionOptions, type TvSession } from "./session"
 
+export { openTvLink, TvTunnelPortError } from "./connect"
+
+export { TvInstalledStore, tvRecordOfInstall, type TvInstalledRecord } from "./installed"
+
 export {
   installAppOnTv, installStagedOnTv, tvStagingPath, uploadAppToTv,
   type TvInstallHooks, type UploadProgress, type UploadResult,

@@ -514,6 +514,7 @@ export const en = {
   "apps.refreshAll": "Refresh All",
   "apps.stop": "Stop",
   "apps.empty": "No Installed Apps",
+  "apps.tv.badge": "Apple TV",
   "apps.removeTitle": "Remove {name}?",
   "apps.removeMessage": "Removes it from this list only. The app stays on your iPhone.",
   "apps.removeAction": "Remove",

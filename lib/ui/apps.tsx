@@ -1,9 +1,10 @@
 import {
-  Button, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, ScrollView, Spacer, Text,
+  Button, Capsule, HStack, Image, Navigation, NavigationStack, ProgressView, Rectangle, ScrollView, Spacer, Text,
   Toolbar, ToolbarItem, VStack, ZStack, useObservable,
   type Color,
 } from "scripting"
 import { daysLeft, expiryOf, urgencyOf, type InstalledRecord } from "../apps"
+import { TvInstalledStore, TvRecordStore } from "../atv"
 import type { RefreshJob } from "../engine"
 import { t } from "../i18n"
 import { lookOf } from "./app-icons"
@@ -60,16 +61,43 @@ async function askToRemove(record: InstalledRecord): Promise<void> {
   if (index === 0) engine.forgetInstalledApp(record.identifier)
 }
 
-function RecordRow({ record, owned }: { record: InstalledRecord, owned: boolean }) {
+function DeviceTag({ name, tv }: { name: string, tv: boolean }) {
+  return (
+    <HStack spacing={3} padding={{ horizontal: 6, vertical: 2 }} background={<Capsule fill="tertiarySystemFill" />}>
+      <Image systemName={tv ? "appletv" : "iphone"} font={10} fontWeight="semibold" foregroundStyle="secondaryLabel" />
+      <Text font="caption2" fontWeight="medium" foregroundStyle="secondaryLabel" lineLimit={1} fixedSize>{name}</Text>
+    </HStack>
+  )
+}
+
+interface Entry {
+  key: string
+  record: InstalledRecord
+  device: string
+  tv: boolean
+}
+
+function RecordRow({ entry, owned }: { entry: Entry, owned: boolean }) {
   useLiveTick()
-  const job = engine.refreshJobs.find(candidate => candidate.bundleId === record.identifier)
-  const enabling = engine.enablingJIT === record.identifier
+  const { record, tv, device } = entry
+  const job = tv ? undefined : engine.refreshJobs.find(candidate => candidate.bundleId === record.identifier)
+  const enabling = !tv && engine.enablingJIT === record.identifier
   const status = statusOf(record, job, enabling)
   const look = lookOf(record.identifier, record.teamId)
   const gone = record.deviceState === "missing" || record.deviceState === "foreign"
-  const canRefresh = owned && !gone && !status.busy
+  const canRefresh = owned && !tv && !gone && !status.busy
   const refreshFailure = status.busy || gone ? null : record.refreshFailure
-  const failure = refreshFailure ?? engine.jitFailureOf(record.identifier)
+  const failure = tv ? "" : refreshFailure ?? engine.jitFailureOf(record.identifier)
+  const gauge = (
+    <VStack alignment="trailing" spacing={7} contentShape="rect">
+      <ZStack frame={{ height: 18 }} alignment="trailing">
+        {status.busy
+          ? <ProgressView controlSize="small" />
+          : <DayGauge days={status.days} color={status.color} />}
+      </ZStack>
+      <Caption color={status.color}>{status.text}</Caption>
+    </VStack>
+  )
 
   return (
     <VStack
@@ -78,36 +106,38 @@ function RecordRow({ record, owned }: { record: InstalledRecord, owned: boolean 
       padding={{ vertical: 14 }}
       contentShape="rect"
       opacity={record.deviceState === "missing" ? 0.45 : 1}
-      contextMenu={{
-        menuItems: (
-          <VStack>
-            {canRefresh
-              ? <Button title={t("sources.refresh")} systemImage="arrow.clockwise" action={() => { engine.refreshApps([record.identifier]) }} />
-              : null}
-            <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />
-            <Button title={t("apps.removeAction")} systemImage="trash" role="destructive" action={() => { void askToRemove(record) }} />
-          </VStack>
-        ),
-      }}
+      contextMenu={tv
+        ? undefined
+        : {
+          menuItems: (
+            <VStack>
+              {canRefresh
+                ? <Button title={t("sources.refresh")} systemImage="arrow.clockwise" action={() => { engine.refreshApps([record.identifier]) }} />
+                : null}
+              <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />
+              <Button title={t("apps.removeAction")} systemImage="trash" role="destructive" action={() => { void askToRemove(record) }} />
+            </VStack>
+          ),
+        }}
     >
       <HStack spacing={14}>
         <AppIcon url={look.url} file={look.file} name={record.name} size={52} saturation={record.deviceState === "missing" ? 0 : 1} />
         <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font="body" fontWeight="semibold" lineLimit={1}>{record.name}</Text>
+          <HStack spacing={6}>
+            <Text font="body" fontWeight="semibold" lineLimit={1}>{record.name}</Text>
+            <DeviceTag name={device} tv={tv} />
+          </HStack>
           <Text font="caption2" fontDesign="monospaced" foregroundStyle="tertiaryLabel" lineLimit={1} truncationMode="middle">
             {record.version.length > 0 ? `${record.identifier} · ${record.version}` : record.identifier}
           </Text>
         </VStack>
-        <Button action={() => { engine.refreshApps([record.identifier]) }} buttonStyle="plain" disabled={!canRefresh}>
-          <VStack alignment="trailing" spacing={7} contentShape="rect">
-            <ZStack frame={{ height: 18 }} alignment="trailing">
-              {status.busy
-                ? <ProgressView controlSize="small" />
-                : <DayGauge days={status.days} color={status.color} />}
-            </ZStack>
-            <Caption color={status.color}>{status.text}</Caption>
-          </VStack>
-        </Button>
+        {tv
+          ? gauge
+          : (
+            <Button action={() => { engine.refreshApps([record.identifier]) }} buttonStyle="plain" disabled={!canRefresh}>
+              {gauge}
+            </Button>
+          )}
       </HStack>
       {failure.length > 0
         ? <Text font="footnote" foregroundStyle="systemRed" multilineTextAlignment="leading" padding={{ leading: 66 }}>{failure}</Text>
@@ -121,19 +151,20 @@ interface Group {
   account: string
   teamId: string
   current: boolean
-  records: InstalledRecord[]
+  entries: Entry[]
 }
 
-function groupsOf(records: InstalledRecord[], current: string | null, refreshable: Set<string>): Group[] {
+function groupsOf(entries: Entry[], current: string | null, refreshable: Set<string>): Group[] {
   const groups = new Map<string, Group>()
-  for (const record of records) {
+  for (const entry of entries) {
+    const record = entry.record
     const account = record.account.trim()
     const team = record.teamId.trim()
     const key = account.length > 0 ? account.toLowerCase() : team.length > 0 ? team : "unknown"
-    const mine = refreshable.has(record.identifier) || (current !== null && account.toLowerCase() === current.toLowerCase())
-    const group = groups.get(key) ?? { key, account, teamId: team, current: false, records: [] }
+    const mine = (!entry.tv && refreshable.has(record.identifier)) || (current !== null && account.toLowerCase() === current.toLowerCase())
+    const group = groups.get(key) ?? { key, account, teamId: team, current: false, entries: [] }
     group.current = group.current || mine
-    group.records.push(record)
+    group.entries.push(entry)
     groups.set(key, group)
   }
   return [...groups.values()].sort((a, b) => {
@@ -144,7 +175,7 @@ function groupsOf(records: InstalledRecord[], current: string | null, refreshabl
 
 function GroupHeader({ group, switching, onSwitch }: { group: Group, switching: boolean, onSwitch: (account: string) => void }) {
   const title = group.account.length > 0 ? group.account : group.teamId.length > 0 ? `Team ${group.teamId}` : t("apps.unknownAccount")
-  const isCustomCert = group.records.every(r => r.signerKind === "customCert")
+  const isCustomCert = group.entries.every(entry => entry.record.signerKind === "customCert")
   const saved = !isCustomCert && engine.savedAccounts.some(account => account.toLowerCase() === group.account.toLowerCase())
   return (
     <HStack padding={{ top: 26, bottom: 10 }}>
@@ -195,9 +226,21 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
 
   const records = engine.installedApps
   const refreshable = new Set(engine.refreshableApps.map(record => record.identifier))
+  const selfName = engine.pairedDevice?.name ?? t("install.target.thisDevice")
+  const tvNames = new Map(new TvRecordStore().list().map(tv => [tv.udid, tv.name]))
+  const entries: Entry[] = [
+    ...records.map(record => ({ key: `ios:${record.identifier}`, record, device: selfName, tv: false })),
+    ...new TvInstalledStore().list().map(record => ({
+      key: `tv:${record.tvUdid}:${record.identifier}`,
+      record,
+      device: tvNames.get(record.tvUdid) ?? t("apps.tv.badge"),
+      tv: true,
+    })),
+  ]
+  const total = entries.length
   const refreshing = engine.isRefreshing
   const checking = engine.isCheckingDevice
-  const groups = groupsOf(records, engine.savedAccount, refreshable)
+  const groups = groupsOf(entries, engine.savedAccount, refreshable)
 
   const switchTo = (account: string) => {
     if (switching.value !== null || engine.isRunning || engine.accountBusy) return
@@ -223,35 +266,41 @@ export function AppsPage({ onSettings, onShowInstall }: { onSettings: () => void
         safeAreaInset={{ bottom: { content: <RunBar onOpen={onShowInstall} /> } }}
       >
         <VStack alignment="leading" spacing={0} padding={{ horizontal: MARGIN, bottom: 40 }}>
-          <Caption>{`${t("tab.apps")} · ${records.length}`}</Caption>
-          {records.length === 0
+          <Caption>{`${t("tab.apps")} · ${total}`}</Caption>
+          {total === 0
             ? <EmptyState systemImage="checkmark.seal" title={t("apps.empty")} />
             : (
               <VStack alignment="leading" spacing={0}>
-                <Soonest records={records} owned={[...refreshable]} />
-                <HStack spacing={12} padding={{ top: 20 }}>
-                  <WideButton
-                    title={refreshing ? t("apps.stop") : t("apps.refreshAll")}
-                    palette={refreshing ? STOP : NEUTRAL}
-                    disabled={!refreshing && (refreshable.size === 0 || engine.isRunning)}
-                    action={() => { if (refreshing) engine.cancelRefresh(); else engine.refreshApps() }}
-                  />
-                  <Button action={() => { void engine.checkDeviceRecords() }} buttonStyle="plain" disabled={checking || refreshing || engine.isRunning}>
-                    <ZStack frame={{ width: 50, height: 50 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
-                      {checking
-                        ? <ProgressView controlSize="small" />
-                        : <Image systemName="antenna.radiowaves.left.and.right" font="body" fontWeight="semibold" foregroundStyle="label" accessibilityLabel={t("apps.check")} />}
-                    </ZStack>
-                  </Button>
-                </HStack>
+                {records.length > 0
+                  ? (
+                    <VStack alignment="leading" spacing={0}>
+                      <Soonest records={records} owned={[...refreshable]} />
+                      <HStack spacing={12} padding={{ top: 20 }}>
+                        <WideButton
+                          title={refreshing ? t("apps.stop") : t("apps.refreshAll")}
+                          palette={refreshing ? STOP : NEUTRAL}
+                          disabled={!refreshing && (refreshable.size === 0 || engine.isRunning)}
+                          action={() => { if (refreshing) engine.cancelRefresh(); else engine.refreshApps() }}
+                        />
+                        <Button action={() => { void engine.checkDeviceRecords() }} buttonStyle="plain" disabled={checking || refreshing || engine.isRunning}>
+                          <ZStack frame={{ width: 50, height: 50 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
+                            {checking
+                              ? <ProgressView controlSize="small" />
+                              : <Image systemName="antenna.radiowaves.left.and.right" font="body" fontWeight="semibold" foregroundStyle="label" accessibilityLabel={t("apps.check")} />}
+                          </ZStack>
+                        </Button>
+                      </HStack>
+                    </VStack>
+                  )
+                  : null}
                 {groups.map(group => (
                   <VStack key={group.key} alignment="leading" spacing={0}>
                     <GroupHeader group={group} switching={switching.value?.toLowerCase() === group.account.toLowerCase()} onSwitch={switchTo} />
                     <Hairline />
-                    {group.records.map((record, index) => (
-                      <VStack key={record.identifier} spacing={0}>
+                    {group.entries.map((entry, index) => (
+                      <VStack key={entry.key} spacing={0}>
                         {index > 0 ? <Hairline /> : null}
-                        <RecordRow record={record} owned={refreshable.has(record.identifier)} />
+                        <RecordRow entry={entry} owned={!entry.tv && refreshable.has(entry.record.identifier)} />
                       </VStack>
                     ))}
                     <Hairline />
