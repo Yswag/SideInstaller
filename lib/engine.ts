@@ -29,7 +29,7 @@ import {
   type AccountKey, type RefreshSummary,
 } from "./refresh"
 import type { ExpiryReminders } from "./reminders"
-import { MachOTooLargeError, signBundle, parseProvisioningProfile, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
+import { MachOTooLargeError, signBundle, parseProvisioningProfile, supportsPlatform, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
   saveActiveSigner, saveImportedCertificate,
@@ -69,7 +69,7 @@ import { RunCache } from "./run-cache"
 import { deliverApp, prepareBundle, type DeliveryKind, type DeliveryRetry, type PreparedBundle } from "./install"
 import {
   asDict, archivePath, holdBackground, parsePlist, readIpaManifest, readUnpackedManifest, removeUnpackedDirectory, str,
-  unpackDirectory, yieldToRuntime, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
+  unpackDirectory, yieldToRuntime, type AppPlatform, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
@@ -2964,6 +2964,7 @@ interface AppInfo {
   version: string
   name: string
   guest: boolean
+  platforms: AppPlatform[]
 }
 
 function appInfoFrom(manifest: IpaManifest): AppInfo {
@@ -2974,11 +2975,24 @@ function appInfoFrom(manifest: IpaManifest): AppInfo {
     version: manifest.version ?? "?",
     name: manifest.name ?? identifier,
     guest: manifest.guestIdentifier === SIDE_STORE_IDENTIFIER,
+    platforms: manifest.platforms,
   }
 }
 
 function sameApp(a: AppInfo, b: AppInfo): boolean {
   return a.identifier === b.identifier && a.version === b.version && a.name === b.name && a.guest === b.guest
+    && a.platforms.join(",") === b.platforms.join(",")
+}
+
+const TARGET_PLATFORM: AppPlatform = "iOS"
+
+function requirePlatforms(app: AppInfo, profile: ProvisioningProfile): void {
+  if (app.platforms.length > 0 && !app.platforms.includes(TARGET_PLATFORM)) {
+    throw new StepError("install.ipaPlatformMismatch", { platforms: app.platforms.join(", ") })
+  }
+  if (!supportsPlatform(profile, TARGET_PLATFORM)) {
+    throw new StepError("install.profilePlatformMismatch", { platforms: profile.platforms.join(", ") })
+  }
 }
 
 /** The strings in a plist array, with anything else left out. */
@@ -3268,6 +3282,7 @@ async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Prom
 
   const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId)
   const profile = parseProvisioningProfile(reply.encodedProfile)
+  requirePlatforms(app, profile)
   ctx.say("install.profile", { name: profile.name ?? reply.filename })
   // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
   const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
@@ -3359,7 +3374,9 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     else ctx.say("install.connectingDirect", { name: plan.label })
     const linking = deviceLinkForPlan(plan, message => ctx.sayRaw(message))
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app })
-    const provisionCustom = (app: AppInfo) => Promise.resolve({
+    const provisionCustom = (app: AppInfo) => {
+      requirePlatforms(app, customBundle!.profile)
+      return Promise.resolve({
       client: null as PortalClient | null,
       identifier: app.identifier,
       group: null as AppGroup | null,
@@ -3378,7 +3395,8 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         },
       },
       extraChain: customBundle!.chain,
-    })
+      })
+    }
     let provisioning: Promise<{
       client: PortalClient | null
       identifier: string

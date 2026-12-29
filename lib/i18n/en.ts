@@ -266,6 +266,8 @@ export const en = {
   "install.certificateChain": "Signing with “{team}” (+{count} chain cert(s)).",
   "install.entitlementsDiffer": "{count} entitlement(s) not granted by profile (0xe8008016).",
   "install.profileWithoutDevice": "Profile does not include this device ({udid}).",
+  "install.ipaPlatformMismatch": "This IPA is built for {platforms}, not for this device.",
+  "install.profilePlatformMismatch": "The provisioning profile covers {platforms}, not this device.",
   "install.signedBundle": "Signed {path} ({identifier}).",
   "install.signed": "Signed {bundles} bundle(s), {libraries} dylib(s).",
   "install.connecting": "Connecting to {address}…",

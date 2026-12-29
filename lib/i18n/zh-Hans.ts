@@ -265,6 +265,8 @@ export const zhHans: Catalog = {
   "install.certificateChain": "以“{team}”签名（+{count} 张链式证书）。",
   "install.entitlementsDiffer": "有 {count} 项 Entitlements 未获描述文件授权（0xe8008016）。",
   "install.profileWithoutDevice": "描述文件未包含此设备（{udid}）。",
+  "install.ipaPlatformMismatch": "这个 IPA 是为 {platforms} 构建的，不是此设备。",
+  "install.profilePlatformMismatch": "描述文件涵盖 {platforms}，不是此设备。",
   "install.signedBundle": "已签名 {path}（{identifier}）。",
   "install.signed": "已签名 {bundles} 个 bundle、{libraries} 个 dylib。",
   "install.connecting": "正在连接至 {address}…",
