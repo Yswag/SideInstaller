@@ -1,5 +1,8 @@
 import { Button, HStack, Image, ProgressView, Spacer, Text, TextField, VStack, useObservable, useEffect } from "scripting"
-import { discoverTvs, TvPairing, TvRecordStore, type TvRecord, type TvServiceInfo } from "../atv"
+import {
+  discoverManualPairingPort, discoverTvs, isTvIpv4, TvPairing, TvRecordStore,
+  type ManualDiscoveryProgress, type TvRecord, type TvServiceInfo,
+} from "../atv"
 import { t } from "../i18n"
 import { Caption, Hairline, WideButton, type Palette } from "./design"
 import { engine } from "./engine"
@@ -18,15 +21,16 @@ function messageOf(error: unknown): string {
 }
 
 function candidatesOf(services: TvServiceInfo[]): TvCandidate[] {
-  const byIp = new Map<string, TvCandidate>()
+  const byIp = new Map<string, { ip: string, name: string, model: string, port: number | null }>()
   for (const service of services) {
-    const current = byIp.get(service.ip) ?? { ip: service.ip, name: service.name || service.ip, model: service.model, port: null }
-    if (current.name === current.ip && service.name.length > 0) current.name = service.name
-    if (current.model.length === 0 && service.model.length > 0) current.model = service.model
-    if (service.kind === "manual" && service.port > 0) current.port = service.port
+    const current = byIp.get(service.ip) ?? { ip: service.ip, name: "", model: "", port: null }
+    const pairing = service.kind === "manual"
+    if (pairing && service.port > 0) current.port = service.port
+    if (service.name.length > 0 && (pairing || current.name.length === 0)) current.name = service.name
+    if (service.model.length > 0 && (pairing || current.model.length === 0)) current.model = service.model
     byIp.set(service.ip, current)
   }
-  return [...byIp.values()]
+  return [...byIp.values()].map(candidate => ({ ...candidate, name: candidate.name || candidate.ip }))
 }
 
 function PinSheet({ name, code, busy, onCode, onSubmit, onCancel }: {
@@ -67,6 +71,76 @@ function PinSheet({ name, code, busy, onCode, onSubmit, onCancel }: {
   )
 }
 
+type ManualStage = "input" | "searching" | "connecting" | "failed"
+
+function ManualSheet({ ip, stage, failure, progress, onIp, onSubmit, onCancel }: {
+  ip: string
+  stage: ManualStage
+  failure: string
+  progress: ManualDiscoveryProgress
+  onIp: (value: string) => void
+  onSubmit: () => void
+  onCancel: () => void
+}) {
+  const status = stage === "searching"
+    ? progress.stage === "mdns"
+      ? t("pairing.appleTv.searching.mdns")
+      : progress.stage === "probing"
+        ? t("pairing.appleTv.searching.probing")
+        : t("pairing.appleTv.searching.scan", { percent: progress.percent })
+    : stage === "connecting" ? t("pairing.appleTv.pairing") : ""
+  const scanning = stage === "searching" && progress.stage === "scanning"
+  return (
+    <VStack alignment="leading" spacing={0} padding={{ horizontal: 24, top: 32, bottom: 24 }} presentationDetents={["medium", "large"]} presentationDragIndicator="visible" frame={{ maxWidth: "infinity" }}>
+      <Caption>{t("pairing.appleTv.manual")}</Caption>
+      <Text font={34} fontWeight="bold" kerning={-0.8} lineLimit={1} minScaleFactor={0.6} padding={{ top: 8 }}>
+        {stage === "input" ? t("pairing.appleTv.ip") : ip}
+      </Text>
+      {stage === "input"
+        ? (
+          <>
+            <TextField
+              title=""
+              value={ip}
+              keyboardType="numbersAndPunctuation"
+              font={34}
+              fontDesign="monospaced"
+              autofocus
+              padding={{ top: 18 }}
+              onChanged={(value: string) => onIp(value.replace(/[^0-9.]/g, ""))}
+            />
+            <Hairline />
+            <VStack padding={{ top: 22 }} frame={{ maxWidth: "infinity" }}>
+              <WideButton title={t("pairing.appleTv.pair")} palette={NEUTRAL} disabled={!isTvIpv4(ip)} action={onSubmit} />
+            </VStack>
+          </>
+        )
+        : stage === "failed"
+          ? (
+            <>
+              <Text font="footnote" foregroundStyle="systemRed" multilineTextAlignment="leading" padding={{ top: 14 }}>{failure}</Text>
+              <VStack padding={{ top: 22 }} frame={{ maxWidth: "infinity" }}>
+                <WideButton title={t("pairing.appleTv.retry")} palette={NEUTRAL} action={onSubmit} />
+              </VStack>
+            </>
+          )
+          : (
+            <VStack alignment="leading" spacing={14} padding={{ top: 20 }}>
+              {scanning
+                ? <ProgressView value={progress.percent / 100} total={1} progressViewStyle="linear" />
+                : <ProgressView />}
+              <Caption>{status}</Caption>
+            </VStack>
+          )}
+      <Button action={onCancel} buttonStyle="plain">
+        <Text font="body" fontWeight="semibold" foregroundStyle="systemRed" frame={{ maxWidth: "infinity" }} padding={{ vertical: 14 }}>
+          {t("button.cancel")}
+        </Text>
+      </Button>
+    </VStack>
+  )
+}
+
 function TvRow({ record, onRemove }: { record: TvRecord, onRemove: () => void }) {
   return (
     <HStack alignment="center" spacing={12} padding={{ vertical: 16 }}>
@@ -92,6 +166,12 @@ export function AppleTvSection() {
   const pinCode = useObservable("")
   const submitting = useObservable(false)
   const session = useObservable<TvPairing | null>(null)
+  const manualOpen = useObservable(false)
+  const manualIp = useObservable("")
+  const manualStage = useObservable<ManualStage>("input")
+  const manualFailure = useObservable("")
+  const manualProgress = useObservable<ManualDiscoveryProgress>({ stage: "mdns", percent: 0 })
+  const manualToken = useObservable(0)
 
   useEffect(() => () => {
     session.value?.close()
@@ -103,6 +183,7 @@ export function AppleTvSection() {
   const found = discovered.value ?? null
   const busy = busyIp.value ?? null
   const target = pinTarget.value ?? null
+  const manualShown = manualOpen.value === true
 
   const bump = () => recordsTick.setValue((recordsTick.value ?? 0) + 1)
 
@@ -120,19 +201,91 @@ export function AppleTvSection() {
     }
   }
 
+  const openPairing = async (candidate: TvCandidate): Promise<TvPairing> => {
+    busyIp.setValue(candidate.ip)
+    try {
+      return await TvPairing.start({ ip: candidate.ip, port: candidate.port ?? 0, manual: true })
+    } finally {
+      busyIp.setValue(null)
+    }
+  }
+
   const startPairing = async (candidate: TvCandidate) => {
     if (candidate.port === null || busy !== null) return
-    busyIp.setValue(candidate.ip)
     failure.setValue("")
     try {
-      const client = await TvPairing.start({ ip: candidate.ip, port: candidate.port, manual: true })
+      const client = await openPairing(candidate)
       session.setValue(client)
       pinCode.setValue("")
       pinTarget.setValue(candidate)
     } catch (error) {
       failure.setValue(t("pairing.appleTv.failed", { message: messageOf(error) }))
-    } finally {
-      busyIp.setValue(null)
+    }
+  }
+
+  const openManual = () => {
+    if (busy !== null) return
+    manualIp.setValue("")
+    manualStage.setValue("input")
+    manualFailure.setValue("")
+    manualOpen.setValue(true)
+  }
+
+  const closeManual = () => {
+    manualToken.setValue((manualToken.value ?? 0) + 1)
+    manualOpen.setValue(false)
+    manualStage.setValue("input")
+    manualFailure.setValue("")
+    manualIp.setValue("")
+  }
+
+  const searchManual = async () => {
+    const ip = (manualIp.value ?? "").trim()
+    if (!isTvIpv4(ip)) return
+    const token = (manualToken.value ?? 0) + 1
+    manualToken.setValue(token)
+    manualStage.setValue("searching")
+    manualFailure.setValue("")
+    manualProgress.setValue({ stage: "mdns", percent: 0 })
+    const result = await discoverManualPairingPort(ip, {
+      onProgress: update => { if (manualToken.value === token) manualProgress.setValue(update) },
+      isCancelled: () => manualToken.value !== token,
+    })
+    if (manualToken.value !== token || result.kind === "cancelled") return
+    if (result.kind === "unreachable") {
+      manualStage.setValue("failed")
+      manualFailure.setValue(t("pairing.appleTv.unreachable"))
+      return
+    }
+    if (result.kind === "notFound") {
+      manualStage.setValue("failed")
+      manualFailure.setValue(t("pairing.appleTv.portNotFound"))
+      return
+    }
+    const peer = result.probe.peer
+    const candidate: TvCandidate = {
+      ip,
+      name: peer?.name ?? peer?.deviceName ?? ip,
+      model: peer?.model ?? "",
+      port: result.port,
+    }
+    manualStage.setValue("connecting")
+    try {
+      const client = await openPairing(candidate)
+      if (manualToken.value !== token) {
+        client.close()
+        return
+      }
+      session.setValue(client)
+      pinCode.setValue("")
+      pinTarget.setValue(candidate)
+      manualOpen.setValue(false)
+      manualStage.setValue("input")
+      manualIp.setValue("")
+    } catch (error) {
+      if (manualToken.value !== token) return
+      manualStage.setValue("failed")
+      manualFailure.setValue(t("pairing.appleTv.failed", { message: messageOf(error) }))
     }
   }
 
@@ -183,18 +336,34 @@ export function AppleTvSection() {
       spacing={0}
       frame={{ maxWidth: "infinity" }}
       sheet={{
-        isPresented: target !== null,
-        onChanged: (open: boolean) => { if (!open) cancelPin() },
-        content: (
-          <PinSheet
-            name={target?.name ?? ""}
-            code={pinCode.value ?? ""}
-            busy={submitting.value === true}
-            onCode={value => pinCode.setValue(value)}
-            onSubmit={() => { void submitPin() }}
-            onCancel={cancelPin}
-          />
-        ),
+        isPresented: target !== null || manualShown,
+        onChanged: (open: boolean) => {
+          if (open) return
+          if (target !== null) cancelPin()
+          if (manualShown) closeManual()
+        },
+        content: target !== null
+          ? (
+            <PinSheet
+              name={target.name}
+              code={pinCode.value ?? ""}
+              busy={submitting.value === true}
+              onCode={value => pinCode.setValue(value)}
+              onSubmit={() => { void submitPin() }}
+              onCancel={cancelPin}
+            />
+          )
+          : (
+            <ManualSheet
+              ip={manualIp.value ?? ""}
+              stage={manualStage.value ?? "input"}
+              failure={manualFailure.value ?? ""}
+              progress={manualProgress.value ?? { stage: "mdns", percent: 0 }}
+              onIp={value => manualIp.setValue(value)}
+              onSubmit={() => { void searchManual() }}
+              onCancel={closeManual}
+            />
+          ),
       }}
     >
       <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1}>
@@ -225,6 +394,15 @@ export function AppleTvSection() {
           disabled={busy !== null}
           action={() => { void scan() }}
         />
+      </VStack>
+      <VStack padding={{ top: 6 }} frame={{ maxWidth: "infinity" }}>
+        <Button action={openManual} buttonStyle="plain" disabled={busy !== null || scanning.value === true}>
+          <HStack spacing={14} padding={{ vertical: 14 }} contentShape="rect" opacity={busy !== null ? 0.35 : 1}>
+            <Image systemName="keyboard" font="body" fontWeight="medium" foregroundStyle="secondaryLabel" frame={{ width: 24 }} />
+            <Text font="body" foregroundStyle="label">{t("pairing.appleTv.manual")}</Text>
+            <Spacer />
+          </HStack>
+        </Button>
       </VStack>
       {failure.value !== undefined && failure.value.length > 0
         ? <Text font="footnote" foregroundStyle="systemRed" multilineTextAlignment="leading" padding={{ top: 14 }}>{failure.value}</Text>

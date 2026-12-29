@@ -21,3 +21,8 @@ export {
   deviceInfoFromKvs, probeTvPort, scanOpenPorts, scanTvPorts,
   type OpenPortsOptions, type OpenPortsResult, type ScanTvPortsOptions, type TvPortProbe, type TvProbePeer, type TvScanResult,
 } from "./scan"
+
+export {
+  discoverManualPairingPort, isTvIpv4,
+  type ManualDiscoveryOptions, type ManualDiscoveryProgress, type ManualDiscoveryStage, type ManualPairingDiscovery,
+} from "./manual"
