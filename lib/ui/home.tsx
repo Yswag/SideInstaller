@@ -4,7 +4,7 @@ import {
   type Color,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type StepDefinition } from "../engine"
-import { TvRecordStore } from "../atv"
+import { probeTvLink, TvRecordStore, type TvLinkState, type TvRecord } from "../atv"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildName, versionMenuTitle, versionTitle,
   type InstallSource, type ReleaseChannel,
@@ -183,11 +183,28 @@ function heroStatus(link: ReflectionSnapshot): { key: TranslationKey, color: Col
   return { key: "home.status.ready", color: "tertiaryLabel" }
 }
 
-function readoutCells(link: ReflectionSnapshot, onSettings: () => void): ReadoutCell[] {
+function tvLinkKey(state: TvLinkState | "checking"): TranslationKey {
+  if (state === "active") return "home.status.ready"
+  if (state === "off") return "home.status.offline"
+  if (state === "checking") return "home.status.checking"
+  return "home.link.unknown"
+}
+
+function tvHeroStatus(state: TvLinkState | "checking"): { key: TranslationKey, color: Color } {
+  if (stoppedStepOf(engine.steps) !== null) return { key: "home.status.attention", color: "systemOrange" }
+  if (engine.activeSigner === null) return { key: "home.status.signedOut", color: "systemOrange" }
+  if (state === "off") return { key: "home.status.offline", color: "systemRed" }
+  return { key: tvLinkKey(state), color: "tertiaryLabel" }
+}
+
+function readoutCells(link: ReflectionSnapshot, onSettings: () => void, tv: TvLinkState | "checking" | null): ReadoutCell[] {
+  const linkCell: ReadoutCell = tv === null
+    ? { label: t("home.cell.link"), value: t(linkKey(link)), warn: link.state !== "active" }
+    : { label: t("home.cell.link"), value: t("home.link.direct"), warn: tv !== "active" }
   const custom = engine.activeCustomCertificate
   if (custom !== null) {
     return [
-      { label: t("home.cell.link"), value: t(linkKey(link)), warn: link.state !== "active" },
+      linkCell,
       { label: t("home.cell.signer"), value: custom.name, warn: false, action: onSettings },
       { label: t("home.cell.appIds"), value: t("home.quota.unlimited"), warn: false },
     ]
@@ -197,7 +214,7 @@ function readoutCells(link: ReflectionSnapshot, onSettings: () => void): Readout
   const used = quota?.used ?? engine.activeAccountAppsCount
   const limit = quota?.total ?? 3
   return [
-    { label: t("home.cell.link"), value: t(linkKey(link)), warn: link.state !== "active" },
+    linkCell,
     { label: t("home.cell.account"), value: account ?? t("home.notSignedIn"), warn: account === null, action: onSettings },
     {
       label: t("home.cell.appIds"),
@@ -504,6 +521,42 @@ function useLink(): ReflectionSnapshot {
   return link.value ?? UNKNOWN_LINK
 }
 
+function useTvLink(tv: TvRecord | null): TvLinkState | "checking" {
+  const link = useObservable<TvLinkState | "checking">("checking")
+  const signature = tv === null ? "" : `${tv.udid}|${tv.ip ?? ""}|${tv.port ?? ""}|${tv.manual}`
+  useEffect(() => {
+    if (tv === null) return
+    let live = true
+    let checking = false
+    let ticks = 0
+    link.setValue("checking")
+    const check = async () => {
+      if (checking || engine.isRunning) return
+      checking = true
+      try {
+        const next = await probeTvLink(tv)
+        if (live) link.setValue(next)
+      } finally {
+        checking = false
+      }
+    }
+    void check()
+    const timer = setInterval(() => {
+      ticks += 1
+      if (ticks % 5 === 0) void check()
+    }, 1000)
+    const device: any = (globalThis as any).Device
+    const onNetworkChange = () => { void check() }
+    try { device?.addNetworkChangeListener?.(onNetworkChange) } catch { }
+    return () => {
+      live = false
+      clearInterval(timer)
+      try { device?.removeNetworkChangeListener?.(onNetworkChange) } catch { }
+    }
+  }, [signature])
+  return link.value ?? "checking"
+}
+
 export function HomePage({ onSettings }: { onSettings: () => void }) {
   const dismiss = Navigation.useDismiss()
   useLiveTick()
@@ -521,10 +574,11 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
   const allDone = steps.length > 0 && engine.doneCount === steps.length
   const stopped = stoppedStepOf(steps)
   const showStage = running || (stageDismissed.value !== true && (engine.doneCount > 0 || stopped !== null))
-  const status = heroStatus(link)
   const tvRecords = new TvRecordStore().list()
   const targetUdid = engine.tvTargetUdid
   const targetRecord = targetUdid === null ? null : tvRecords.find(record => record.udid === targetUdid) ?? null
+  const tvLink = useTvLink(targetRecord)
+  const status = targetRecord !== null ? tvHeroStatus(tvLink) : heroStatus(link)
 
   const run = () => {
     withAnimation(SWAP, () => {
@@ -590,12 +644,12 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                       {tvRecords.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
                     </Picker>
                   </Menu>
-                  <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={targetRecord !== null ? "tertiaryLabel" : status.color}>
-                    {targetRecord !== null ? targetRecord.model : t(status.key)}
+                  <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={status.color}>
+                    {t(status.key)}
                   </Text>
                 </VStack>
               )}
-            <Readout cells={readoutCells(link, onSettings)} />
+            <Readout cells={readoutCells(link, onSettings, targetRecord !== null ? tvLink : null)} />
             <HStack padding={{ top: 34, bottom: 14 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />
