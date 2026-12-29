@@ -1,7 +1,7 @@
 // English is the source of truth. Every other locale is checked against its key type, so a
 // typo or a missing key is a compile error rather than a blank line at runtime.
 export const en = {
-  "app.title": "SideInstaller",
+  "app.title": "Signet",
 
   "tab.install": "Install",
   "tab.tools": "Tools",
@@ -92,7 +92,7 @@ export const en = {
 
   "log.empty": "No activity yet.",
   "log.busy": "Another task is running.",
-  "log.started": "SideInstaller",
+  "log.started": "Signet",
   "log.stepBegin": "--- {title} ---",
   "log.stepDone": "{title}: done",
   "log.stepFinishedIn": "{title}: {seconds}s",
@@ -193,7 +193,7 @@ export const en = {
   "step.pair.summary": "Confirm pairing in Settings",
   "step.pair.cardSteps":
     "Open Settings › Privacy & Security › Developer Mode.\n" +
-    "Tap “Pair with SideInstaller”.\n" +
+    "Tap “Pair with Signet”.\n" +
     "Enter your passcode and the 6-digit code above.",
   "step.pair.loading_identity": "Loading pairing identity…",
   "step.pair.already_paired": "Using saved pairing file.",
@@ -225,11 +225,11 @@ export const en = {
   "activity.pair.alert.title": "Pairing Code",
   "activity.pair.alert.body": "Enter this code in Settings.",
   "activity.pair.paired": "Paired",
-  "activity.pair.return": "Tap to return to SideInstaller",
+  "activity.pair.return": "Tap to return to Signet",
   "activity.pair.failed": "Pairing Failed",
-  "activity.pair.retry": "Open SideInstaller for details",
+  "activity.pair.retry": "Open Signet for details",
   "activity.pair.disabled": "Live Activities are off. Enable in Settings › Scripting › Live Activities.",
-  "activity.pair.notForeground": "Return to SideInstaller before switching to Settings to see the code.",
+  "activity.pair.notForeground": "Return to Signet before switching to Settings to see the code.",
   "activity.pair.refused": "Live Activity unavailable ({message}).",
 
   "step.install.title": "Install {name}",

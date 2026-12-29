@@ -1916,7 +1916,7 @@ type InstallTalk = Pick<EngineContext, "t" | "say">
 type AppLink = Pick<DeviceLink, "open">
 
 async function withInstaller<T>(device: AppLink, body: (proxy: InstallationProxy) => Promise<T>): Promise<T> {
-  const proxy = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "sideinstaller-installed")
+  const proxy = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "signet-installed")
   try {
     return await body(proxy)
   } finally {
@@ -2864,7 +2864,7 @@ export const pairStep: StepDefinition = {
       ctx.say("step.pair.publishing")
       try {
         published = await publishPairableHost({
-          info: { name: "SideInstaller", identifier: identity.identifier, model: "Mac17,7", altIrk: identity.altIrk },
+          info: { name: "Signet", identifier: identity.identifier, model: "Mac17,7", altIrk: identity.altIrk },
           port,
           includePeerToPeer: true,
         })

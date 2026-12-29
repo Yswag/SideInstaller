@@ -248,7 +248,7 @@ export async function openServiceUploader(link: ServiceLink, label: string): Pro
 export async function openNativeAfcUploader(device: DeviceLink): Promise<BundleUploader> {
   const { port } = requireService(device.handshake, SERVICES.afc)
   const session = await device.nativeSession()
-  const service = await session.openService({ port, serviceName: SERVICES.afc, label: "sideinstaller-upload" })
+  const service = await session.openService({ port, serviceName: SERVICES.afc, label: "signet-upload" })
   try {
     return nativeAfcUploader(service, await service.connection.openAFC())
   } catch (error) {

@@ -131,7 +131,7 @@ function fm(): any {
 
 /** Everything this app writes under `tmp` lives here, so one sweep can reclaim all of it. */
 export function temporaryRoot(): string {
-  return `${fm().temporaryDirectory}/sideinstaller`
+  return `${fm().temporaryDirectory}/signet`
 }
 
 export function unpackDirectory(): string {
@@ -163,6 +163,7 @@ export function removeUnpackedDirectory(): void {
 }
 
 const LEGACY_NAMES = [
+  "sideinstaller",
   "sideinstaller-install", "sideinstaller-describe-test", "sideinstaller-short-test",
   "sideinstaller-stager-test", "sideinstaller-uploader-test.bin",
 ]

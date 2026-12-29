@@ -62,7 +62,7 @@ export async function uploadAppToTv(
   const uploader = await openServiceUploader({
     open: serviceName => session.open(serviceName),
     ...(session.lender === null ? {} : { lender: session.lender }),
-  }, "SideInstaller")
+  }, "Signet")
 
   try {
     const remoteApp = tvStagingPath(bundleName)
@@ -85,7 +85,7 @@ export async function installStagedOnTv(
   onProgress?: (progress: InstallProgress) => void,
 ): Promise<void> {
   const stream = await session.open(SERVICES.installationProxy)
-  const proxy = await InstallationProxy.connect(stream, "SideInstaller")
+  const proxy = await InstallationProxy.connect(stream, "Signet")
   try {
     await proxy.install(tvStagingPath(bundleName), onProgress === undefined ? {} : { onProgress })
   } finally {

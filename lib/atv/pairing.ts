@@ -41,7 +41,7 @@ export class TvPairing {
   static async start(options: TvPairingOptions): Promise<TvPairing> {
     const say = options.onStep ?? (() => {})
     const timeoutMs = options.timeoutMs ?? 8000
-    const hostname = options.hostname ?? ((await localHostName()) || "SideInstaller")
+    const hostname = options.hostname ?? ((await localHostName()) || "Signet")
     const pairStore = new PairStore()
     const identity = await pairStore.identity()
     const signingKey = await pairStore.signingKey(identity)

@@ -90,8 +90,8 @@ async function exportFile(): Promise<void> {
     const data = typeof output === "string" ? Data.fromString(output) : Data.fromUint8Array(output)
     if (data === null) throw new Error("Could not encode pairing record")
     const name = lockdown
-      ? "SideInstaller-lockdown.plist"
-      : `SideInstaller-pairing.${format === "json" ? "json" : "mobiledevicepairing"}`
+      ? "Signet-lockdown.plist"
+      : `Signet-pairing.${format === "json" ? "json" : "mobiledevicepairing"}`
     await DocumentPicker.exportFiles({ files: [{ data, name }] })
   } catch (error) {
     await Dialog.alert(t("pairing.exportFailed", { message: error instanceof Error ? error.message : String(error) }))

@@ -3,7 +3,7 @@
 import type { Catalog } from "./en"
 
 export const zhHans: Catalog = {
-  "app.title": "SideInstaller",
+  "app.title": "Signet",
 
   "tab.install": "安装",
   "tab.tools": "工具",
@@ -91,7 +91,7 @@ export const zhHans: Catalog = {
 
   "log.empty": "暂无记录",
   "log.busy": "另一个任务正在执行中。",
-  "log.started": "SideInstaller",
+  "log.started": "Signet",
   "log.stepBegin": "--- {title} ---",
   "log.stepDone": "{title}：完成",
   "log.stepFinishedIn": "{title}：{seconds} 秒",
@@ -193,7 +193,7 @@ export const zhHans: Catalog = {
   "step.pair.summary": "在“设置”中确认配对",
   "step.pair.cardSteps":
     "前往“设置”›“隐私与安全性”›“开发者模式”\n" +
-    "轻点“与 SideInstaller 配对”\n" +
+    "轻点“与 Signet 配对”\n" +
     "按提示输入锁屏密码与上方六位验证码",
   "step.pair.loading_identity": "加载配对身份…",
   "step.pair.already_paired": "沿用已保存的配对文件。",
@@ -224,11 +224,11 @@ export const zhHans: Catalog = {
   "activity.pair.alert.title": "配对验证码",
   "activity.pair.alert.body": "请在“设置”中输入这组验证码。",
   "activity.pair.paired": "已配对",
-  "activity.pair.return": "轻点返回 SideInstaller",
+  "activity.pair.return": "轻点返回 Signet",
   "activity.pair.failed": "配对失败",
-  "activity.pair.retry": "请打开 SideInstaller 查看详情",
+  "activity.pair.retry": "请打开 Signet 查看详情",
   "activity.pair.disabled": "实时活动未开启，请前往“设置 › Scripting › 实时活动”开启。",
-  "activity.pair.notForeground": "请先留在 SideInstaller 等验证码出现后再前往“设置”。",
+  "activity.pair.notForeground": "请先留在 Signet 等验证码出现后再前往“设置”。",
   "activity.pair.refused": "无法显示实时活动（{message}）。",
 
   "step.install.title": "安装 {name}",
