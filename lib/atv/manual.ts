@@ -20,7 +20,7 @@ export interface ManualDiscoveryOptions {
   skipMdns?: boolean
 }
 
-export type ManualPairingDiscovery =
+export type ManualPortDiscovery =
   | { kind: "found", port: number, probe: TvPortProbe }
   | { kind: "unreachable" }
   | { kind: "notFound" }
@@ -181,7 +181,9 @@ async function scanChunk(
   throw new Error(`Apple TV port scan produced no output (${first}-${last}, exit unknown): ${lastOutput.slice(-300)}`)
 }
 
-export async function discoverManualPairingPort(address: string, options: ManualDiscoveryOptions = {}): Promise<ManualPairingDiscovery> {
+type DiscoveryWant = "manual" | "tunnel"
+
+async function discoverManualPort(address: string, want: DiscoveryWant, options: ManualDiscoveryOptions): Promise<ManualPortDiscovery> {
   const ip = address.trim()
   const report = options.onProgress ?? (() => {})
   const cancelled = options.isCancelled ?? (() => false)
@@ -192,7 +194,7 @@ export async function discoverManualPairingPort(address: string, options: Manual
   const chunkSize = options.chunkSize ?? CHUNK_PORTS
   const total = PORT_LAST - PORT_FIRST + 1
 
-  const cancelledResult = (): ManualPairingDiscovery => ({ kind: "cancelled" })
+  const cancelledResult = (): ManualPortDiscovery => ({ kind: "cancelled" })
 
   if (cancelled()) return cancelledResult()
 
@@ -201,10 +203,10 @@ export async function discoverManualPairingPort(address: string, options: Manual
     const announced = await discoverTvAt(ip, mdnsTimeoutMs).catch((): TvServiceInfo[] => [])
     for (const service of announced) {
       if (cancelled()) return cancelledResult()
-      if (service.kind !== "manual" || service.port <= 0) continue
+      if (service.kind !== want || service.port <= 0) continue
       report({ stage: "probing", percent: 0 })
       const probe = await probeTvPort(ip, service.port, probeTimeoutMs)
-      if (probe !== null && probe.kind === "manual") return { kind: "found", port: service.port, probe }
+      if (probe !== null && probe.kind === want) return { kind: "found", port: service.port, probe }
     }
   }
 
@@ -224,11 +226,19 @@ export async function discoverManualPairingPort(address: string, options: Manual
         if (cancelled()) return cancelledResult()
         report({ stage: "probing", percent })
         const probe = await probeTvPort(ip, port, probeTimeoutMs)
-        if (probe !== null && probe.kind === "manual") return { kind: "found", port, probe }
+        if (probe !== null && probe.kind === want) return { kind: "found", port, probe }
       }
     }
     report({ stage: "scanning", percent })
   }
 
   return answeredAny ? { kind: "notFound" } : { kind: "unreachable" }
+}
+
+export function discoverManualPairingPort(address: string, options: ManualDiscoveryOptions = {}): Promise<ManualPortDiscovery> {
+  return discoverManualPort(address, "manual", options)
+}
+
+export function discoverManualTunnelPort(address: string, options: ManualDiscoveryOptions = {}): Promise<ManualPortDiscovery> {
+  return discoverManualPort(address, "tunnel", options)
 }

@@ -50,7 +50,7 @@ import {
   openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
-import { TvRecordStore, installAppOnTv, openTvSession, type TvRecord } from "./atv"
+import { discoverManualTunnelPort, TvRecordStore, installAppOnTv, openTvSession, type TvRecord } from "./atv"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
@@ -3385,6 +3385,16 @@ type InstallLink =
   | { kind: "iphone", link: DeviceLink }
   | { kind: "appleTv", session: Awaited<ReturnType<typeof openTvSession>> }
 
+async function openTvLink(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
+  const say = (message: string) => ctx.sayRaw(message)
+  if (!tv.manual) return openTvSession(tv, { onStep: say })
+  if (tv.ip === null) throw new StepError("install.tvNotPaired", { udid: tv.udid })
+  const found = await discoverManualTunnelPort(tv.ip)
+  if (found.kind !== "found") throw new StepError("install.tvTunnelNotFound", { ip: tv.ip })
+  ctx.sayRaw(`Apple TV tunnel port ${found.port}`)
+  return openTvSession({ ...tv, port: found.port }, { onStep: say })
+}
+
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
     // What the steps before this one left behind. Each of these is a fact the person can go and fix.
     // The reflection is re-checked rather than trusted: it is the one of these that can stop being
@@ -3437,7 +3447,7 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
     else ctx.say("install.connectingTv", { name: deviceName })
     const linking: Promise<InstallLink> = tvRecord !== null
-      ? openTvSession(tvRecord, { onStep: message => ctx.sayRaw(message) }).then(session => ({ kind: "appleTv" as const, session }))
+      ? openTvLink(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
       : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform })
     const provisionCustom = (app: AppInfo) => {

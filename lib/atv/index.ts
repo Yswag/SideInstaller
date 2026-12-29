@@ -23,6 +23,6 @@ export {
 } from "./scan"
 
 export {
-  discoverManualPairingPort, isTvIpv4,
-  type ManualDiscoveryOptions, type ManualDiscoveryProgress, type ManualDiscoveryStage, type ManualPairingDiscovery,
+  discoverManualPairingPort, discoverManualTunnelPort, isTvIpv4,
+  type ManualDiscoveryOptions, type ManualDiscoveryProgress, type ManualDiscoveryStage, type ManualPortDiscovery,
 } from "./manual"

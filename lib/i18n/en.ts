@@ -270,6 +270,7 @@ export const en = {
   "install.profilePlatformMismatch": "The provisioning profile covers {platforms}, not this device.",
   "install.tvNotPaired": "This Apple TV is not paired ({udid}).",
   "install.connectingTv": "Connecting to {name}…",
+  "install.tvTunnelNotFound": "Couldn't find the Apple TV tunnel port at {ip}.",
   "install.target": "Install to",
   "install.target.thisDevice": "This iPhone",
   "install.signedBundle": "Signed {path} ({identifier}).",

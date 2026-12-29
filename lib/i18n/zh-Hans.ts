@@ -269,6 +269,7 @@ export const zhHans: Catalog = {
   "install.profilePlatformMismatch": "描述文件涵盖 {platforms}，不是此设备。",
   "install.tvNotPaired": "这台 Apple TV 尚未配对（{udid}）。",
   "install.connectingTv": "正在连接 {name}…",
+  "install.tvTunnelNotFound": "找不到 {ip} 的 Apple TV 隧道端口。",
   "install.target": "安装到",
   "install.target.thisDevice": "这台 iPhone",
   "install.signedBundle": "已签名 {path}（{identifier}）。",
