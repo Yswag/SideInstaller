@@ -219,6 +219,7 @@ export function redact(text: string): string {
 const SOURCE_KEY = "install.source"
 const CHANNEL_KEY = "install.channel"
 const MORE_MEMORY_KEY = "install.moreMemory"
+const TV_TARGET_KEY = "atv.target"
 
 /** How long a fetched release list is reused, as the Swift app does. */
 const CATALOG_TTL_MS = 15 * 60 * 1000
@@ -325,7 +326,7 @@ const DELIVERY_STAGE: Record<DeliveryStage, TranslationKey> = {
 }
 
 export class Engine {
-  readonly steps: StepDefinition[]
+  private readonly allSteps: StepDefinition[]
   private readonly t: Translate
   readonly directory: string
   private readonly surface: PairingCodeSurface | null
@@ -344,6 +345,8 @@ export class Engine {
 
   // What to install. Read from `Storage` on first use rather than here: this module is imported
   // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
+  private tvTargetLoaded = false
+  private tvTarget: string | null = null
   private selectionLoaded = false
   private source: InstallSource | "import" = "sideStore"
   private importedIpa: DownloadedIpa | null = null
@@ -355,12 +358,17 @@ export class Engine {
   private readonly catalogFailures = new Map<InstallSource, string>()
 
   constructor(steps: StepDefinition[], options: EngineOptions = {}) {
-    this.steps = steps
+    this.allSteps = steps
     this.t = options.t ?? passthrough
     this.directory = options.directory ?? Script.directory
     this.surface = options.surface ?? null
     this.reminders = options.reminders ?? null
     for (const step of steps) this.state.set(step.id, "pending")
+  }
+
+  get steps(): StepDefinition[] {
+    if (this.tvTargetUdid === null) return this.allSteps
+    return this.allSteps.filter(step => step.id !== "reflection" && step.id !== "pair")
   }
 
   // MARK: observation
@@ -532,6 +540,27 @@ export class Engine {
     if (this.channel === channel) return
     this.channel = channel
     Storage.set(CHANNEL_KEY, channel)
+    if (this.stateOf("install") !== "pending") this.reset("install")
+    this.notify()
+  }
+
+  get tvTargetUdid(): string | null {
+    if (!this.tvTargetLoaded) {
+      this.tvTargetLoaded = true
+      const saved = Storage.get<string>(TV_TARGET_KEY)
+      this.tvTarget = typeof saved === "string" && saved.length > 0 ? saved : null
+    }
+    return this.tvTarget
+  }
+
+  setTvTargetUdid(udid: string | null) {
+    if (this.tvTargetUdid === udid) return
+    if (this.inRun) {
+      this.say("log.busy", undefined, "warn")
+      return
+    }
+    this.tvTarget = udid
+    Storage.set(TV_TARGET_KEY, udid ?? "")
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
@@ -1531,6 +1560,7 @@ export class Engine {
     return {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
+      tvUdid: this.tvTargetUdid ?? undefined,
       cache: this.runCache ?? new RunCache(),
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
       say: (key, params, level) => this.say(key, params, level),

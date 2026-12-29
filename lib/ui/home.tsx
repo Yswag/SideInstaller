@@ -4,6 +4,7 @@ import {
   type Color,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type StepDefinition } from "../engine"
+import { TvRecordStore } from "../atv"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildName, versionMenuTitle, versionTitle,
   type InstallSource, type ReleaseChannel,
@@ -254,6 +255,38 @@ function VersionMenu({ source, disabled }: { source: InstallSource, disabled: bo
           {latest === undefined ? t("install.version.latest") : t("install.version.latestWith", { version: versionTitle(latest) })}
         </Text>
         {others.map(version => <Text key={version.tag} tag={version.tag}>{versionMenuTitle(version)}</Text>)}
+      </Picker>
+    </Menu>
+  )
+}
+
+function TargetMenu({ disabled }: { disabled: boolean }) {
+  useLiveTick()
+  const records = new TvRecordStore().list()
+  const current = engine.tvTargetUdid
+  const chosen = current === null ? null : records.find(record => record.udid === current) ?? null
+  const label = chosen !== null ? chosen.name : t("install.target.thisDevice")
+  return (
+    <Menu
+      disabled={disabled}
+      label={
+        <HStack spacing={4} contentShape="rect" padding={{ vertical: 4, leading: 8 }}>
+          <Caption color={chosen !== null ? "label" : "secondaryLabel"}>{label}</Caption>
+          <Image systemName="chevron.down" font={9} fontWeight="bold" foregroundStyle="tertiaryLabel" />
+        </HStack>
+      }
+    >
+      <Picker
+        key={`${current ?? ""}|${records.map(record => record.udid).join(",")}`}
+        title={t("install.target")}
+        value={chosen !== null ? current ?? "" : ""}
+        onChanged={(value: unknown) => {
+          const udid = String(value)
+          engine.setTvTargetUdid(udid.length === 0 ? null : udid)
+        }}
+      >
+        <Text tag="">{t("install.target.thisDevice")}</Text>
+        {records.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
       </Picker>
     </Menu>
   )
@@ -571,7 +604,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                 </VStack>
               )}
             <Readout cells={readoutCells(link, onSettings)} />
-            <HStack padding={{ top: 34, bottom: 14 }}>
+            <HStack padding={{ top: 34, bottom: 6 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />
               <Picker
@@ -584,6 +617,11 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
               >
                 {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
               </Picker>
+            </HStack>
+            <HStack spacing={2} padding={{ bottom: 14 }}>
+              <Caption>{t("install.target")}</Caption>
+              <TargetMenu disabled={running} />
+              <Spacer />
             </HStack>
           </VStack>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="viewAligned" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
