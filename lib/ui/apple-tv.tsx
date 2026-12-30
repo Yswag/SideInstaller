@@ -1,11 +1,12 @@
-import { Button, HStack, Image, ProgressView, Spacer, Text, TextField, VStack, useObservable, useEffect } from "scripting"
+import { Button, HStack, Image, ProgressView, ScrollView, Spacer, Text, TextField, VStack, useObservable, useEffect } from "scripting"
 import {
-  discoverManualPairingPort, discoverTvs, isTvIpv4, TvInstalledStore, TvPairing, TvRecordStore,
+  discoverManualPairingPort, discoverTvs, isTvIpv4, TvPairing,
   type ManualDiscoveryProgress, type TvRecord, type TvServiceInfo,
 } from "../atv"
 import { t } from "../i18n"
-import { Caption, Hairline, WideButton, type Palette } from "./design"
+import { Caption, Hairline, MARGIN, WideButton, type Palette } from "./design"
 import { engine } from "./engine"
+import { removeTvRecord, saveTvRecord, useTvRecords } from "./tv-records"
 
 const NEUTRAL: Palette = { fill: "label", onFill: "systemBackground", text: "label" }
 
@@ -156,8 +157,18 @@ function TvRow({ record, onRemove }: { record: TvRecord, onRemove: () => void })
   )
 }
 
-export function AppleTvSection() {
-  const recordsTick = useObservable(0)
+export function AppleTvPage({ onPaired }: { onPaired: (record: TvRecord) => void }) {
+  return (
+    <ScrollView navigationTitle="" navigationBarTitleDisplayMode="inline">
+      <VStack alignment="leading" spacing={0} padding={{ horizontal: MARGIN, bottom: 40 }}>
+        <AppleTvSection onPaired={onPaired} />
+      </VStack>
+    </ScrollView>
+  )
+}
+
+export function AppleTvSection({ onPaired }: { onPaired?: (record: TvRecord) => void }) {
+  const records = useTvRecords()
   const discovered = useObservable<TvCandidate[] | null>(null)
   const scanning = useObservable(false)
   const busyIp = useObservable<string | null>(null)
@@ -178,14 +189,10 @@ export function AppleTvSection() {
     session.setValue(null)
   }, [])
 
-  void recordsTick.value
-  const records = new TvRecordStore().list()
   const found = discovered.value ?? null
   const busy = busyIp.value ?? null
   const target = pinTarget.value ?? null
   const manualShown = manualOpen.value === true
-
-  const bump = () => recordsTick.setValue((recordsTick.value ?? 0) + 1)
 
   const scan = async () => {
     if (scanning.value === true) return
@@ -297,11 +304,11 @@ export function AppleTvSection() {
     submitting.setValue(true)
     try {
       const record = await client.finish(code)
-      new TvRecordStore().save(record)
+      saveTvRecord(record)
       session.setValue(null)
       pinTarget.setValue(null)
       discovered.setValue(null)
-      bump()
+      onPaired?.(record)
     } catch (error) {
       session.setValue(null)
       pinTarget.setValue(null)
@@ -325,10 +332,8 @@ export function AppleTvSection() {
       confirmLabel: t("pairing.appleTv.removeConfirm"),
     })
     if (!confirmed) return
-    new TvRecordStore().remove(record.udid)
-    new TvInstalledStore().forgetTv(record.udid)
+    removeTvRecord(record.udid)
     if (engine.tvTargetUdid === record.udid) engine.setTvTargetUdid(null)
-    bump()
   }
 
   return (

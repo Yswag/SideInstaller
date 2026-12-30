@@ -276,6 +276,7 @@ export const en = {
   "install.tvRetrying": "The Apple TV did not answer. Retrying in 30 seconds.",
   "install.target": "Install to",
   "install.target.thisDevice": "This iPhone",
+  "install.target.addAppleTv": "Add Apple TV…",
   "install.signedBundle": "Signed {path} ({identifier}).",
   "install.signed": "Signed {bundles} bundle(s), {libraries} dylib(s).",
   "install.connecting": "Connecting to {address}…",
@@ -333,7 +334,7 @@ export const en = {
   "install.certificate.notAccepted": "LiveContainer didn't accept the certificate. Try again.",
   "install.certificate.failed": "LiveContainer didn't accept the certificate. Make sure it's trusted in Settings.",
 
-  "tool.pairing": "Pairing",
+  "tool.pairing": "Device Pairing",
   "tool.certificates": "Certificates",
   "tool.entitlements": "Entitlements",
 
@@ -651,7 +652,9 @@ export const en = {
   "apps.soonest": "{name} expires soonest",
   "apps.daysUnit": "days",
   "apps.refreshedShort": "Refreshed",
-  "tool.status.notPaired": "Not Paired",
+  "tool.status.phoneNotPaired": "iPhone Not Paired",
+  "tool.status.tvNotPaired": "Apple TV Not Paired",
+  "tool.status.tvCount": "{count} Apple TVs",
   "tool.status.certs": "{count} certs",
   "tool.status.appIds": "{count} App IDs",
   "tool.status.notLoaded": "Not Loaded",

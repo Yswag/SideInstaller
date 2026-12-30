@@ -275,6 +275,7 @@ export const zhHant: Catalog = {
   "install.tvRetrying": "Apple TV 沒有回應，30 秒後重試。",
   "install.target": "安裝到",
   "install.target.thisDevice": "這台 iPhone",
+  "install.target.addAppleTv": "加入 Apple TV…",
   "install.signedBundle": "已簽名 {path}（{identifier}）。",
   "install.signed": "已簽名 {bundles} 個 bundle、{libraries} 個 dylib。",
   "install.connecting": "正在連線至 {address}…",
@@ -332,7 +333,7 @@ export const zhHant: Catalog = {
   "install.certificate.notAccepted": "LiveContainer 未接收憑證，請再試一次。",
   "install.certificate.failed": "LiveContainer 未接收憑證，請確認已在系統設定中信任它。",
 
-  "tool.pairing": "配對",
+  "tool.pairing": "裝置配對",
   "tool.certificates": "憑證",
   "tool.entitlements": "Entitlements",
 
@@ -651,7 +652,9 @@ export const zhHant: Catalog = {
   "apps.soonest": "{name} 最快到期",
   "apps.daysUnit": "天",
   "apps.refreshedShort": "已刷新",
-  "tool.status.notPaired": "未配對",
+  "tool.status.phoneNotPaired": "iPhone 未配對",
+  "tool.status.tvNotPaired": "Apple TV 未配對",
+  "tool.status.tvCount": "{count} 台 Apple TV",
   "tool.status.certs": "{count} 張憑證",
   "tool.status.appIds": "{count} 個 App ID",
   "tool.status.notLoaded": "未載入",

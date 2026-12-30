@@ -1,10 +1,10 @@
 import {
-  Button, HStack, Image, Menu, Navigation, NavigationStack, Picker, Rectangle, RoundedRectangle, ScrollView, Spacer, Text,
+  Button, Divider, HStack, Image, Menu, Navigation, NavigationStack, Picker, Rectangle, RoundedRectangle, ScrollView, Spacer, Text,
   TextField, Toggle, Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useObservable,
   type Color,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type StepDefinition } from "../engine"
-import { probeTvLink, TvRecordStore, type TvLinkState, type TvRecord } from "../atv"
+import { probeTvLink, type TvLinkState, type TvRecord } from "../atv"
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildName, versionMenuTitle, versionTitle,
   type InstallSource, type ReleaseChannel,
@@ -14,8 +14,10 @@ import { importedArchivePath, isValidBundleIdentifier } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
 import { extractIpaIcon } from "../icons"
 import { BUILD_LOOK } from "./app-icons"
+import { AppleTvPage } from "./apple-tv"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
 import { STAGE_LABEL, currentStepOf, installIdentity as identity, runProgress, stoppedStepOf } from "./stage"
+import { useTvRecords } from "./tv-records"
 
 type Plate = InstallSource | "import"
 
@@ -615,6 +617,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
   useLiveTick()
   const link = useLink()
   const stageDismissed = useObservable(false)
+  const addingTv = useObservable(false)
 
   useEffect(() => {
     void (async () => {
@@ -627,7 +630,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
   const allDone = steps.length > 0 && engine.doneCount === steps.length
   const stopped = stoppedStepOf(steps)
   const showStage = running || (stageDismissed.value !== true && (engine.doneCount > 0 || stopped !== null))
-  const tvRecords = new TvRecordStore().list()
+  const tvRecords = useTvRecords()
   const targetUdid = engine.tvTargetUdid
   const targetRecord = targetUdid === null ? null : tvRecords.find(record => record.udid === targetUdid) ?? null
   const tvLink = useTvLink(targetRecord)
@@ -638,6 +641,10 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
       stageDismissed.setValue(false)
       void engine.runAll()
     })
+  }
+  const targetPairedTv = (record: TvRecord): void => {
+    engine.setTvTargetUdid(record.udid)
+    addingTv.setValue(false)
   }
   const closeStage = () => {
     withAnimation(SWAP, () => {
@@ -651,6 +658,11 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
       <ScrollView
         navigationTitle=""
         navigationBarTitleDisplayMode="inline"
+        navigationDestination={{
+          isPresented: addingTv.value === true,
+          onChanged: (open: boolean) => addingTv.setValue(open),
+          content: <AppleTvPage onPaired={targetPairedTv} />,
+        }}
         toolbar={
           <Toolbar>
             <ToolbarItem placement="topBarLeading">
@@ -677,7 +689,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                     disabled={running}
                     label={
                       <HStack alignment="firstTextBaseline" spacing={8} contentShape="rect">
-                        <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6}>
+                        <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle="label">
                           {targetRecord !== null ? targetRecord.name : engine.pairedDevice?.name ?? "iPhone"}
                         </Text>
                         <Image systemName="chevron.down" font={20} fontWeight="bold" foregroundStyle="tertiaryLabel" />
@@ -687,6 +699,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                     <Picker
                       key={`${targetUdid ?? ""}|${tvRecords.map(record => record.udid).join(",")}`}
                       title={t("install.target")}
+                      pickerStyle="inline"
                       value={targetRecord !== null ? targetUdid ?? "" : ""}
                       onChanged={(value: unknown) => {
                         const udid = String(value)
@@ -696,6 +709,8 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                       <Text tag="">{engine.pairedDevice?.name ?? t("install.target.thisDevice")}</Text>
                       {tvRecords.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
                     </Picker>
+                    <Divider />
+                    <Button title={t("install.target.addAppleTv")} systemImage="plus" action={() => addingTv.setValue(true)} />
                   </Menu>
                   <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={status.color}>
                     {t(status.key)}
