@@ -633,7 +633,6 @@ export const zhHant: Catalog = {
   "home.link.rejected": "配對檔無效",
   "home.link.unreachable": "無法連線",
   "home.link.needsInterface": "無 Wi-Fi／熱點",
-  "home.cell.link": "連線",
   "home.cell.account": "Apple ID",
   "home.cell.signer": "簽名身分",
   "home.cell.appIds": "App ID",

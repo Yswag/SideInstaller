@@ -633,7 +633,6 @@ export const en = {
   "home.link.rejected": "Pairing Invalid",
   "home.link.unreachable": "Unreachable",
   "home.link.needsInterface": "No Wi-Fi/Hotspot",
-  "home.cell.link": "Connection",
   "home.cell.account": "Apple ID",
   "home.cell.signer": "Signer",
   "home.cell.appIds": "App IDs",

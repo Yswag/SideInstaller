@@ -161,15 +161,16 @@ function tvHeroStatus(state: TvLinkState | "checking"): { key: TranslationKey, c
   return { key: tvLinkKey(state), color: "tertiaryLabel" }
 }
 
-function readoutCells(link: ReflectionSnapshot, onSettings: () => void, tv: TvLinkState | "checking" | null): ReadoutCell[] {
-  const linkCell: ReadoutCell = tv === null
-    ? { label: t("home.cell.link"), value: t(linkKey(link)), warn: link.state !== "active" }
-    : { label: t("home.cell.link"), value: t("home.link.direct"), warn: tv !== "active" }
+export function LinkStatus({ link, tv }: { link: ReflectionSnapshot, tv: TvLinkState | "checking" | null }) {
+  const warn = tv === null ? link.state === "off" || link.state === "noService" : tv === "off"
+  return <Caption color={warn ? "systemOrange" : "tertiaryLabel"}>{t(tv === null ? linkKey(link) : "home.link.direct")}</Caption>
+}
+
+function readoutCells(onSettings: () => void): ReadoutCell[] {
   const custom = engine.activeCustomCertificate
   if (custom !== null) {
     return [
-      linkCell,
-      { label: t("home.cell.signer"), value: custom.name, warn: false, action: onSettings },
+      { label: t("home.cell.signer"), value: custom.name, warn: false, fills: true, action: onSettings },
       { label: t("home.cell.appIds"), value: t("home.quota.unlimited"), warn: false },
     ]
   }
@@ -178,8 +179,7 @@ function readoutCells(link: ReflectionSnapshot, onSettings: () => void, tv: TvLi
   const used = quota?.used ?? engine.activeAccountAppsCount
   const limit = quota?.total ?? 3
   return [
-    linkCell,
-    { label: t("home.cell.account"), value: account ?? t("home.notSignedIn"), warn: account === null, action: onSettings },
+    { label: t("home.cell.account"), value: account ?? t("home.notSignedIn"), warn: account === null, fills: true, action: onSettings },
     {
       label: t("home.cell.appIds"),
       value: `${used} / ${limit}`,
@@ -583,7 +583,11 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
       >
         <VStack alignment="leading" spacing={0} padding={{ bottom: 40 }}>
           <VStack alignment="leading" spacing={0} padding={{ horizontal: MARGIN }} animation={{ animation: SWAP, value: showStage }}>
-            <Caption>{t("app.title")}</Caption>
+            <HStack spacing={12}>
+              <Caption>{t("app.title")}</Caption>
+              <Spacer />
+              <LinkStatus link={link} tv={targetRecord !== null ? tvLink : null} />
+            </HStack>
             {showStage
               ? (
                 <VStack key="stage" padding={{ top: 28, bottom: 28 }} transition={STAGE_IN}>
@@ -624,7 +628,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                   </Text>
                 </VStack>
               )}
-            <Readout cells={readoutCells(link, onSettings, targetRecord !== null ? tvLink : null)} />
+            <Readout cells={readoutCells(onSettings)} />
             <HStack padding={{ top: 34, bottom: 14 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />

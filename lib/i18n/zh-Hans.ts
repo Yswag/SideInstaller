@@ -633,7 +633,6 @@ export const zhHans: Catalog = {
   "home.link.rejected": "配对文件无效",
   "home.link.unreachable": "无法连接",
   "home.link.needsInterface": "无 Wi-Fi／热点",
-  "home.cell.link": "连接",
   "home.cell.account": "Apple ID",
   "home.cell.signer": "签名身份",
   "home.cell.appIds": "App ID",
