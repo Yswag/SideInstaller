@@ -600,6 +600,7 @@ export class Engine {
   private discardImportedIpa(): void {
     const path: string | undefined = this.importedIpa?.path
     this.importedIpa = null
+    this.presignedImport = null
     if (path === undefined) return
     try {
       if (FileManager.existsSync(path)) FileManager.removeSync(path)
