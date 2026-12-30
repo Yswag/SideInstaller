@@ -637,6 +637,8 @@ export const zhHans: Catalog = {
   "home.cell.signer": "签名身份",
   "home.cell.appIds": "App ID",
   "home.quota.unlimited": "无上限",
+  "home.appIds.available": "剩余 {count} 个",
+  "home.appIds.expires": "{date} 过期",
   "home.notSignedIn": "未登录",
   "home.plate.sideStore": "免电脑自动重签。",
   "home.plate.liveContainer": "内置 SideStore 的 LiveContainer。",

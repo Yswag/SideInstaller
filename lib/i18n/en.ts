@@ -637,6 +637,8 @@ export const en = {
   "home.cell.signer": "Signer",
   "home.cell.appIds": "App IDs",
   "home.quota.unlimited": "Unlimited",
+  "home.appIds.available": "{count} Left",
+  "home.appIds.expires": "Expires {date}",
   "home.notSignedIn": "Not Signed In",
   "home.plate.sideStore": "Auto re-sign apps on device.",
   "home.plate.liveContainer": "LiveContainer with SideStore built in.",

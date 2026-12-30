@@ -12,6 +12,7 @@ import {
 import { t, type TranslationKey } from "../i18n"
 import { isValidBundleIdentifier } from "../util"
 import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, usePalette, type ReadoutCell } from "./design"
+import { AppIdsSheet } from "./app-ids"
 import { BUILD_LOOK } from "./app-icons"
 import { AppleTvPage } from "./apple-tv"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
@@ -166,7 +167,7 @@ export function LinkStatus({ link, tv }: { link: ReflectionSnapshot, tv: TvLinkS
   return <Caption color={warn ? "systemOrange" : "tertiaryLabel"}>{t(tv === null ? linkKey(link) : "home.link.direct")}</Caption>
 }
 
-function readoutCells(onSettings: () => void): ReadoutCell[] {
+function readoutCells(onSettings: () => void, onAppIds: () => void): ReadoutCell[] {
   const custom = engine.activeCustomCertificate
   if (custom !== null) {
     return [
@@ -184,7 +185,7 @@ function readoutCells(onSettings: () => void): ReadoutCell[] {
       label: t("home.cell.appIds"),
       value: `${used} / ${limit}`,
       warn: used >= limit,
-      action: account === null ? undefined : () => { void engine.refreshAppIdQuota() },
+      action: account === null ? undefined : onAppIds,
     },
   ]
 }
@@ -525,12 +526,18 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
   const link = useLink()
   const stageDismissed = useObservable(false)
   const addingTv = useObservable(false)
+  const showingAppIds = useObservable(false)
+  const milestone = milestoneNow()
 
   useEffect(() => {
     void (async () => {
       for (const source of INSTALL_SOURCES) await engine.loadCatalog(source)
     })()
   }, [])
+
+  useEffect(() => {
+    if (milestone !== null) showingAppIds.setValue(false)
+  }, [milestone])
 
   const steps = engine.steps
   const running = engine.isRunning
@@ -565,6 +572,11 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
       <ScrollView
         navigationTitle=""
         navigationBarTitleDisplayMode="inline"
+        sheet={{
+          isPresented: showingAppIds.value === true && milestone === null,
+          onChanged: (open: boolean) => showingAppIds.setValue(open),
+          content: <AppIdsSheet />,
+        }}
         navigationDestination={{
           isPresented: addingTv.value === true,
           onChanged: (open: boolean) => addingTv.setValue(open),
@@ -628,7 +640,7 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
                   </Text>
                 </VStack>
               )}
-            <Readout cells={readoutCells(onSettings)} />
+            <Readout cells={readoutCells(onSettings, () => showingAppIds.setValue(true))} />
             <HStack padding={{ top: 34, bottom: 14 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />

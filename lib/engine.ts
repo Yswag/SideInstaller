@@ -18,7 +18,7 @@ import {
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
   signInForDeveloperToken, verdictFor, outcomeOf, recordSignIn,
   AccountLockedError, CodeAttemptsExhaustedError, NoCodeError, SignInExpiredError, SmsNotSentError,
-  type AnisetteClaim, type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
+  type AnisetteClaim, type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdListing, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate,
   type MachineProfile, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import {
@@ -184,7 +184,16 @@ export interface EngineOptions {
   /** Defaults to none: the pairing step still works, it just logs the code. */
   surface?: PairingCodeSurface
   reminders?: ExpiryReminders
+  openPortal?: (email: string) => Promise<Pick<PortalClient, "listAppIds"> | null>
 }
+
+export interface AppIdStatus {
+  listing: AppIdListing | null
+  loading: boolean
+  failure: string | null
+}
+
+const NO_APP_ID_STATUS: AppIdStatus = { listing: null, loading: false, failure: null }
 
 // MARK: - errors
 
@@ -344,6 +353,9 @@ export class Engine {
   readonly directory: string
   private readonly surface: PairingCodeSurface | null
   private readonly reminders: ExpiryReminders | null
+  private readonly openPortal: NonNullable<EngineOptions["openPortal"]>
+  private readonly appIdStatuses = new Map<string, AppIdStatus>()
+  private readonly appIdRequests = new Map<string, Promise<void>>()
   private readonly state = new Map<StepId, StepState>()
   private readonly details = new Map<StepId, string>()
   /** The catalogue key a step failed with, for the pages that answer to one particular failure. */
@@ -376,6 +388,10 @@ export class Engine {
     this.directory = options.directory ?? Script.directory
     this.surface = options.surface ?? null
     this.reminders = options.reminders ?? null
+    this.openPortal = options.openPortal ?? (async email => {
+      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
+      return openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
+    })
     for (const step of steps) this.state.set(step.id, "pending")
   }
 
@@ -1062,28 +1078,43 @@ export class Engine {
     return loadAppIdQuota(email)
   }
 
-  /** Queries Apple Developer Portal for the active account's App ID quota and caches it. */
-  async refreshAppIdQuota(): Promise<AppIdQuota | null> {
+  get appIdStatus(): AppIdStatus {
     const email = this.savedAccount
-    if (email === null) return null
-    const teamId = loadTeam(email)
-    if (teamId === "") return null
+    if (email === null) return NO_APP_ID_STATUS
+    return this.appIdStatuses.get(email.toLowerCase()) ?? NO_APP_ID_STATUS
+  }
+
+  refreshAppIds(): Promise<void> {
+    const email = this.savedAccount
+    if (email === null) return Promise.resolve()
+    const key = email.toLowerCase()
+    const running = this.appIdRequests.get(key)
+    if (running !== undefined) return running
+    const request = this.queryAppIds(email, key).finally(() => { this.appIdRequests.delete(key) })
+    this.appIdRequests.set(key, request)
+    return request
+  }
+
+  private async queryAppIds(email: string, key: string): Promise<void> {
+    const previous = this.appIdStatuses.get(key)?.listing ?? null
+    this.appIdStatuses.set(key, { listing: previous, loading: true, failure: null })
+    this.notify()
     try {
-      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-      const client = await openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
-      if (client === null) return null
-      const listed = await client.listAppIds(teamId)
-      const quota: AppIdQuota = {
-        used: listed.appIds.length,
-        total: listed.maxQuantity ?? 10,
+      const teamId = loadTeam(email)
+      if (teamId === "") throw new StepError("install.noTeam")
+      const client = await this.openPortal(email)
+      if (client === null) throw new StepError("identity.noSession", { email })
+      const listing = await client.listAppIds(teamId)
+      saveAppIdQuota(email, {
+        used: listing.appIds.length,
+        total: listing.maxQuantity ?? 10,
         updatedAt: new Date().toISOString(),
-      }
-      saveAppIdQuota(email, quota)
-      this.notify()
-      return quota
-    } catch {
-      return null
+      })
+      this.appIdStatuses.set(key, { listing, loading: false, failure: null })
+    } catch (error) {
+      this.appIdStatuses.set(key, { listing: previous, loading: false, failure: this.describe(error) })
     }
+    this.notify()
   }
 
   /** The number of apps installed under the active account (or all apps if none is active). */

@@ -148,6 +148,7 @@ export interface AppId {
    * `APG3427HIY` for App Groups. Absent keys mean off.
    */
   features: PlistDict
+  expirationDate?: Date | null
 }
 
 export interface AppIdListing {
@@ -224,6 +225,7 @@ function parseAppId(dict: PlistDict, fallbackIdentifier: string, fallbackName: s
     identifier: str(dict, "identifier") ?? fallbackIdentifier,
     name: str(dict, "name") ?? fallbackName,
     features: dictField(dict, "features") ?? {},
+    expirationDate: dateField(dict, "expirationDate") ?? null,
   }
 }
 
