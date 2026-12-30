@@ -208,29 +208,30 @@ function InstalledCard({ entry, owned }: { entry: InstalledEntry, owned: boolean
   const jitFailed = !tv && !status.busy && engine.jitFailureOf(record.identifier).length > 0
   const canRefresh = owned && !isGone(record) && !status.busy
   return (
-    <NavigationLink destination={<AppsPage />}>
-      <VStack
-        contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}
-        alignment="leading"
-        spacing={10}
-        padding={12}
-        frame={{ width: 156 }}
-        contentShape="rect"
-        background={<RoundedRectangle cornerRadius={20} style="continuous" fill="secondarySystemGroupedBackground" />}
-        overlay={<RoundedRectangle cornerRadius={20} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.45} />}
-      >
-        <HStack spacing={10}>
-          <AppIcon url={look.url} file={look.file} name={record.name} size={38} saturation={record.deviceState === "missing" ? 0 : 1} />
-          <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1}>{record.name}</Text>
-            <Text font="caption" fontWeight="semibold" monospacedDigit foregroundStyle={jitFailed ? "systemRed" : status.color} lineLimit={1}>
-              {jitFailed ? t("state.failed") : status.text}
-            </Text>
-          </VStack>
-        </HStack>
-        <ProgressView value={status.days} total={7} progressViewStyle="linear" tint={status.color} />
-      </VStack>
-    </NavigationLink>
+    <VStack contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}>
+      <NavigationLink destination={<AppsPage />}>
+        <VStack
+          alignment="leading"
+          spacing={10}
+          padding={12}
+          frame={{ width: 156 }}
+          contentShape="rect"
+          background={<RoundedRectangle cornerRadius={20} style="continuous" fill="secondarySystemGroupedBackground" />}
+          overlay={<RoundedRectangle cornerRadius={20} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.45} />}
+        >
+          <HStack spacing={10}>
+            <AppIcon url={look.url} file={look.file} name={record.name} size={38} saturation={record.deviceState === "missing" ? 0 : 1} />
+            <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+              <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1}>{record.name}</Text>
+              <Text font="caption" fontWeight="semibold" monospacedDigit foregroundStyle={jitFailed ? "systemRed" : status.color} lineLimit={1}>
+                {jitFailed ? t("state.failed") : status.text}
+              </Text>
+            </VStack>
+          </HStack>
+          <ProgressView value={status.days} total={7} progressViewStyle="linear" tint={status.color} />
+        </VStack>
+      </NavigationLink>
+    </VStack>
   )
 }
 
