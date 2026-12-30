@@ -383,6 +383,7 @@ export class Engine {
   private importedIpa: DownloadedIpa | null = null
   private presignedImport: PresignedImport | null = null
   private target: SourceTarget | null = null
+  private plannedSteps: StepDefinition[] | null = null
 
   constructor(steps: StepDefinition[], options: EngineOptions = {}) {
     this.allSteps = steps
@@ -395,6 +396,10 @@ export class Engine {
   }
 
   get steps(): StepDefinition[] {
+    return this.plannedSteps ?? this.derivedSteps()
+  }
+
+  private derivedSteps(): StepDefinition[] {
     const unneeded = new Set<StepId>([
       ...(this.tvTargetUdid === null ? [] : ["reflection", "pair"]),
       ...(this.presigned === null ? [] : ["signin", "identity"]),
@@ -492,6 +497,7 @@ export class Engine {
     if (this.target === target) return
     this.target = target
     this.importChosen = false
+    this.plannedSteps = null
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
@@ -500,6 +506,7 @@ export class Engine {
     if (this.importChosen) return
     this.target = null
     this.importChosen = true
+    this.plannedSteps = null
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
@@ -529,6 +536,7 @@ export class Engine {
     this.presignedImport = presigned
     this.importedName = name
     this.importedIconPath = iconPath
+    this.plannedSteps = null
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
     if (previous !== undefined && previous !== ipa.path) FileManager.removeSync(previous)
@@ -593,6 +601,7 @@ export class Engine {
     }
     this.tvTarget = udid
     Storage.set(TV_TARGET_KEY, udid ?? "")
+    this.plannedSteps = null
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
@@ -1717,6 +1726,7 @@ export class Engine {
   }
 
   reset(id: StepId) {
+    if (id === "install") this.plannedSteps = null
     this.details.delete(id)
     this.failureKeys.delete(id)
     this.setState(id, "pending")
@@ -1746,6 +1756,7 @@ export class Engine {
       this.say("log.busy", undefined, "warn")
       return
     }
+    if (this.plannedSteps === null) this.plannedSteps = this.derivedSteps()
 
     const ctx = this.context(forcePairing, id)
 
@@ -1828,6 +1839,7 @@ export class Engine {
     this.batch += 1
     if (this.batch === 1) this.runCache = new RunCache()
     this.reopenExpiredSignIn()
+    if (this.plannedSteps === null) this.plannedSteps = this.derivedSteps()
     try {
       for (const step of this.steps) {
         if (this.stateOf(step.id) === "done") {
