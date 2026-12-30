@@ -68,9 +68,10 @@ function shortDate(date: Date): string {
   }
 }
 
-export function installedStatus(record: InstalledRecord, job: RefreshJob | undefined, enabling: boolean): InstalledStatus {
+export function installedStatus(record: InstalledRecord, job: RefreshJob | undefined, enabling: boolean, uninstalling = false): InstalledStatus {
   const left = daysLeft(record)
   const days = left === null ? 0 : Math.max(0, Math.min(7, left))
+  if (uninstalling) return { text: t("apps.uninstalling"), color: "secondaryLabel", days, busy: true }
   if (enabling) return { text: t("apps.jitWorking"), color: "secondaryLabel", days, busy: true }
   if (job?.state === "pending" || job?.state === "working") return { text: t("apps.refreshingShort"), color: "secondaryLabel", days, busy: true }
   if (job?.state === "done") return { text: t("apps.refreshedShort"), color: "systemGreen", days: 7, busy: false }

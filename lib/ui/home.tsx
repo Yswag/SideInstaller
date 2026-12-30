@@ -266,7 +266,7 @@ function InstalledRow({ entry, owned, namespace }: { entry: InstalledEntry, owne
   useLiveTick()
   const { record, tv } = entry
   const look = lookOf(record.identifier, record.teamId)
-  const status = installedStatus(record, jobOf(entry), !tv && engine.enablingJIT === record.identifier)
+  const status = installedStatus(record, jobOf(entry), !tv && engine.enablingJIT === record.identifier, engine.uninstallingKey === entry.key)
   const jitFailed = !tv && !status.busy && engine.jitFailureOf(record.identifier).length > 0
   const canRefresh = owned && !isGone(record) && !status.busy
   const zoomId = `installed:${entry.key}`
@@ -274,7 +274,7 @@ function InstalledRow({ entry, owned, namespace }: { entry: InstalledEntry, owne
 
   return (
     <VStack
-      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}
+      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.uninstallingKey === entry.key} /> }}
       matchedTransitionSource={{ id: zoomId, namespace }}
     >
       <NavigationLink destination={<AppsPage zoom={{ id: zoomId, namespace }} />}>

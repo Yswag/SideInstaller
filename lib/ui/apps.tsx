@@ -27,7 +27,7 @@ function RecordRow({ entry, owned, showDevice }: { entry: InstalledEntry, owned:
   useLiveTick()
   const { record, tv, device } = entry
   const enabling = !tv && engine.enablingJIT === record.identifier
-  const status = installedStatus(record, jobOf(entry), enabling)
+  const status = installedStatus(record, jobOf(entry), enabling, engine.uninstallingKey === entry.key)
   const look = lookOf(record.identifier, record.teamId)
   const gone = isGone(record)
   const canRefresh = owned && !gone && !status.busy
@@ -42,7 +42,7 @@ function RecordRow({ entry, owned, showDevice }: { entry: InstalledEntry, owned:
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape="rect"
       opacity={record.deviceState === "missing" ? 0.45 : 1}
-      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}
+      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.uninstallingKey === entry.key} /> }}
     >
       <HStack spacing={12}>
         <AppIcon url={look.url} file={look.file} name={record.name} size={ROW_ICON} saturation={record.deviceState === "missing" ? 0 : 1} />

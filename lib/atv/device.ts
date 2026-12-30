@@ -16,14 +16,23 @@ export interface TvProfileStore {
   close(): Promise<void>
 }
 
-export async function uninstallFromTv(session: TvSession, bundleId: string): Promise<void> {
+async function withTvInstaller<T>(session: TvSession, body: (proxy: InstallationProxy) => Promise<T>): Promise<T> {
   const stream = await session.open(SERVICES.installationProxy)
   const proxy = await InstallationProxy.connect(stream, "Signet")
   try {
-    await proxy.uninstall(bundleId)
+    return await body(proxy)
   } finally {
     await proxy.disconnect()
   }
+}
+
+export async function uninstallFromTv(session: TvSession, bundleId: string): Promise<boolean> {
+  if (!await withTvInstaller(session, proxy => proxy.isInstalled(bundleId))) return false
+  await withTvInstaller(session, proxy => proxy.uninstall(bundleId))
+  if (await withTvInstaller(session, proxy => proxy.isInstalled(bundleId))) {
+    throw new Error("the app is still installed")
+  }
+  return true
 }
 
 export async function readTvApps(session: TvSession, bundleIds: string[] = []): Promise<DeviceApp[]> {
