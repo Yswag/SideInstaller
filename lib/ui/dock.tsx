@@ -2,18 +2,21 @@ import { Button, HStack, Image, Menu, Spacer, Text, VStack } from "scripting"
 import { t } from "../i18n"
 import { AddSourceItems } from "./add-source"
 import { glassSurface } from "./glass"
+import { useRunView } from "./run-presenter"
 import { RunBar } from "./run-screen"
 
 const SIZE = 50
 const EDGE = 18
+const BAR_ANIM = Animation.spring({ duration: 0.36, bounce: 0.08 })
 
 export function Dock({ hasApps, onSearch, onBrowse }: {
   hasApps: boolean
   onSearch: () => void
   onBrowse: () => void
 }) {
+  const minimized = useRunView() === "minimized"
   return (
-    <VStack spacing={0}>
+    <VStack spacing={0} animation={{ animation: BAR_ANIM, value: minimized }}>
       <RunBar />
       <VStack padding={{ horizontal: EDGE, bottom: 8 }}>
         {hasApps

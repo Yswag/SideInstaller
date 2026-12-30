@@ -1,6 +1,6 @@
 import {
   Button, Circle, HStack, Image, Menu, ProgressView, RoundedRectangle, Spacer, Text, VStack, ZStack,
-  useObservable, type Color, type VirtualNode,
+  useObservable, useRef, type Color, type VirtualNode,
 } from "scripting"
 import { t } from "../i18n"
 import type { SourceApp, SourceVersion } from "../sources"
@@ -250,21 +250,41 @@ function DownloadingBody({ download }: { download: IpaDownload }) {
   )
 }
 
+const FADE = Transition.opacity()
+
 async function installImported(): Promise<void> {
   if (!await ipaImporter.handOver()) return
-  ipaImporter.closePanel()
   runPresenter.start()
+  ipaImporter.closePanel()
 }
 
-export function ImportBody() {
+export function ImportBody({ active = true }: { active?: boolean }) {
   useIpaImporter()
   const device = useTargetDeviceName()
-  const { ready, download, failure } = ipaImporter
+  const snapshot = useRef({
+    ready: ipaImporter.ready,
+    download: ipaImporter.download,
+    failure: ipaImporter.failure,
+  })
+  if (active) {
+    snapshot.current = {
+      ready: ipaImporter.ready,
+      download: ipaImporter.download,
+      failure: ipaImporter.failure,
+    }
+  }
+  const { ready, download, failure } = snapshot.current
 
-  if (download !== null) return <DownloadingBody download={download} />
+  if (download !== null) {
+    return (
+      <VStack key="import-dl" spacing={0} transition={FADE}>
+        <DownloadingBody download={download} />
+      </VStack>
+    )
+  }
   if (failure !== null) {
     return (
-      <VStack spacing={18} frame={{ maxWidth: "infinity" }}>
+      <VStack key="import-err" spacing={18} frame={{ maxWidth: "infinity" }} transition={FADE}>
         <CardHeader
           title={t("install.import")}
           subtitle={t("state.failed")}
@@ -290,13 +310,13 @@ export function ImportBody() {
   }
   if (ready === null) {
     return (
-      <VStack padding={{ vertical: 24 }} frame={{ maxWidth: "infinity" }}>
+      <VStack key="import-loading" padding={{ vertical: 24 }} frame={{ maxWidth: "infinity" }} transition={FADE}>
         <ProgressView />
       </VStack>
     )
   }
   return (
-    <VStack spacing={18} frame={{ maxWidth: "infinity" }}>
+    <VStack key="import-ready" spacing={18} frame={{ maxWidth: "infinity" }} transition={FADE}>
       <CardHeader
         title={ready.name}
         subtitle={megabytes(ready.bytes)}

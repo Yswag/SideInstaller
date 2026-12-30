@@ -1,4 +1,4 @@
-import { Rectangle, Spacer, VStack, ZStack, useEffect, useObservable } from "scripting"
+import { Rectangle, VStack, ZStack, useEffect, useObservable } from "scripting"
 import { dismissMilestone, engine, useLiveTick } from "./engine"
 import { HomePage } from "./home"
 import { watchInstallCard } from "./install-card"
@@ -7,7 +7,37 @@ import { MilestoneSheet, milestoneNow } from "./milestones"
 import { runPresenter, useRunView } from "./run-presenter"
 import { RunScreen } from "./run-screen"
 
-const COVER = Animation.smooth({ duration: 0.35 })
+const CARD_IN = Animation.spring({ duration: 0.42, bounce: 0.14 })
+const CARD_OUT = Animation.spring({ duration: 0.32, bounce: 0 })
+const BACKDROP_IN = Animation.easeOut(0.28)
+const BACKDROP_OUT = Animation.easeIn(0.24)
+const CARD_HIDDEN_OFFSET = 540
+const REVEAL_DELAY_MS = 24
+const UNMOUNT_DELAY_MS = 380
+
+function useCardPresence(showing: boolean): { mounted: boolean, open: boolean } {
+  const mounted = useObservable(showing)
+  const open = useObservable(showing)
+
+  useEffect(() => {
+    if (showing) {
+      if (mounted.value !== true) {
+        mounted.setValue(true)
+        const timer: number = setTimeout(() => { open.setValue(true) }, REVEAL_DELAY_MS)
+        return () => { clearTimeout(timer) }
+      }
+      if (open.value !== true) open.setValue(true)
+      return
+    }
+    if (open.value === true) open.setValue(false)
+    if (mounted.value === true) {
+      const timer: number = setTimeout(() => { mounted.setValue(false) }, UNMOUNT_DELAY_MS)
+      return () => { clearTimeout(timer) }
+    }
+  }, [showing])
+
+  return { mounted: mounted.value === true, open: open.value === true }
+}
 
 export function RootView() {
   useLiveTick()
@@ -17,6 +47,7 @@ export function RootView() {
   const milestoneTick = useObservable(0)
 
   const showingCard = view === "open" || ipaImporter.isPanelOpen
+  const presence = useCardPresence(showingCard)
   const rawMilestone = milestoneNow()
   const milestone = rawMilestone === "installed" && view === "open" ? null : rawMilestone
   const closeMilestone = (): void => {
@@ -41,7 +72,6 @@ export function RootView() {
   return (
     <ZStack
       frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-      animation={{ animation: COVER, value: showingCard }}
       sheet={{
         isPresented: milestone !== null,
         onChanged: (open: boolean) => { if (!open) closeMilestone() },
@@ -49,27 +79,31 @@ export function RootView() {
       }}
     >
       <HomePage />
-      {showingCard
-        ? (
-          <Rectangle
-            key="backdrop"
-            fill="rgba(0,0,0,0.34)"
-            ignoresSafeArea
-            zIndex={1}
-            transition={Transition.opacity()}
-            onTapGesture={dismissCard}
-          />
-        )
-        : null}
-      <VStack spacing={0} zIndex={2} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-        <Spacer minLength={0} />
-        {showingCard
-          ? (
-            <VStack key="run" transition={Transition.move("bottom").combined(Transition.opacity())}>
-              <RunScreen />
-            </VStack>
-          )
-          : null}
+      <Rectangle
+        fill="rgba(0,0,0,0.34)"
+        ignoresSafeArea
+        zIndex={1}
+        opacity={presence.open ? 1 : 0}
+        allowsHitTesting={showingCard}
+        accessibilityHidden={!showingCard}
+        animation={{ animation: presence.open ? BACKDROP_IN : BACKDROP_OUT, value: presence.open }}
+        onTapGesture={dismissCard}
+      />
+      <VStack
+        spacing={0}
+        zIndex={2}
+        frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "bottom" }}
+        allowsHitTesting={showingCard}
+        accessibilityHidden={!showingCard}
+      >
+        <VStack
+          spacing={0}
+          frame={{ maxWidth: "infinity" }}
+          offset={{ x: 0, y: presence.open ? 0 : CARD_HIDDEN_OFFSET }}
+          animation={{ animation: presence.open ? CARD_IN : CARD_OUT, value: presence.open }}
+        >
+          {presence.mounted ? <RunScreen active={showingCard} /> : null}
+        </VStack>
       </VStack>
     </ZStack>
   )

@@ -20,7 +20,7 @@ export function InstallOptions({ locked }: { locked: boolean }) {
       />
       {custom !== null
         ? (
-          <VStack spacing={0}>
+          <VStack key="custom-bundle-input" spacing={0} transition={Transition.opacity()}>
             <Hairline />
             <HStack spacing={12} padding={{ vertical: 10 }}>
               <Text font="subheadline" foregroundStyle="secondaryLabel">{t("install.customBundleId.label")}</Text>

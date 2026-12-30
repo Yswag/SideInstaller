@@ -1,6 +1,6 @@
 import {
-  Button, Capsule, GeometryReader, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Spacer, Text, VStack,
-  useObservable, type Color, type VirtualNode,
+  Button, Capsule, HStack, Image, ProgressView, RoundedRectangle, Spacer, Text, VStack,
+  useObservable, useRef, type Color, type VirtualNode,
 } from "scripting"
 import type { StepDefinition } from "../engine"
 import { t } from "../i18n"
@@ -10,11 +10,19 @@ import { engine, useLiveTick, useProgressTick } from "./engine"
 import { GlassButton, glassSurface } from "./glass"
 import { CardHeader, ImportBody, SourceDraftBody } from "./install-panel"
 import { ipaImporter, useIpaImporter } from "./ipa-importer"
-import { runPresenter, useInstallDraft, useRunView } from "./run-presenter"
+import { runPresenter, useInstallDraft, useRunView, type InstallDraft } from "./run-presenter"
 import { currentStepOf, installIdentity, runProgress, stageLabelOf, stoppedStepOf } from "./stage"
 
-const MORPH = Animation.smooth({ duration: 0.35 })
-const SETTLE = Transition.opacity().combined(Transition.move("bottom"))
+const MORPH = Animation.spring({ duration: 0.38, bounce: 0.08 })
+const BAR_ANIM = Animation.spring({ duration: 0.36, bounce: 0.08 })
+const BAR_TRANSITION = Transition.opacity().combined(Transition.move("bottom"))
+const FADE = Transition.opacity()
+
+function useFrozen<T>(active: boolean, value: T): T {
+  const kept = useRef<T>(value)
+  if (active) kept.current = value
+  return kept.current
+}
 
 function StepRail({ steps, accent }: { steps: StepDefinition[], accent: Color }) {
   return (
@@ -88,7 +96,11 @@ function RunningBody() {
       </VStack>
       <StepRail steps={steps} accent={accent} />
       {pairing
-        ? <GlassButton title={t("button.cancel")} solid wide action={() => engine.cancelPairing()} />
+        ? (
+          <VStack key="cancel-pair" spacing={0} transition={FADE}>
+            <GlassButton title={t("button.cancel")} solid wide action={() => engine.cancelPairing()} />
+          </VStack>
+        )
         : null}
     </VStack>
   )
@@ -132,27 +144,35 @@ function CertificateRow({ trusted }: { trusted: boolean }) {
   )
 }
 
-function DoneBody() {
+function DoneBody({ active }: { active: boolean }) {
   useLiveTick()
   const who = installIdentity()
   const installed = engine.installedApp
-  const name = installed?.name ?? who.name
-  const subtitle = installed !== null && installed.version.length > 0
+  const liveName = installed?.name ?? who.name
+  const liveSubtitle = installed !== null && installed.version.length > 0
     ? `${t("install.finished")} · ${installed.version}`
     : t("install.finished")
-  const trust = installed?.trust ?? "none"
-  const hasCert = engine.certificatePush !== null
-  const hasNotice = trust !== "none" || hasCert
+  const liveTrust = installed?.trust ?? "none"
+  const liveHasCert = engine.certificatePush !== null
+  const shown = useFrozen(active, {
+    name: liveName,
+    subtitle: liveSubtitle,
+    iconURL: who.iconURL,
+    iconFile: who.iconFile,
+    trust: liveTrust,
+    hasCert: liveHasCert,
+  })
+  const hasNotice = shown.trust !== "none" || shown.hasCert
 
   return (
     <VStack spacing={18} frame={{ maxWidth: "infinity" }}>
       <CardHeader
-        title={name}
-        subtitle={subtitle}
+        title={shown.name}
+        subtitle={shown.subtitle}
         subtitleColor="systemGreen"
-        iconURL={who.iconURL}
-        iconFile={who.iconFile}
-        archive={who.iconURL === undefined && (who.iconFile === undefined || who.iconFile === null)}
+        iconURL={shown.iconURL}
+        iconFile={shown.iconFile}
+        archive={shown.iconURL === undefined && (shown.iconFile === undefined || shown.iconFile === null)}
         statusBadge={{ symbol: "checkmark", tone: "systemGreen" }}
       />
       {hasNotice
@@ -164,15 +184,15 @@ function DoneBody() {
             frame={{ maxWidth: "infinity", alignment: "leading" }}
             background={<RoundedRectangle cornerRadius={18} style="continuous" fill="tertiarySystemFill" />}
           >
-            {trust !== "none"
+            {shown.trust !== "none"
               ? (
                 <Text font="subheadline" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">
-                  {t(trust === "developer" ? "install.trustDeveloper" : "install.trust", { name })}
+                  {t(shown.trust === "developer" ? "install.trustDeveloper" : "install.trust", { name: shown.name })}
                 </Text>
               )
               : null}
-            {trust !== "none" && hasCert ? <Hairline /> : null}
-            {hasCert ? <CertificateRow trusted={trust === "none"} /> : null}
+            {shown.trust !== "none" && shown.hasCert ? <Hairline /> : null}
+            {shown.hasCert ? <CertificateRow trusted={shown.trust === "none"} /> : null}
           </VStack>
         )
         : null}
@@ -218,73 +238,120 @@ function FailedBody({ stopped }: { stopped: StepDefinition }) {
   )
 }
 
-function MorphCard({ children }: { children: VirtualNode }) {
-  const height = useObservable(0)
-  const shown = height.value ?? 0
-  return (
-    <VStack
-      spacing={0}
-      padding={20}
-      frame={shown > 0 ? { maxWidth: "infinity", height: shown, alignment: "top" } : { maxWidth: "infinity" }}
-      clipped
-      {...glassSurface({ cornerRadius: 36 }, { fallbackFill: "secondarySystemGroupedBackground", strokeOpacity: 0.35 })}
-    >
-      <VStack
-        spacing={0}
-        frame={{ maxWidth: "infinity" }}
-        fixedSize={{ horizontal: false, vertical: true }}
-        background={
-          <GeometryReader>
-            {(proxy) => {
-              const next = Math.round((proxy.size.height + 40) * 2) / 2
-              if (Math.abs(next - shown) >= 0.5) withAnimation(MORPH, () => height.setValue(next))
-              return <Rectangle fill="clear" frame={{ maxWidth: "infinity", maxHeight: "infinity" }} />
-            }}
-          </GeometryReader>
-        }
-      >
-        {children}
-      </VStack>
-    </VStack>
-  )
+interface CardFrame {
+  kind: "import" | "draft" | "done" | "failed" | "running"
+  layoutKey: string
+  draft: InstallDraft | null
+  stopped: StepDefinition | null
 }
 
-export function RunScreen() {
-  useLiveTick()
-  useIpaImporter()
-  const draft = useInstallDraft()
+function resolveCardFrame(draft: InstallDraft | null): CardFrame {
   const steps = engine.steps
   const stopped = stoppedStepOf(steps)
   const finished = steps.length > 0 && engine.doneCount === steps.length
   const importing = ipaImporter.isPanelOpen
+  const customExpanded = engine.customBundleId !== null
+
+  if (importing) {
+    const sub = ipaImporter.download !== null
+      ? "dl"
+      : ipaImporter.failure !== null
+        ? "err"
+        : ipaImporter.ready === null
+          ? "loading"
+          : `ready:${customExpanded}`
+    return { kind: "import", layoutKey: `import:${sub}`, draft: null, stopped: null }
+  }
+  if (draft !== null) {
+    return {
+      kind: "draft",
+      layoutKey: `draft:${draft.app.id}|${draft.initial.version}|${customExpanded}`,
+      draft,
+      stopped: null,
+    }
+  }
+  if (finished) {
+    const trust = engine.installedApp?.trust ?? "none"
+    const hasCert = engine.certificatePush !== null
+    return {
+      kind: "done",
+      layoutKey: `done:${trust !== "none"}|${hasCert}|${engine.certificatePushState}`,
+      draft: null,
+      stopped: null,
+    }
+  }
+  if (stopped !== null) {
+    return { kind: "failed", layoutKey: `failed:${stopped.id}`, draft: null, stopped }
+  }
+  const pairing = engine.stateOf("pair") === "running"
+  return { kind: "running", layoutKey: `running:${pairing}`, draft: null, stopped: null }
+}
+
+function cardBodyOf(frame: CardFrame, active: boolean): VirtualNode {
+  switch (frame.kind) {
+    case "import":
+      return <VStack key="import" spacing={0} transition={FADE}><ImportBody active={active} /></VStack>
+    case "draft":
+      return (
+        <VStack
+          key={`draft:${frame.draft!.app.id}|${frame.draft!.initial.downloadURL}|${frame.draft!.initial.version}`}
+          spacing={0}
+          transition={FADE}
+        >
+          <SourceDraftBody draft={frame.draft!} />
+        </VStack>
+      )
+    case "done":
+      return <VStack key="done" spacing={0} transition={FADE}><DoneBody active={active} /></VStack>
+    case "failed":
+      return <VStack key={`failed:${frame.stopped!.id}`} spacing={0} transition={FADE}><FailedBody stopped={frame.stopped!} /></VStack>
+    case "running":
+      return <VStack key="running" spacing={0} transition={FADE}><RunningBody /></VStack>
+  }
+}
+
+export function RunScreen({ active = true }: { active?: boolean }) {
+  useLiveTick()
+  useIpaImporter()
+  const draft = useInstallDraft()
+  const frame = useFrozen(active, resolveCardFrame(draft))
 
   return (
-    <VStack spacing={0} padding={{ horizontal: 12, bottom: 10 }} frame={{ maxWidth: "infinity" }}>
-      <MorphCard>
-        {importing
-          ? <ImportBody />
-          : draft !== null
-            ? <SourceDraftBody key={`${draft.app.id}|${draft.initial.downloadURL}|${draft.initial.version}`} draft={draft} />
-            : finished
-              ? <DoneBody />
-              : stopped !== null
-                ? <FailedBody stopped={stopped} />
-                : <RunningBody />}
-      </MorphCard>
+    <VStack
+      spacing={0}
+      padding={{ horizontal: 12, bottom: 10 }}
+      frame={{ maxWidth: "infinity" }}
+      animation={{ animation: MORPH, value: frame.layoutKey }}
+    >
+      <VStack
+        spacing={0}
+        frame={{ maxWidth: "infinity", alignment: "top" }}
+        clipShape={{ type: "rect", cornerRadius: 36, style: "continuous" }}
+        {...glassSurface({ cornerRadius: 36 }, { fallbackFill: "secondarySystemGroupedBackground", strokeOpacity: 0.35 })}
+      >
+        <VStack spacing={0} padding={20} frame={{ maxWidth: "infinity" }}>
+          {cardBodyOf(frame, active)}
+        </VStack>
+      </VStack>
     </VStack>
   )
 }
 
 export function RunBar() {
   useLiveTick()
-  const view = useRunView()
-  if (view !== "minimized") return <VStack frame={{ height: 0 }} />
+  const minimized = useRunView() === "minimized"
   return (
-    <HStack padding={{ horizontal: 18, bottom: 8 }} transition={SETTLE}>
-      <Button action={() => runPresenter.open()} buttonStyle="plain">
-        <RunBarBody />
-      </Button>
-    </HStack>
+    <VStack spacing={0} frame={{ maxWidth: "infinity" }} animation={{ animation: BAR_ANIM, value: minimized }}>
+      {minimized
+        ? (
+          <HStack key="run-bar" padding={{ horizontal: 18, bottom: 8 }} transition={BAR_TRANSITION}>
+            <Button action={() => runPresenter.open()} buttonStyle="plain">
+              <RunBarBody />
+            </Button>
+          </HStack>
+        )
+        : null}
+    </VStack>
   )
 }
 
