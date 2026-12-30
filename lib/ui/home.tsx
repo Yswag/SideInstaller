@@ -1,6 +1,6 @@
 import {
   Button, Divider, HStack, Image, Menu, Navigation, NavigationStack, Picker, Rectangle, RoundedRectangle, ScrollView, Spacer, Text,
-  TextField, Toggle, Toolbar, ToolbarItem, VStack, ZStack, useColorScheme, useEffect, useObservable,
+  TextField, Toggle, Toolbar, ToolbarItem, VStack, ZStack, useEffect, useObservable,
   type Color,
 } from "scripting"
 import { reflectionSnapshot, type ReflectionSnapshot, type StepDefinition } from "../engine"
@@ -10,59 +10,21 @@ import {
   type InstallSource, type ReleaseChannel,
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
-import { importedArchivePath, isValidBundleIdentifier } from "../util"
-import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, paletteOf, squircle, type Palette, type ReadoutCell } from "./design"
-import { extractIpaIcon } from "../icons"
+import { isValidBundleIdentifier } from "../util"
+import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, usePalette, type ReadoutCell } from "./design"
 import { BUILD_LOOK } from "./app-icons"
 import { AppleTvPage } from "./apple-tv"
 import { engine, milestoneDismissed, useLiveTick, useProgressTick } from "./engine"
+import { ImportPlate } from "./import-plate"
+import { PLATE_ICON, Plate, PlateCornerLabel } from "./plate"
 import { STAGE_LABEL, currentStepOf, installIdentity as identity, runProgress, stoppedStepOf } from "./stage"
 import { useTvRecords } from "./tv-records"
-
-type Plate = InstallSource | "import"
-
-const PLATES: Plate[] = [...INSTALL_SOURCES, "import"]
 
 const SWAP = Animation.smooth({ duration: 0.45 })
 
 const STAGE_IN = Transition.opacity().combined(Transition.scale(0.96, { x: 0.5, y: 0 }))
 
 const SETTLE = Transition.opacity().combined(Transition.move("bottom"))
-
-function usePalette(tint: string | undefined): Palette {
-  const scheme = useColorScheme()
-  return paletteOf(tint, scheme === "dark" ? "dark" : "light")
-}
-
-let importing = false
-
-async function importIpa(): Promise<void> {
-  if (importing || engine.isRunning) return
-  importing = true
-  try {
-    const [path] = await DocumentPicker.pickFiles({ types: ["public.data"], allowsMultipleSelection: false })
-    if (path === undefined || engine.isRunning) return
-    const name = path.split("/").pop() ?? ""
-    if (!/\.ipa$/i.test(name)) {
-      await Dialog.alert(t("install.importWrongExtension", { name }))
-      return
-    }
-    const copy = importedArchivePath(Date.now())
-    await FileManager.copyFile(path, copy)
-    const stat = FileManager.statSync(copy)
-    if (stat.size <= 0) {
-      FileManager.removeSync(copy)
-      await Dialog.alert(t("install.importInvalid"))
-      return
-    }
-    if (engine.isRunning || engine.installSource !== "import") FileManager.removeSync(copy)
-    else engine.setImportedIpa({ path: copy, bytes: stat.size }, name, (await extractIpaIcon(copy))?.path ?? null)
-  } catch (error) {
-    await Dialog.alert(t("install.importFailed", { message: error instanceof Error ? error.message : String(error) }))
-  } finally {
-    importing = false
-  }
-}
 
 function RunStage({ onClose }: { onClose: () => void }) {
   useLiveTick()
@@ -241,10 +203,7 @@ function VersionMenu({ source, disabled }: { source: InstallSource, disabled: bo
     const loading = engine.catalogLoading === source
     return (
       <Button action={() => { void engine.loadCatalog(source, true) }} buttonStyle="plain" disabled={loading}>
-        <HStack spacing={4} contentShape="rect" padding={{ vertical: 4, leading: 8 }}>
-          <Caption>{loading ? "···" : "—"}</Caption>
-          {loading ? null : <Image systemName="arrow.clockwise" font={9} fontWeight="bold" foregroundStyle="tertiaryLabel" />}
-        </HStack>
+        <PlateCornerLabel title={loading ? "···" : "—"} systemImage={loading ? undefined : "arrow.clockwise"} />
       </Button>
     )
   }
@@ -253,12 +212,7 @@ function VersionMenu({ source, disabled }: { source: InstallSource, disabled: bo
   return (
     <Menu
       disabled={disabled}
-      label={
-        <HStack spacing={4} contentShape="rect" padding={{ vertical: 4, leading: 8 }}>
-          <Caption color={picked !== undefined ? "label" : "secondaryLabel"}>{label}</Caption>
-          <Image systemName="chevron.down" font={9} fontWeight="bold" foregroundStyle="tertiaryLabel" />
-        </HStack>
-      }
+      label={<PlateCornerLabel title={label} systemImage="chevron.down" strong={picked !== undefined} />}
     >
       <Picker
         key={`${source}|${channel}|${others.length}|${latest?.tag ?? ""}`}
@@ -279,66 +233,24 @@ function VersionMenu({ source, disabled }: { source: InstallSource, disabled: bo
   )
 }
 
-function ImportArtwork({ size }: { size: number }) {
-  return (
-    <ZStack frame={{ width: size, height: size }} clipShape={squircle(size)}>
-      <RoundedRectangle cornerRadius={size * 0.225} style="continuous" fill="secondarySystemFill" />
-      <Image systemName="doc.zipper" font={size * 0.4} fontWeight="regular" foregroundStyle="secondaryLabel" />
-    </ZStack>
-  )
-}
-
-function PlateView({ kind, disabled, onRun }: { kind: Plate, disabled: boolean, onRun: () => void }) {
+function BuildPlate({ source, disabled, onRun }: { source: InstallSource, disabled: boolean, onRun: () => void }) {
   useLiveTick()
-  const look = kind === "import" ? undefined : BUILD_LOOK[kind]
-  const palette = usePalette(look?.tint)
-  const importReady = engine.installSource === "import" && engine.importedFileName !== null
-  const ready = kind !== "import" || importReady
-  const name = kind === "import" ? t("install.import") : buildName(kind)
-  const note = kind === "import"
-    ? (importReady ? engine.importedFileName ?? "" : t("home.plate.import"))
-    : t(BUILD_LOOK[kind].note)
-
-  const act = () => {
-    if (kind === "import" && !importReady) {
-      engine.setInstallSource("import")
-      void importIpa()
-      return
-    }
-    engine.setInstallSource(kind)
+  const look = BUILD_LOOK[source]
+  const palette = usePalette(look.tint)
+  const name: string = buildName(source)
+  const install = (): void => {
+    engine.setInstallSource(source)
     onRun()
   }
-
   return (
-    <VStack
-      alignment="leading"
-      spacing={0}
-      padding={22}
-      frame={{ height: 300 }}
-      background={
-        <RoundedRectangle
-          cornerRadius={30}
-          style="continuous"
-          fill={kind === "import" ? "secondarySystemFill" : palette.fill}
-          opacity={kind === "import" ? 0.6 : 0.1}
-        />
-      }
-      containerRelativeFrame={{ axes: "horizontal", count: 10, span: 9, spacing: 14 }}
-    >
-      <HStack alignment="top">
-        {look !== undefined
-          ? <AppIcon url={look.icon} name={name} size={76} />
-          : importReady && engine.importedIcon !== null
-            ? <AppIcon file={engine.importedIcon} name={engine.importedFileName ?? name} size={76} />
-            : <ImportArtwork size={76} />}
-        <Spacer />
-        {kind === "import" ? null : <VersionMenu source={kind} disabled={disabled} />}
-      </HStack>
-      <Spacer />
-      <Text font={28} fontWeight="bold" kerning={-0.6} lineLimit={2} minScaleFactor={0.7}>{name}</Text>
-      <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={2} truncationMode="middle" padding={{ top: 4, bottom: 18 }}>{note}</Text>
-      <WideButton title={ready ? t("detail.install") : t("home.import.choose")} palette={palette} disabled={disabled} action={act} />
-    </VStack>
+    <Plate
+      palette={palette}
+      artwork={<AppIcon url={look.icon} name={name} size={PLATE_ICON} />}
+      corner={<VersionMenu source={source} disabled={disabled} />}
+      name={name}
+      note={t(look.note)}
+      button={<WideButton title={t("detail.install")} palette={palette} disabled={disabled} action={install} />}
+    />
   )
 }
 
@@ -564,34 +476,18 @@ function InstallOptions({ disabled }: { disabled: boolean }) {
   const custom = engine.customBundleId
   const showMoreMemory = engine.activeCustomCertificate === null
   return (
-    <VStack spacing={0} padding={{ horizontal: MARGIN, top: 28 }}>
-      <Hairline />
-      {showMoreMemory
-        ? (
-          <>
-            <Toggle
-              title={t("install.moreMemory")}
-              value={engine.requestMoreMemory}
-              onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
-              disabled={disabled}
-              font="subheadline"
-              padding={{ vertical: 12 }}
-            />
-            <Hairline />
-          </>
-        )
-        : null}
+    <VStack spacing={0} padding={{ horizontal: MARGIN, top: 22 }}>
       <Toggle
         title={t("install.customBundleId")}
         value={custom !== null}
         onChanged={(on: boolean) => engine.setCustomBundleId(on ? "" : null)}
         disabled={disabled}
         font="subheadline"
-        padding={{ vertical: 12 }}
+        padding={{ vertical: 8 }}
       />
       {custom !== null
         ? (
-          <HStack spacing={12} padding={{ bottom: 12 }}>
+          <HStack spacing={12} padding={{ vertical: 8 }}>
             <Text font="subheadline" foregroundStyle="secondaryLabel">{t("install.customBundleId.label")}</Text>
             <TextField
               title=""
@@ -607,7 +503,18 @@ function InstallOptions({ disabled }: { disabled: boolean }) {
           </HStack>
         )
         : null}
-      <Hairline />
+      {showMoreMemory
+        ? (
+          <Toggle
+            title={t("install.moreMemory")}
+            value={engine.requestMoreMemory}
+            onChanged={(on: boolean) => engine.setRequestMoreMemory(on)}
+            disabled={disabled}
+            font="subheadline"
+            padding={{ vertical: 8 }}
+          />
+        )
+        : null}
     </VStack>
   )
 }
@@ -735,7 +642,8 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
           </VStack>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="viewAligned" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
             <HStack spacing={14} scrollTargetLayout>
-              {PLATES.map(kind => <PlateView key={kind} kind={kind} disabled={running} onRun={run} />)}
+              <ImportPlate key="import" disabled={running} onRun={run} />
+              {INSTALL_SOURCES.map(source => <BuildPlate key={source} source={source} disabled={running} onRun={run} />)}
             </HStack>
           </ScrollView>
           <InstallOptions disabled={running} />

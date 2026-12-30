@@ -530,6 +530,21 @@ export class Engine {
     if (previous !== undefined && previous !== ipa.path) FileManager.removeSync(previous)
   }
 
+  get hasImportedIpa(): boolean {
+    return this.importedIpa !== null
+  }
+
+  private discardImportedIpa(): void {
+    const path: string | undefined = this.importedIpa?.path
+    this.importedIpa = null
+    if (path === undefined) return
+    try {
+      if (FileManager.existsSync(path)) FileManager.removeSync(path)
+    } catch (error) {
+      this.sayRaw(error instanceof Error ? error.message : String(error), "warn")
+    }
+  }
+
   private importedName: string | null = null
   private importedIconPath: string | null = null
 
@@ -1801,6 +1816,7 @@ export class Engine {
     const t0 = Date.now()
     try {
       await step.run(ctx)
+      if (id === "install" && ctx.build?.source === "import") this.discardImportedIpa()
       const seconds = ((Date.now() - t0) / 1000).toFixed(1)
       this.setState(id, "done", this.t("log.stepFinishedIn", { title: this.titleOf(step), seconds }))
       this.say("log.stepDone", { title: this.titleOf(step) }, "ok")

@@ -1,4 +1,4 @@
-import { Button, Capsule, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Text, VStack, ZStack, useEffect, useObservable } from "scripting"
+import { Button, Capsule, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Text, VStack, ZStack, useColorScheme, useEffect, useObservable } from "scripting"
 import type { Color } from "scripting"
 
 export const MARGIN = 24
@@ -26,6 +26,11 @@ export function paletteOf(tint: string | undefined, scheme: "light" | "dark"): P
   const light = luminance(tint)
   if (scheme === "dark" ? light < 0.03 : light > 0.75) return NEUTRAL
   return { fill: tint as Color, onFill: light > 0.5 ? "black" : "white", text: tint as Color }
+}
+
+export function usePalette(tint: string | undefined): Palette {
+  const scheme = useColorScheme()
+  return paletteOf(tint, scheme === "dark" ? "dark" : "light")
 }
 
 export function squircle(size: number) {
@@ -164,18 +169,14 @@ function ReadoutValue({ cell, leading }: { cell: ReadoutCell, leading: number })
 
 export function Readout({ cells }: { cells: ReadoutCell[] }) {
   return (
-    <VStack spacing={0}>
-      <Hairline />
-      <HStack alignment="top" spacing={0} padding={{ vertical: 14 }}>
-        {cells.map((cell, index) => (
-          <HStack key={cell.label} spacing={0} frame={{ maxWidth: "infinity" }}>
-            {index > 0 ? <Rectangle fill="separator" frame={{ width: 0.5, height: 34 }} /> : null}
-            <ReadoutValue cell={cell} leading={index > 0 ? 14 : 0} />
-          </HStack>
-        ))}
-      </HStack>
-      <Hairline />
-    </VStack>
+    <HStack alignment="top" spacing={0}>
+      {cells.map((cell, index) => (
+        <HStack key={cell.label} spacing={0} frame={{ maxWidth: "infinity" }}>
+          {index > 0 ? <Rectangle fill="separator" frame={{ width: 0.5, height: 34 }} /> : null}
+          <ReadoutValue cell={cell} leading={index > 0 ? 14 : 0} />
+        </HStack>
+      ))}
+    </HStack>
   )
 }
 
