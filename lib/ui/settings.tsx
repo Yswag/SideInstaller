@@ -81,19 +81,16 @@ function LanguagePage() {
   )
 }
 
-function AccountCard() {
-  const account = engine.savedAccount
-  const activeCustom = engine.activeCustomCertificate
-  const needsSignIn = activeCustom === null && account !== null && engine.accountNeedsSignIn(account)
-  const quota = engine.appIdQuota
-  const used = quota?.used ?? engine.activeAccountAppsCount
-  const limit = quota?.total ?? 3
+function AccountCard({ account, customCert, needsSignIn, used, limit }: {
+  account: string | null
+  customCert: string | null
+  needsSignIn: boolean
+  used: number
+  limit: number
+}) {
+  const title = customCert ?? account ?? t("home.notSignedIn")
 
-  const title = activeCustom !== null
-    ? activeCustom.name
-    : account ?? t("home.notSignedIn")
-
-  const subtitle = activeCustom !== null
+  const subtitle = customCert !== null
     ? t("apps.customCertBadge")
     : account === null
       ? t("settings.account.empty")
@@ -101,13 +98,13 @@ function AccountCard() {
         ? t("settings.account.needsSignIn")
         : `${t("home.cell.appIds")} ${used} / ${limit}`
 
-  const warnSubtitle = needsSignIn || (activeCustom === null && account !== null && used >= limit)
+  const warnSubtitle = needsSignIn || (customCert === null && account !== null && used >= limit)
 
   return (
     <NavigationLink destination={<AccountSettingsPage />}>
       <HStack spacing={14} padding={{ vertical: 4 }}>
         <ZStack frame={{ width: 52, height: 52 }} background={<Circle fill={needsSignIn ? "systemOrange" : "systemBlue"} />}>
-          {activeCustom !== null
+          {customCert !== null
             ? <Image systemName="checkmark.seal.fill" font="title3" foregroundStyle="white" />
             : account !== null
               ? <Text font="title2" fontWeight="semibold" foregroundStyle="white">{account.slice(0, 1).toUpperCase()}</Text>
@@ -141,6 +138,11 @@ export function SettingsPage() {
   const paired = [...(phone === undefined ? [] : [phone]), ...useTvRecords().map(record => record.name)]
   const separator = t("reminder.separator")
 
+  const account = engine.savedAccount
+  const customCert = engine.activeCustomCertificate?.name ?? null
+  const accountNeedsSignIn = customCert === null && account !== null && engine.accountNeedsSignIn(account)
+  const quota = engine.appIdQuota
+
   const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
   const presignedChoice = useObservable<PresignedChoice>(() => loadPresignedChoice())
 
@@ -161,7 +163,13 @@ export function SettingsPage() {
       safeAreaInset={{ bottom: { content: <RunBar /> } }}
     >
       <Section>
-        <AccountCard />
+        <AccountCard
+          account={account}
+          customCert={customCert}
+          needsSignIn={accountNeedsSignIn}
+          used={quota?.used ?? engine.activeAccountAppsCount}
+          limit={quota?.total ?? 3}
+        />
       </Section>
 
       <Section>
