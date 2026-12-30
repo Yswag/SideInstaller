@@ -1,11 +1,13 @@
 import {
-  Button, Circle, HStack, Image, List, NavigationLink, RoundedRectangle, Script, Section, Spacer, Text, VStack, ZStack,
-  type Color, type VirtualNode,
+  Button, Circle, HStack, Image, List, NavigationLink, Picker, RoundedRectangle, Script, Section, Spacer, Text, VStack, ZStack,
+  useObservable, type Color, type VirtualNode,
 } from "scripting"
+import type { RefreshScope } from "../apps"
 import {
   availableLocales, getLocale, getPreference, localeName, setPreference, t,
   type LocaleId, type LocalePreference,
 } from "../i18n"
+import { loadPresignedChoice, savePresignedChoice, type PresignedChoice } from "../presigned"
 import { AccountSettingsPage } from "./account-settings"
 import { certificates, useCertificates } from "./cert-manager"
 import { CertsPage } from "./certs"
@@ -140,6 +142,18 @@ export function SettingsPage() {
   const paired = [...(phone === undefined ? [] : [phone]), ...useTvRecords().map(record => record.name)]
   const separator = t("reminder.separator")
 
+  const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
+  const presignedChoice = useObservable<PresignedChoice>(() => loadPresignedChoice())
+
+  const setPresignedChoice = (next: PresignedChoice): void => {
+    presignedChoice.setValue(next)
+    savePresignedChoice(next)
+  }
+  const setRefreshScope = (next: RefreshScope): void => {
+    refreshScope.setValue(next)
+    engine.setRefreshScope(next)
+  }
+
   return (
     <List
       navigationTitle={t("button.settings")}
@@ -200,6 +214,29 @@ export function SettingsPage() {
           warn={!developerImage.state.ready}
           destination={<DeveloperImagePage />}
         />
+      </Section>
+
+      <Section header={<Text>{t("settings.presigned")}</Text>}>
+        <Picker
+          title={t("settings.presigned.choice")}
+          value={presignedChoice.value}
+          onChanged={(value: unknown) => setPresignedChoice(value === "install" || value === "resign" ? value : "ask")}
+        >
+          <Text tag="ask">{t("settings.presigned.ask")}</Text>
+          <Text tag="install">{t("install.presigned.install")}</Text>
+          <Text tag="resign">{t("install.presigned.resign")}</Text>
+        </Picker>
+      </Section>
+
+      <Section header={<Text>{t("settings.refresh")}</Text>}>
+        <Picker
+          title={t("settings.refresh.scope")}
+          value={refreshScope.value}
+          onChanged={(value: unknown) => setRefreshScope(value === "allAccounts" ? "allAccounts" : "currentAccount")}
+        >
+          <Text tag="currentAccount">{t("settings.refresh.currentAccount")}</Text>
+          <Text tag="allAccounts">{t("settings.refresh.allAccounts")}</Text>
+        </Picker>
       </Section>
 
       <Section

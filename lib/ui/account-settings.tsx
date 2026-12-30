@@ -1,10 +1,8 @@
 import {
-  Button, HStack, Image, List, Picker, ProgressView, Rectangle, Section, Spacer, Text, VStack, ZStack, useObservable,
+  Button, HStack, Image, List, ProgressView, Rectangle, Section, Spacer, Text, VStack, ZStack, useObservable,
 } from "scripting"
-import type { RefreshScope } from "../apps"
 import { CustomCertError, type CustomCertificateRecord } from "../custom-certs"
 import { getLocale, t } from "../i18n"
-import { loadPresignedChoice, savePresignedChoice, type PresignedChoice } from "../presigned"
 import { parsePkcs12, Pkcs12PasswordError, type ParsedPkcs12 } from "../sign"
 import type { Bytes } from "../util"
 import { signInWithAccount, signInWithNewAccount } from "./account-sign-in"
@@ -179,18 +177,6 @@ export function AccountSettingsPage() {
   const activeCustom = engine.activeCustomCertificate
   const locked = engine.isRunning || engine.accountBusy
 
-  const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
-  const presignedChoice = useObservable<PresignedChoice>(() => loadPresignedChoice())
-
-  const setPresignedChoice = (next: PresignedChoice): void => {
-    presignedChoice.setValue(next)
-    savePresignedChoice(next)
-  }
-  const setRefreshScope = (next: RefreshScope): void => {
-    refreshScope.setValue(next)
-    engine.setRefreshScope(next)
-  }
-
   return (
     <List
       navigationTitle={t("settings.account")}
@@ -249,28 +235,6 @@ export function AccountSettingsPage() {
           : <Button title={t("settings.customCert.removeAction")} role="destructive" action={() => { void confirmRemoveCert(activeCustom) }} disabled={locked} />}
       </Section>
 
-      <Section header={<Text>{t("settings.presigned")}</Text>}>
-        <Picker
-          title={t("settings.presigned.choice")}
-          value={presignedChoice.value}
-          onChanged={(value: unknown) => setPresignedChoice(value === "install" || value === "resign" ? value : "ask")}
-        >
-          <Text tag="ask">{t("settings.presigned.ask")}</Text>
-          <Text tag="install">{t("install.presigned.install")}</Text>
-          <Text tag="resign">{t("install.presigned.resign")}</Text>
-        </Picker>
-      </Section>
-
-      <Section header={<Text>{t("settings.refresh")}</Text>}>
-        <Picker
-          title={t("settings.refresh.scope")}
-          value={refreshScope.value}
-          onChanged={(value: unknown) => setRefreshScope(value === "allAccounts" ? "allAccounts" : "currentAccount")}
-        >
-          <Text tag="currentAccount">{t("settings.refresh.currentAccount")}</Text>
-          <Text tag="allAccounts">{t("settings.refresh.allAccounts")}</Text>
-        </Picker>
-      </Section>
     </List>
   )
 }
