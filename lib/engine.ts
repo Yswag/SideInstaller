@@ -482,6 +482,10 @@ export class Engine {
     return this.batch > 0 || this.isRunning
   }
 
+  get inRunAll(): boolean {
+    return this.batch > 0
+  }
+
   // MARK: what to install
 
   get isImportChosen(): boolean {
