@@ -57,7 +57,9 @@ export type { AppGroup, AppId, AppIdListing, CapabilityResult, DeveloperCertific
 
 // --- the signing identity: the key we keep, and the certificate Apple issues for it -------------
 
-export { ensureSigningIdentity, loadOrCreateSigningKey, MACHINE_NAME } from "./identity"
+export {
+  ensureSigningIdentity, isOurCertificate, loadOrCreateSigningKey, MACHINE_NAME, savedSigningKey,
+} from "./identity"
 
 // --- what the sign-in got from Apple, in a file that holds no personal data ---------------------
 

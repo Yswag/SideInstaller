@@ -1,7 +1,7 @@
 // The one Certificates manager the app runs on, and the hook that redraws a page when it changes.
 // A module of its own so the page can reach it without importing the shell.
 import { useEffect, useObservable } from "scripting"
-import { GSA_CLIENT_INFO, GSA_USER_AGENT, fetchUrlBag, type PortalClient } from "../apple"
+import { GSA_CLIENT_INFO, GSA_USER_AGENT, fetchUrlBag, savedSigningKey, type PortalClient } from "../apple"
 import { Certificates } from "../certs"
 import { openSavedSession, provisioningFrom, type LogLevel } from "../engine"
 import { subscribeToLocale, type TranslationKey } from "../i18n"
@@ -45,6 +45,7 @@ export const certificates = new Certificates({
   account: () => engine.savedAccount,
   savedPortal,
   signIn,
+  signingKey: email => savedSigningKey(email),
   say: log,
 })
 
