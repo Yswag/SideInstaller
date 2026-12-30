@@ -192,7 +192,7 @@ export function SourceDraftBody({ draft }: { draft: InstallDraft }) {
   const picked = useObservable<SourceVersion>(() => draft.initial)
   const chosen = picked.value ?? draft.initial
   const multiple = draft.app.versions.length > 1
-  const locked = engine.inRun || engine.accountBusy
+  const locked: boolean = engine.inRun || engine.accountBusy || engine.installBlocked
   const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
   const ink: Color = palette.fill === "label" ? "white" : palette.onFill
 
@@ -273,7 +273,7 @@ export function ImportBody({ active = true }: { active?: boolean }) {
   useLiveTick()
   useIpaImporter()
   const device = useTargetDeviceName()
-  const locked = engine.inRun || engine.accountBusy
+  const locked: boolean = engine.inRun || engine.accountBusy || engine.installBlocked
   const snapshot = useRef({
     ready: ipaImporter.ready,
     download: ipaImporter.download,

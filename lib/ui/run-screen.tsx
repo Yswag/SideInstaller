@@ -232,7 +232,7 @@ function FailedBody({ stopped }: { stopped: StepDefinition }) {
       </HStack>
       <HStack spacing={10}>
         <GlassButton title={t("button.close")} solid wide action={() => runPresenter.close()} />
-        <GlassButton title={t("home.retry")} prominent solid wide accent="systemRed" ink="white" action={() => runPresenter.start()} />
+        <GlassButton title={t("home.retry")} locked={engine.installBlocked} prominent solid wide accent="systemRed" ink="white" action={() => runPresenter.start()} />
       </HStack>
     </VStack>
   )

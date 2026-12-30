@@ -1,6 +1,6 @@
 import { Button, VStack } from "scripting"
 import { t } from "../i18n"
-import { engine } from "./engine"
+import { engine, useLiveTick } from "./engine"
 import { isGone, type InstalledEntry } from "./installed"
 
 async function report(error: unknown): Promise<void> {
@@ -33,6 +33,7 @@ export function refreshEntry({ record, tvUdid }: InstalledEntry): void {
 }
 
 export function InstalledMenu({ entry, canRefresh, uninstalling }: { entry: InstalledEntry, canRefresh: boolean, uninstalling: boolean }) {
+  useLiveTick()
   const { record, tv } = entry
   const gone = isGone(record)
   return (
@@ -40,14 +41,14 @@ export function InstalledMenu({ entry, canRefresh, uninstalling }: { entry: Inst
       {canRefresh
         ? <Button title={t("sources.refresh")} systemImage="arrow.clockwise" action={() => refreshEntry(entry)} />
         : null}
-      {!tv && !gone
+      {!tv && !gone && !uninstalling && engine.canEnableJIT(record.identifier)
         ? <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />
         : null}
       <Button
         title={t("apps.uninstallAction")}
         systemImage="trash"
         role="destructive"
-        disabled={uninstalling}
+        disabled={!engine.canUninstall(entry.tvUdid, record.identifier)}
         action={() => { void askToUninstall(entry) }}
       />
     </VStack>

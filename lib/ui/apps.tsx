@@ -27,7 +27,7 @@ function RecordRow({ entry, owned, showDevice }: { entry: InstalledEntry, owned:
   useLiveTick()
   const { record, tv, device } = entry
   const enabling = !tv && engine.enablingJIT === record.identifier
-  const status = installedStatus(record, jobOf(entry), enabling, engine.uninstallingKey === entry.key)
+  const status = installedStatus(record, jobOf(entry), enabling, engine.isUninstalling(entry.tvUdid, record.identifier))
   const look = lookOf(record.identifier, record.teamId)
   const gone = isGone(record)
   const canRefresh = owned && !gone && !status.busy
@@ -42,7 +42,7 @@ function RecordRow({ entry, owned, showDevice }: { entry: InstalledEntry, owned:
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape="rect"
       opacity={record.deviceState === "missing" ? 0.45 : 1}
-      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.uninstallingKey === entry.key} /> }}
+      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.isUninstalling(entry.tvUdid, record.identifier)} /> }}
     >
       <HStack spacing={12}>
         <AppIcon url={look.url} file={look.file} name={record.name} size={ROW_ICON} saturation={record.deviceState === "missing" ? 0 : 1} />
@@ -185,7 +185,7 @@ export function AppsPage({ zoom }: { zoom?: { id: string, namespace: NamespaceID
           <ToolbarItem placement="topBarTrailing">
             <Button
               action={() => { void engine.checkDeviceRecords() }}
-              disabled={checking || refreshing || engine.isRunning}
+              disabled={checking || refreshing || engine.isRunning || engine.hasUninstalls}
               accessibilityLabel={t("apps.check")}
             >
               {checking

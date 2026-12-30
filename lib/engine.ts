@@ -800,22 +800,53 @@ export class Engine {
     return installedRecords()
   }
 
-  private uninstallTarget: string | null = null
+  private readonly uninstalls: Map<string | null, string> = new Map()
 
-  get uninstallingKey(): string | null {
-    return this.uninstallTarget
+  isUninstalling(device: string | null, identifier: string): boolean {
+    return this.uninstalls.get(device) === identifier
   }
 
-  async uninstallInstalledApp(identifier: string): Promise<void> {
-    const record = this.installedApps.find(candidate => candidate.identifier === identifier)
-    if (record === undefined) return
-    if (this.uninstallTarget !== null || this.isRunning || this.refreshing || this.checkingDevice) {
+  get installBlocked(): boolean {
+    return this.uninstalls.has(this.tvTargetUdid)
+  }
+
+  get hasUninstalls(): boolean {
+    return this.uninstalls.size > 0
+  }
+
+  canUninstall(device: string | null, identifier: string): boolean {
+    return !this.uninstalls.has(device) && !this.checkingDevice
+      && !(this.inRun && this.tvTargetUdid === device)
+      && !(device === null && this.jitTarget === identifier)
+      && !(this.refreshing && this.jobs.some((job: RefreshJob) => job.device === device && job.bundleId === identifier))
+  }
+
+  private async withUninstall(device: string | null, record: Pick<InstalledRecord, "identifier" | "name">, work: () => Promise<void>): Promise<void> {
+    if (!this.canUninstall(device, record.identifier)) {
       this.say("log.busy", undefined, "warn")
       throw new Error(this.t("log.busy"))
     }
-    this.uninstallTarget = `ios:${identifier}`
-    this.notify()
+    this.uninstalls.set(device, record.identifier)
     try {
+      this.notify()
+      await work()
+      this.jobs = this.jobs.filter((job: RefreshJob) => job.device !== device || job.bundleId !== record.identifier)
+      this.say("apps.removed", { name: record.name }, "ok")
+      await this.syncReminders()
+    } catch (error) {
+      const message: string = this.describe(error)
+      this.sayRaw(`${record.name}: ${message}`, "error")
+      throw new Error(message)
+    } finally {
+      this.uninstalls.delete(device)
+      this.notify()
+    }
+  }
+
+  async uninstallInstalledApp(identifier: string): Promise<void> {
+    const record: InstalledRecord | undefined = this.installedApps.find((candidate: InstalledRecord) => candidate.identifier === identifier)
+    if (record === undefined) return
+    await this.withUninstall(null, record, async () => {
       const plan = await deviceLinkPlan(this.context())
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
       try {
@@ -824,30 +855,14 @@ export class Engine {
         await device.close().catch(() => {})
       }
       forgetInstalled(identifier)
-      this.jobs = this.jobs.filter(job => job.device !== null || job.bundleId !== identifier)
-      this.say("apps.removed", { name: record.name }, "ok")
-      await this.syncReminders()
-    } catch (error) {
-      const message = this.describe(error)
-      this.sayRaw(`${record.name}: ${message}`, "error")
-      throw new Error(message)
-    } finally {
-      this.uninstallTarget = null
-      this.notify()
-    }
+    })
   }
 
   async uninstallTvApp(tvUdid: string, identifier: string): Promise<void> {
     const store = new TvInstalledStore()
     const record = store.list(tvUdid).find(candidate => candidate.identifier === identifier)
     if (record === undefined) return
-    if (this.uninstallTarget !== null || this.isRunning || this.refreshing || this.checkingDevice) {
-      this.say("log.busy", undefined, "warn")
-      throw new Error(this.t("log.busy"))
-    }
-    this.uninstallTarget = `tv:${tvUdid}:${identifier}`
-    this.notify()
-    try {
+    await this.withUninstall(tvUdid, record, async () => {
       const tv = new TvRecordStore().get(tvUdid)
       if (tv === null) throw new StepError("install.tvNotPaired", { udid: tvUdid })
       const session = await openTvFor(tv, this.context())
@@ -857,21 +872,11 @@ export class Engine {
         await session.close().catch(() => {})
       }
       store.forget(tvUdid, identifier)
-      this.jobs = this.jobs.filter(job => !(job.device === tvUdid && job.bundleId === identifier))
-      this.say("apps.removed", { name: record.name }, "ok")
-      await this.syncReminders()
-    } catch (error) {
-      const message = this.describe(error)
-      this.sayRaw(`${record.name}: ${message}`, "error")
-      throw new Error(message)
-    } finally {
-      this.uninstallTarget = null
-      this.notify()
-    }
+    })
   }
 
-  private forgetMissing(apps: DeviceApp[]): void {
-    const gone = missingRecords(this.installedApps, apps)
+  private forgetMissing(apps: DeviceApp[], records: InstalledRecord[] = this.installedApps): void {
+    const gone = missingRecords(records.filter((record: InstalledRecord) => !this.isUninstalling(null, record.identifier)), apps)
     for (const record of gone) {
       forgetInstalled(record.identifier)
       this.say("apps.forgotten", { name: record.name })
@@ -896,6 +901,10 @@ export class Engine {
     return this.jitFailures.get(identifier) ?? ""
   }
 
+  canEnableJIT(identifier: string): boolean {
+    return this.jitTarget === null && !this.isUninstalling(null, identifier)
+  }
+
   /**
    * Attaches a debugger to an app and answers its requests for executable regions.
    *
@@ -904,7 +913,7 @@ export class Engine {
    */
   async enableJIT(identifier: string): Promise<void> {
     const record = this.installedApps.find(candidate => candidate.identifier === identifier)
-    if (record === undefined || this.jitTarget !== null) return
+    if (record === undefined || !this.canEnableJIT(identifier)) return
 
     this.jitTarget = identifier
     this.jitFailures.delete(identifier)
@@ -914,10 +923,10 @@ export class Engine {
     // Launching the app puts this one in the background, and a background script stops running:
     // the debugger's wait would only resume once the person came back, by which time the app has
     // given up. The request is made while this app is still in front.
-    const { release } = await holdBackground()
-
+    let hold: Awaited<ReturnType<typeof holdBackground>> | undefined
     let device: DeviceLink | null = null
     try {
+      hold = await holdBackground()
       const plan = await deviceLinkPlan(this.context())
       const openLink = () => deviceLinkForPlan(plan, message => this.sayRaw(message))
       device = await openLink()
@@ -972,10 +981,13 @@ export class Engine {
       if (message.includes("mkdir custom mount path")) this.say("apps.ddiMountConflict", { message }, "error")
       else this.say("apps.jitFailed", { name: record.name, message }, "error")
     } finally {
-      if (device !== null) await device.close()
-      await release()
-      this.jitTarget = null
-      this.notify()
+      try {
+        await device?.close().catch(() => {})
+        await hold?.release()
+      } finally {
+        this.jitTarget = null
+        this.notify()
+      }
     }
   }
 
@@ -998,7 +1010,7 @@ export class Engine {
     // A record the device check found gone, or signed by another team, has no app for a new profile
     // to apply to: asking Apple for one would spend a request and change nothing.
     const present = this.installedApps.filter(record =>
-      record.signerKind !== "customCert" && refreshableOnDevice(record.deviceState))
+      !this.isUninstalling(null, record.identifier) && record.signerKind !== "customCert" && refreshableOnDevice(record.deviceState))
     return present.filter(record => this.refreshableAccount(record))
   }
 
@@ -1009,7 +1021,8 @@ export class Engine {
 
   refreshableTvApps(tvUdid?: string): TvInstalledRecord[] {
     return this.installedTvApps.filter(record =>
-      record.signerKind !== "customCert"
+      !this.isUninstalling(record.tvUdid, record.identifier)
+      && record.signerKind !== "customCert"
       && refreshableOnDevice(record.deviceState)
       && (tvUdid === undefined || record.tvUdid === tvUdid)
       && this.refreshableAccount(record))
@@ -1236,8 +1249,9 @@ export class Engine {
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
       try {
         const link = watch.lap()
-        const apps = await this.readApps(device, [...this.installedApps, ...targets].map(record => record.identifier))
-        this.forgetMissing(apps)
+        const records: InstalledRecord[] = this.installedApps.filter((record: InstalledRecord) => !this.isUninstalling(null, record.identifier))
+        const apps: DeviceApp[] = await this.readApps(device, [...records, ...targets].map((record: InstalledRecord) => record.identifier))
+        this.forgetMissing(apps, records)
         this.say("apps.linkTiming", { name: this.pairedDevice?.name ?? "iPhone", link, apps: watch.lap() })
         await this.refreshOn({
           udid: null, name: this.pairedDevice?.name ?? "iPhone", platform: "ios", onlyLocalProfiles: true, apps,
@@ -1430,7 +1444,7 @@ export class Engine {
     const nothing = (key: TranslationKey): DeviceCheckSummary => ({
       ok: false, total: 0, ours: 0, missing: 0, foreign: 0, stale: 0, message: this.t(key),
     })
-    if (this.checkingDevice || this.refreshing || this.isRunning || this.uninstallTarget !== null) {
+    if (this.checkingDevice || this.refreshing || this.isRunning || this.hasUninstalls) {
       this.say("log.busy", undefined, "warn")
       return nothing("log.busy")
     }
@@ -1790,7 +1804,7 @@ export class Engine {
   async runStep(id: StepId, forcePairing = false): Promise<void> {
     const step = this.steps.find(s => s.id === id)
     if (step === undefined) throw new Error(`unknown step ${id}`)
-    if (this.isRunning) {
+    if (this.isRunning || (id === "install" && this.installBlocked)) {
       this.say("log.busy", undefined, "warn")
       return
     }
@@ -1874,6 +1888,10 @@ export class Engine {
 
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
   async runAll(): Promise<void> {
+    if (this.installBlocked) {
+      this.say("log.busy", undefined, "warn")
+      return
+    }
     this.batch += 1
     if (this.batch === 1) this.runCache = new RunCache()
     this.reopenExpiredSignIn()

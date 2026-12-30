@@ -136,7 +136,7 @@ class IpaImporter {
       const { ready } = this
       if (ready === null) return
       const presigned = await askHowToInstall(ready.signature)
-      if (presigned === undefined || engine.inRun || !this.presented) return
+      if (presigned === undefined || engine.inRun || engine.installBlocked || !this.presented) return
       this.give(ready, presigned)
       accepted = true
     })

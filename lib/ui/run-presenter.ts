@@ -40,6 +40,7 @@ class RunPresenter {
   }
 
   start(): void {
+    if (engine.installBlocked) return
     this.pending = null
     if (!engine.inRun) {
       restoreMilestone("installed")
@@ -51,6 +52,7 @@ class RunPresenter {
   }
 
   install(target: SourceTarget): void {
+    if (engine.installBlocked) return
     this.pending = null
     if (!engine.inRun) engine.setSourceTarget(target)
     this.start()

@@ -266,7 +266,7 @@ function InstalledRow({ entry, owned, namespace }: { entry: InstalledEntry, owne
   useLiveTick()
   const { record, tv } = entry
   const look = lookOf(record.identifier, record.teamId)
-  const status = installedStatus(record, jobOf(entry), !tv && engine.enablingJIT === record.identifier, engine.uninstallingKey === entry.key)
+  const status = installedStatus(record, jobOf(entry), !tv && engine.enablingJIT === record.identifier, engine.isUninstalling(entry.tvUdid, record.identifier))
   const jitFailed = !tv && !status.busy && engine.jitFailureOf(record.identifier).length > 0
   const canRefresh = owned && !isGone(record) && !status.busy
   const zoomId = `installed:${entry.key}`
@@ -274,7 +274,7 @@ function InstalledRow({ entry, owned, namespace }: { entry: InstalledEntry, owne
 
   return (
     <VStack
-      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.uninstallingKey === entry.key} /> }}
+      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} uninstalling={engine.isUninstalling(entry.tvUdid, record.identifier)} /> }}
       matchedTransitionSource={{ id: zoomId, namespace }}
     >
       <NavigationLink destination={<AppsPage zoom={{ id: zoomId, namespace }} />}>
@@ -454,7 +454,8 @@ export function HomePage() {
   const alertKey = signInAlert ? "signIn" : pairAlert ? "pair" : "none"
   const glass = liquidGlassAvailable()
   const account = engine.savedAccount
-  const locked = engine.inRun
+  const locked: boolean = engine.inRun
+  const installLocked: boolean = locked || engine.installBlocked
   const refreshing = engine.isRefreshing
 
   return (
@@ -540,14 +541,14 @@ export function HomePage() {
                       symbol="folder.fill"
                       title={t("install.import")}
                       accent="systemBlue"
-                      locked={locked}
+                      locked={installLocked}
                       action={() => { void ipaImporter.pickFile() }}
                     />
                     <ActionTile
                       symbol="link"
                       title={t("home.import.url")}
                       accent="systemIndigo"
-                      locked={locked}
+                      locked={installLocked}
                       action={() => { void ipaImporter.enterAddress() }}
                     />
                   </HStack>
@@ -604,7 +605,7 @@ export function HomePage() {
                           <ExploreCard
                             key={`${match.source.url}|${match.app.id}`}
                             match={match}
-                            locked={locked}
+                            locked={installLocked}
                             namespace={namespace}
                           />
                         ))}

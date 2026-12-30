@@ -238,13 +238,13 @@ export function AppDetail({ app, sourceName, zoom }: {
           palette={palette}
           wash={wash}
           installing={running && engine.sourceTarget?.name === app.name}
-          locked={running}
+          locked={running || engine.installBlocked}
           onInstall={() => runPresenter.prepare(app, latest)}
         />
         <Facts version={latest} />
         <Screenshots app={app} />
         {app.description !== undefined ? <Description text={app.description} palette={palette} /> : null}
-        <OtherVersions app={app} palette={palette} locked={running} onInstall={version => runPresenter.prepare(app, version)} />
+        <OtherVersions app={app} palette={palette} locked={running || engine.installBlocked} onInstall={version => runPresenter.prepare(app, version)} />
       </VStack>
     </ScrollView>
   )
