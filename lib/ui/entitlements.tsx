@@ -1,5 +1,5 @@
 import {
-  Button, HStack, Image, List, NavigationLink, ProgressView, Rectangle, Section, Text, Toolbar, ToolbarItem, VStack,
+  Button, Capsule, HStack, Image, List, Menu, NavigationLink, ProgressView, Section, Text, Toolbar, ToolbarItem, VStack,
   useEffect, useObservable,
 } from "scripting"
 import { t, type TranslationKey } from "../i18n"
@@ -9,7 +9,7 @@ import {
   type AppIdentifier, type Capability, type CapabilityGroup, type CapabilityOutcome, type EntitlementReport,
 } from "../entitlements"
 import type { StepError } from "../engine"
-import { Caption, EDGE, WideButton, type Palette } from "./design"
+import { EDGE, WideButton, type Palette } from "./design"
 import { entitlements, useEntitlements } from "./entitlement-manager"
 import { FailureSection, WorkingRow } from "./list-rows"
 import { RunBar } from "./run-screen"
@@ -101,28 +101,15 @@ function CapabilityRow({ capability, selected, remoteEnabled, outcome, locked, o
       <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect">
         <Image
           systemName={selected ? "checkmark.circle.fill" : "circle"}
-          font="title3"
+          font="body"
           foregroundStyle={selected ? "systemBlue" : "tertiaryLabel"}
         />
-        <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font="body" foregroundStyle="label" multilineTextAlignment="leading">{capability.name}</Text>
-          <Caption verbatim>{capability.id}</Caption>
-        </VStack>
-        {remoteEnabled ? <Image systemName="checkmark.seal" foregroundStyle="systemGreen" /> : null}
-        {outcome !== undefined
-          ? <Image systemName={outcome.ok ? "checkmark.seal.fill" : "xmark.circle.fill"} foregroundStyle={outcome.ok ? "systemGreen" : "systemOrange"} />
-          : null}
+        <Text font="body" foregroundStyle="label" lineLimit={1} truncationMode="middle" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+          {capability.name}
+        </Text>
+        {remoteEnabled ? <Text font="subheadline" foregroundStyle="systemGreen">{t("entitlements.remoteOn")}</Text> : null}
+        {outcome !== undefined && !outcome.ok ? <Image systemName="xmark.circle.fill" foregroundStyle="systemOrange" /> : null}
       </HStack>
-    </Button>
-  )
-}
-
-function Preset({ title, action }: { title: string, action: () => void }) {
-  return (
-    <Button action={action} buttonStyle="plain">
-      <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" padding={{ horizontal: 14, vertical: 7 }} background={<Rectangle fill="tertiarySystemFill" clipShape="capsule" />}>
-        {title}
-      </Text>
     </Button>
   )
 }
@@ -170,16 +157,22 @@ export function EntitlementPicker({ app }: { app: AppIdentifier }) {
       navigationTitle={appDisplayName(app)}
       navigationBarTitleDisplayMode="inline"
       listStyle="insetGroup"
+      toolbar={
+        <Toolbar>
+          <ToolbarItem placement="topBarTrailing">
+            <Menu label={<Image systemName="ellipsis.circle" accessibilityLabel={t("entitlements.presets")} />}>
+              <Button title={t("entitlements.recommended")} action={() => selected.setValue(recommendedCapabilityIds())} />
+              <Button title={t("entitlements.selectAll")} action={() => selected.setValue(allCapabilityIds())} />
+              <Button title={t("entitlements.none")} action={() => selected.setValue(new Set<string>())} />
+            </Menu>
+          </ToolbarItem>
+        </Toolbar>
+      }
       safeAreaInset={{
         bottom: {
           content: (
-            <VStack spacing={0} background={<Rectangle fill="systemGroupedBackground" ignoresSafeArea />}>
-              <VStack spacing={12} padding={{ horizontal: EDGE, vertical: 12 }}>
-                <HStack spacing={8}>
-                  <Preset title={t("entitlements.recommended")} action={() => selected.setValue(recommendedCapabilityIds())} />
-                  <Preset title={t("entitlements.selectAll")} action={() => selected.setValue(allCapabilityIds())} />
-                  <Preset title={t("entitlements.none")} action={() => selected.setValue(new Set<string>())} />
-                </HStack>
+            <VStack spacing={0}>
+              <VStack padding={{ horizontal: EDGE, vertical: 12 }}>
                 <WideButton
                   title={applying ? t("entitlements.applying") : t("entitlements.apply", { count: picked.size })}
                   palette={ACTION}
@@ -199,7 +192,25 @@ export function EntitlementPicker({ app }: { app: AppIdentifier }) {
       {CAPABILITY_GROUPS.map((group, index) => (
         <Section
           key={group}
-          header={<Text>{group === "other" ? `${t(GROUP_TITLE[group])} · ${t("entitlements.beta")}` : t(GROUP_TITLE[group])}</Text>}
+          header={
+            <HStack spacing={6}>
+              <Text>{t(GROUP_TITLE[group])}</Text>
+              {group === "other"
+                ? (
+                  <Text
+                    font="caption2"
+                    fontWeight="semibold"
+                    textCase={null}
+                    foregroundStyle="secondaryLabel"
+                    padding={{ horizontal: 6, vertical: 1 }}
+                    background={<Capsule fill="tertiarySystemFill" />}
+                  >
+                    {t("entitlements.beta")}
+                  </Text>
+                )
+                : null}
+            </HStack>
+          }
           footer={index === CAPABILITY_GROUPS.length - 1 ? <Text>{t("entitlements.apply.note")}</Text> : undefined}
         >
           {capabilitiesIn(group).map(capability => (
