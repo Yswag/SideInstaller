@@ -191,11 +191,12 @@ export function AppleTvPage({ onPaired }: { onPaired: (record: TvRecord) => void
   return <AppleTvList title={t("pairing.segment.appleTv")} onPaired={onPaired} />
 }
 
-export function AppleTvList({ title, switcher, onPaired }: {
-  title: string
-  switcher?: VirtualNode
-  onPaired?: (record: TvRecord) => void
-}) {
+export interface TvSections {
+  sections: VirtualNode
+  sheet: { isPresented: boolean, onChanged: (open: boolean) => void, content: VirtualNode }
+}
+
+export function useTvSections(onPaired?: (record: TvRecord) => void): TvSections {
   const records = useTvRecords()
   const discovered = useObservable<TvCandidate[] | null>(null)
   const scanning = useObservable(false)
@@ -369,87 +370,101 @@ export function AppleTvList({ title, switcher, onPaired }: {
     if (engine.tvTargetUdid === record.udid) engine.setTvTargetUdid(null)
   }
 
+  return {
+    sheet: {
+      isPresented: target !== null || manualShown,
+      onChanged: (open: boolean) => {
+        if (open) return
+        if (target !== null) cancelPin()
+        if (manualShown) closeManual()
+      },
+      content: target !== null
+        ? (
+          <PinSheet
+            name={target.name}
+            code={pinCode.value ?? ""}
+            busy={submitting.value === true}
+            onCode={value => pinCode.setValue(value)}
+            onSubmit={() => { void submitPin() }}
+            onCancel={cancelPin}
+          />
+        )
+        : (
+          <ManualSheet
+            ip={manualIp.value ?? ""}
+            stage={manualStage.value ?? "input"}
+            failure={manualFailure.value ?? ""}
+            progress={manualProgress.value ?? { stage: "mdns", percent: 0 }}
+            onIp={value => manualIp.setValue(value)}
+            onSubmit={() => { void searchManual() }}
+            onCancel={closeManual}
+          />
+        ),
+    },
+    sections: (
+      <>
+        {records.length > 0
+          ? (
+            <Section header={<Text>{t("pairing.appleTv.paired")}</Text>}>
+              {records.map(record => <TvRow key={record.udid} record={record} onRemove={() => { void remove(record) }} />)}
+            </Section>
+          )
+          : null}
+        {needsPairingSteps(records.length, found)
+          ? (
+            <Section>
+              <VStack alignment="leading" padding={{ vertical: 6 }}>
+                <NumberedSteps text={t("pairing.appleTv.steps")} />
+              </VStack>
+            </Section>
+          )
+          : null}
+        <Section>
+          {scanning.value === true
+            ? <WorkingRow title={t("pairing.appleTv.scanning")} />
+            : <Button title={t("pairing.appleTv.scan")} systemImage="magnifyingglass" action={() => { void scan() }} disabled={busy !== null} />}
+          <Button title={t("pairing.appleTv.manual")} systemImage="keyboard" action={openManual} disabled={busy !== null || scanning.value === true} />
+          {failure.value !== undefined && failure.value.length > 0
+            ? <Text font="subheadline" foregroundStyle="systemRed" multilineTextAlignment="leading">{failure.value}</Text>
+            : null}
+          {found !== null && found.length === 0
+            ? <Text foregroundStyle="secondaryLabel">{t("pairing.appleTv.noneFound")}</Text>
+            : null}
+        </Section>
+        {found !== null && found.length > 0
+          ? (
+            <Section>
+              {found.map(candidate => (
+                <CandidateRow
+                  key={candidate.ip}
+                  candidate={candidate}
+                  connecting={busy === candidate.ip}
+                  locked={busy !== null}
+                  onPair={() => { void startPairing(candidate) }}
+                />
+              ))}
+            </Section>
+          )
+          : null}
+      </>
+    ),
+  }
+}
+
+export function AppleTvList({ title, onPaired }: {
+  title: string
+  onPaired?: (record: TvRecord) => void
+}) {
+  const tv = useTvSections(onPaired)
   return (
     <List
       navigationTitle={title}
       navigationBarTitleDisplayMode="inline"
       listStyle="insetGroup"
       safeAreaInset={{ bottom: { content: <RunBar /> } }}
-      sheet={{
-        isPresented: target !== null || manualShown,
-        onChanged: (open: boolean) => {
-          if (open) return
-          if (target !== null) cancelPin()
-          if (manualShown) closeManual()
-        },
-        content: target !== null
-          ? (
-            <PinSheet
-              name={target.name}
-              code={pinCode.value ?? ""}
-              busy={submitting.value === true}
-              onCode={value => pinCode.setValue(value)}
-              onSubmit={() => { void submitPin() }}
-              onCancel={cancelPin}
-            />
-          )
-          : (
-            <ManualSheet
-              ip={manualIp.value ?? ""}
-              stage={manualStage.value ?? "input"}
-              failure={manualFailure.value ?? ""}
-              progress={manualProgress.value ?? { stage: "mdns", percent: 0 }}
-              onIp={value => manualIp.setValue(value)}
-              onSubmit={() => { void searchManual() }}
-              onCancel={closeManual}
-            />
-          ),
-      }}
+      sheet={tv.sheet}
     >
-      {switcher ?? null}
-      {records.length > 0
-        ? (
-          <Section header={<Text>{t("pairing.appleTv.paired")}</Text>}>
-            {records.map(record => <TvRow key={record.udid} record={record} onRemove={() => { void remove(record) }} />)}
-          </Section>
-        )
-        : null}
-      {needsPairingSteps(records.length, found)
-        ? (
-          <Section>
-            <VStack alignment="leading" padding={{ vertical: 6 }}>
-              <NumberedSteps text={t("pairing.appleTv.steps")} />
-            </VStack>
-          </Section>
-        )
-        : null}
-      <Section>
-        {scanning.value === true
-          ? <WorkingRow title={t("pairing.appleTv.scanning")} />
-          : <Button title={t("pairing.appleTv.scan")} systemImage="magnifyingglass" action={() => { void scan() }} disabled={busy !== null} />}
-        <Button title={t("pairing.appleTv.manual")} systemImage="keyboard" action={openManual} disabled={busy !== null || scanning.value === true} />
-        {failure.value !== undefined && failure.value.length > 0
-          ? <Text font="subheadline" foregroundStyle="systemRed" multilineTextAlignment="leading">{failure.value}</Text>
-          : null}
-        {found !== null && found.length === 0
-          ? <Text foregroundStyle="secondaryLabel">{t("pairing.appleTv.noneFound")}</Text>
-          : null}
-      </Section>
-      {found !== null && found.length > 0
-        ? (
-          <Section>
-            {found.map(candidate => (
-              <CandidateRow
-                key={candidate.ip}
-                candidate={candidate}
-                connecting={busy === candidate.ip}
-                locked={busy !== null}
-                onPair={() => { void startPairing(candidate) }}
-              />
-            ))}
-          </Section>
-        )
-        : null}
+      {tv.sections}
     </List>
   )
 }

@@ -3,7 +3,7 @@ import { t } from "../i18n"
 import type { PairingExportFormat } from "../rpp"
 import type { Bytes } from "../util"
 import { engine, useLiveTick } from "./engine"
-import { AppleTvList } from "./apple-tv"
+import { useTvSections } from "./apple-tv"
 import { ValueRow, WorkingRow } from "./list-rows"
 import { RunBar } from "./run-screen"
 
@@ -110,24 +110,32 @@ async function exportClipboard(): Promise<void> {
 export function PairingPage() {
   const segment = useObservable<"local" | "appleTv">("local")
   const current = segment.value === "appleTv" ? "appleTv" : "local"
-  const switcher = (
-    <Section>
-      <Picker
-        title={t("tool.pairing")}
-        value={current}
-        onChanged={(value: unknown) => segment.setValue(value === "appleTv" ? "appleTv" : "local")}
-        pickerStyle="segmented"
-        listRowBackground={<Rectangle fill="clear" />}
-        listRowInsets={0}
-      >
-        <Text tag="local">{t("pairing.segment.local")}</Text>
-        <Text tag="appleTv">{t("pairing.segment.appleTv")}</Text>
-      </Picker>
-    </Section>
+  const tv = useTvSections()
+  const local = useLocalPairingSections()
+  return (
+    <List
+      navigationTitle={t("tool.pairing")}
+      navigationBarTitleDisplayMode="inline"
+      listStyle="insetGroup"
+      safeAreaInset={{ bottom: { content: <RunBar /> } }}
+      sheet={current === "appleTv" ? tv.sheet : undefined}
+    >
+      <Section>
+        <Picker
+          title={t("tool.pairing")}
+          value={current}
+          onChanged={(value: unknown) => segment.setValue(value === "appleTv" ? "appleTv" : "local")}
+          pickerStyle="segmented"
+          listRowBackground={<Rectangle fill="clear" />}
+          listRowInsets={0}
+        >
+          <Text tag="local">{t("pairing.segment.local")}</Text>
+          <Text tag="appleTv">{t("pairing.segment.appleTv")}</Text>
+        </Picker>
+      </Section>
+      {current === "appleTv" ? tv.sections : local}
+    </List>
   )
-  return current === "appleTv"
-    ? <AppleTvList title={t("tool.pairing")} switcher={switcher} />
-    : <LocalPairing switcher={switcher} />
 }
 
 interface PairingAction {
@@ -161,7 +169,7 @@ function pairingActions(lockdown: boolean, exists: boolean): PairingAction[] {
   ]
 }
 
-function LocalPairing({ switcher }: { switcher: VirtualNode }) {
+function useLocalPairingSections(): VirtualNode {
   useLiveTick()
   const pressed = useObservable(false)
   const mode = engine.pairingMode
@@ -184,13 +192,7 @@ function LocalPairing({ switcher }: { switcher: VirtualNode }) {
   }
 
   return (
-    <List
-      navigationTitle={t("tool.pairing")}
-      navigationBarTitleDisplayMode="inline"
-      listStyle="insetGroup"
-      safeAreaInset={{ bottom: { content: <RunBar /> } }}
-    >
-      {switcher}
+    <>
       <Section>
         <ValueRow title={device?.name ?? t("pairing.segment.local")} value={status} warn={!exists} />
         <Picker
@@ -230,6 +232,6 @@ function LocalPairing({ switcher }: { switcher: VirtualNode }) {
           />
         ))}
       </Section>
-    </List>
+    </>
   )
 }
