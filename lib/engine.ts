@@ -82,7 +82,7 @@ import {
 import {
   INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
   getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
-  type InstallSource, type ReleaseCatalog, type ReleaseChannel, type ReleaseVersion,
+  type BuildChoice, type InstallSource, type ReleaseCatalog, type ReleaseChannel, type ReleaseVersion,
 } from "./builds"
 
 export type StepId = string
@@ -163,14 +163,7 @@ export interface SourceTarget {
   sha256?: string
   iconURL?: string
   tint?: string
-}
-
-/** The build the picker settled on. */
-export interface BuildChoice {
-  source: InstallSource
-  channel: ReleaseChannel
-  /** The release picked under Advanced, when one was. */
-  version?: ReleaseVersion
+  build?: BuildChoice
 }
 
 export interface StepDefinition {
@@ -3451,19 +3444,21 @@ export function sourceArchiveName(target: SourceTarget): string {
   return `${target.name}-${target.version}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 96) + ".ipa"
 }
 
+const DEFAULT_BUILD: BuildChoice = { source: "sideStore", channel: "stable" }
+
 export type ArchiveDownload = (url: string, ctx: EngineContext, fileName?: string) => Promise<DownloadedIpa>
 
 export async function acquireArchive(
   ctx: EngineContext,
   download: ArchiveDownload = downloadIpa,
-  chosen: (ctx: EngineContext) => Promise<DownloadedIpa> = fetchChosenBuild,
+  chosen: (ctx: EngineContext, choice: BuildChoice) => Promise<DownloadedIpa> = fetchChosenBuild,
 ): Promise<{ ipa: DownloadedIpa, imported: boolean }> {
   const build = ctx.build
   if (build?.source === "import") {
     if (build.ipa === null) throw new StepError("install.importRequired")
     return { ipa: build.ipa, imported: true }
   }
-  if (build?.source === "source") {
+  if (build?.source === "source" && build.target.build === undefined) {
     const { target } = build
     const ipa = await download(target.url, ctx, sourceArchiveName(target))
     if (target.sha256 !== undefined && fileSha256(ipa.path) !== target.sha256) {
@@ -3473,8 +3468,9 @@ export async function acquireArchive(
     }
     return { ipa, imported: false }
   }
+  const choice: BuildChoice = (build?.source === "source" ? build.target.build : build) ?? DEFAULT_BUILD
   const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
-  return { ipa: override.length > 0 ? await download(override, ctx) : await chosen(ctx), imported: false }
+  return { ipa: override.length > 0 ? await download(override, ctx) : await chosen(ctx, choice), imported: false }
 }
 
 /**
@@ -3483,10 +3479,7 @@ export async function acquireArchive(
  * build: the mirror is accepted only under its own hash, and a workflow that ends without a file is
  * reported as there being nothing to install.
  */
-async function fetchChosenBuild(ctx: EngineContext): Promise<DownloadedIpa> {
-  const choice: BuildChoice = ctx.build !== undefined && "channel" in ctx.build
-    ? ctx.build
-    : { source: "sideStore", channel: "stable" }
+async function fetchChosenBuild(ctx: EngineContext, choice: BuildChoice): Promise<DownloadedIpa> {
   const search = searchFor(choice.source, choice.channel, choice.version, {
     getJson,
     repoGone,

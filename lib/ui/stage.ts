@@ -1,8 +1,7 @@
-import { displayName as buildName, type InstallSource } from "../builds"
+import { BUILD_PROFILES, displayName as buildName } from "../builds"
 import type { StepDefinition } from "../engine"
 import { t, type TranslationKey } from "../i18n"
 import { runFraction } from "../progress"
-import { BUILD_LOOK } from "./app-icons"
 import { engine } from "./engine"
 
 export const STAGE_LABEL: Record<string, TranslationKey> = {
@@ -59,5 +58,5 @@ export function installIdentity(): InstallIdentity {
   if (target !== null) return { name: target.name, iconURL: target.iconURL, tint: target.tint }
   const source = engine.installSource
   if (source === "import") return { name: engine.importedFileName ?? t("install.import"), iconFile: engine.importedIcon }
-  return { name: buildName(source as InstallSource), iconURL: BUILD_LOOK[source].icon, tint: BUILD_LOOK[source].tint }
+  return { name: buildName(source), iconURL: BUILD_PROFILES[source].icon, tint: BUILD_PROFILES[source].tint }
 }

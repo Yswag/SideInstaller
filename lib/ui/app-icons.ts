@@ -1,26 +1,21 @@
-import type { InstallSource } from "../builds"
+import { BUILD_PROFILES, type BuildProfile, type InstallSource } from "../builds"
 import { iconFile } from "../icons"
 import type { TranslationKey } from "../i18n"
 import { sourceLibrary } from "./source-manager"
 
-const SIDESTORE_ICON = "https://sidestore.io/assets/icon.png"
-const LIVECONTAINER_ICON = "https://raw.githubusercontent.com/LiveContainer/LiveContainer/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
-
-export interface BuildLook {
-  icon: string
-  tint: string
+export interface BuildLook extends BuildProfile {
   note: TranslationKey
 }
 
 export const BUILD_LOOK: Record<InstallSource, BuildLook> = {
-  sideStore: { icon: SIDESTORE_ICON, tint: "#8E5CF7", note: "home.plate.sideStore" },
-  liveContainer: { icon: LIVECONTAINER_ICON, tint: "#3A6DF0", note: "home.plate.liveContainer" },
-  liveContainerPlain: { icon: LIVECONTAINER_ICON, tint: "#2F7CF6", note: "home.plate.liveContainerPlain" },
+  sideStore: { ...BUILD_PROFILES.sideStore, note: "home.plate.sideStore" },
+  liveContainer: { ...BUILD_PROFILES.liveContainer, note: "home.plate.liveContainer" },
+  liveContainerPlain: { ...BUILD_PROFILES.liveContainerPlain, note: "home.plate.liveContainerPlain" },
 }
 
-const KNOWN: Record<string, { icon: string, tint: string }> = {
-  "com.SideStore.SideStore": BUILD_LOOK.sideStore,
-  "com.kdt.livecontainer": BUILD_LOOK.liveContainer,
+const KNOWN: Record<string, BuildProfile> = {
+  [BUILD_PROFILES.sideStore.bundleIdentifier]: BUILD_PROFILES.sideStore,
+  [BUILD_PROFILES.liveContainer.bundleIdentifier]: BUILD_PROFILES.liveContainer,
 }
 
 export interface IconLook {
