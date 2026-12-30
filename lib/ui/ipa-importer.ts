@@ -5,11 +5,14 @@ import {
   ArchiveTransferError, addressHost, parseArchiveAddress, startArchiveTransfer,
   type ArchiveProgress, type ArchiveTransfer, type DownloadedArchive,
 } from "../ipa-download"
+import { inspectIpaSignature, loadPresignedChoice, presignedKindFor, type IpaSignature } from "../presigned"
 import { importedArchivePath } from "../util"
+import type { PresignedImport } from "../engine"
 import { engine, useLiveTick } from "./engine"
 
 export interface ReadyIpa extends DownloadedArchive {
   icon: string | null
+  signature: IpaSignature | null
 }
 
 export interface IpaDownload extends ArchiveProgress {
@@ -22,6 +25,28 @@ function messageOf(error: unknown): string {
     if (error.problem === "notArchive") return t("install.importNotArchive")
   }
   return t("install.importFailed", { message: error instanceof Error ? error.message : String(error) })
+}
+
+/** Whether to install it as it is. Undefined when the person backed out. */
+async function askHowToInstall(signature: IpaSignature | null): Promise<PresignedImport | null | undefined> {
+  if (signature === null) return null
+  const kind = presignedKindFor(signature, engine.installDevice)
+  if (kind === null) return null
+  if (kind === "store") {
+    const agreed: boolean = await Dialog.confirm({
+      title: t("install.store.title"), message: t("install.store.message"), confirmLabel: t("install.presigned.install"),
+    })
+    return agreed ? { kind, signature } : undefined
+  }
+  const choice = loadPresignedChoice()
+  if (choice !== "ask") return choice === "install" ? { kind, signature } : null
+  const picked = await Dialog.actionSheet({
+    title: t("install.presigned.title"),
+    message: t("install.presigned.message", { date: signature.profile?.expirationDate?.toLocaleDateString() ?? "?" }),
+    actions: [{ label: t("install.presigned.install") }, { label: t("install.presigned.resign") }],
+  })
+  if (picked === 0) return { kind, signature }
+  return picked === 1 ? null : undefined
 }
 
 class IpaImporter {
@@ -88,13 +113,23 @@ class IpaImporter {
     this.transfer?.cancel()
   }
 
-  handOver(): boolean {
-    if (this.ready === null) return false
-    const { path, bytes, name, icon } = this.ready
+  async handOver(): Promise<boolean> {
+    let accepted = false
+    await this.exclusively(async () => {
+      const { ready } = this
+      if (ready === null) return
+      const presigned = await askHowToInstall(ready.signature)
+      if (presigned === undefined || engine.inRun) return
+      this.give(ready, presigned)
+      accepted = true
+    })
+    return accepted
+  }
+
+  private give({ path, bytes, name, icon }: ReadyIpa, presigned: PresignedImport | null): void {
     engine.setInstallSource("import")
-    engine.setImportedIpa({ path, bytes }, name, icon)
+    engine.setImportedIpa({ path, bytes }, name, icon, presigned)
     this.handedOver = true
-    return true
   }
 
   subscribe(listener: () => void): () => void {
@@ -104,8 +139,9 @@ class IpaImporter {
 
   private async accept(archive: DownloadedArchive): Promise<void> {
     const icon: string | null = (await extractIpaIcon(archive.path))?.path ?? null
+    const signature: IpaSignature | null = await inspectIpaSignature(archive.path)
     const previous: ReadyIpa | null = this.chosen
-    this.chosen = { ...archive, icon }
+    this.chosen = { ...archive, icon, signature }
     if (previous !== null && !this.handedOver && FileManager.existsSync(previous.path)) FileManager.removeSync(previous.path)
     this.handedOver = false
     this.notify()

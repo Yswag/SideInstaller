@@ -15,6 +15,7 @@ import { parsePkcs12, Pkcs12PasswordError, type ParsedPkcs12 } from "../sign"
 import { startReflector, stopReflector } from "../reflector"
 import { startPythonHost } from "../pyhost"
 import type { RefreshScope } from "../apps"
+import { loadPresignedChoice, savePresignedChoice, type PresignedChoice } from "../presigned"
 import type { Bytes } from "../util"
 import { signInWithAccount, signInWithNewAccount } from "./account-sign-in"
 import { Caption } from "./design"
@@ -192,7 +193,12 @@ export function SettingsPage() {
     void startReflector().catch(() => {})
   }
   const refreshScope = useObservable<RefreshScope>(() => engine.refreshScope)
+  const presignedChoice = useObservable<PresignedChoice>(() => loadPresignedChoice())
 
+  const setPresignedChoice = (next: PresignedChoice) => {
+    presignedChoice.setValue(next)
+    savePresignedChoice(next)
+  }
   const setRefreshScope = (next: RefreshScope) => {
     refreshScope.setValue(next)
     engine.setRefreshScope(next)
@@ -295,6 +301,18 @@ export function SettingsPage() {
           {activeCustom === null
             ? null
             : <Button title={t("settings.customCert.removeAction")} role="destructive" action={() => { void confirmRemoveCert(activeCustom) }} disabled={locked} />}
+        </Section>
+
+        <Section header={<Text>{t("settings.presigned")}</Text>}>
+          <Picker
+            title={t("settings.presigned.choice")}
+            value={presignedChoice.value}
+            onChanged={(value: unknown) => setPresignedChoice(value === "install" || value === "resign" ? value : "ask")}
+          >
+            <Text tag="ask">{t("settings.presigned.ask")}</Text>
+            <Text tag="install">{t("install.presigned.install")}</Text>
+            <Text tag="resign">{t("install.presigned.resign")}</Text>
+          </Picker>
         </Section>
 
         <Section header={<Text>{t("settings.refresh")}</Text>}>

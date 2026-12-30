@@ -48,11 +48,11 @@ import {
 } from "./apps"
 import {
   InstallationProxy, InstallUnconfirmedError, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
-  openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
+  openBundleUploader, openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
-  TvInstalledStore, TvLinkCancelledError, TvRecordStore, TvRefusedError, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession,
+  TvInstalledStore, TvLinkCancelledError, TvRecordStore, TvRefusedError, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession, openTvUploader,
   preflightTvInstall, readTvApps, readTvFacts, tvRecordOfInstall, uninstallFromTv,
   type TvInstalledRecord, type TvRecord, type TvSession,
 } from "./atv"
@@ -72,6 +72,7 @@ import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { extractIpaIcon, placeholderIcon } from "./icons"
 import { RunCache } from "./run-cache"
+import { installPresigned, isEncryptedIpa, presignedKindFor, type IpaSignature, type PresignedDevice, type PresignedKind } from "./presigned"
 import { deliverApp, prepareBundle, type DeliveryKind, type DeliveryRetry, type PreparedBundle } from "./install"
 import {
   asDict, archivePath, holdBackground, isValidBundleIdentifier, parsePlist, readIpaManifest, readUnpackedManifest,
@@ -143,9 +144,16 @@ export interface EngineContext {
   /** The Apple TV to target, by its pairing record's UDID. Absent means this iPhone. */
   tvUdid?: string
   customBundleId?: string
+  /** The imported IPA goes on the device as it is, under the signature it came with. */
+  presigned?: PresignedImport
   requestMoreMemory?: boolean
   progress?: (update: StepProgress | null) => void
   cache?: RunCache
+}
+
+export interface PresignedImport {
+  kind: PresignedKind
+  signature: IpaSignature
 }
 
 export interface SourceTarget {
@@ -401,6 +409,7 @@ export class Engine {
   private selectionLoaded = false
   private source: InstallSource | "import" = "sideStore"
   private importedIpa: DownloadedIpa | null = null
+  private presignedImport: PresignedImport | null = null
   private target: SourceTarget | null = null
   private channel: ReleaseChannel = "stable"
   private loadingCatalog: InstallSource | null = null
@@ -419,8 +428,11 @@ export class Engine {
   }
 
   get steps(): StepDefinition[] {
-    if (this.tvTargetUdid === null) return this.allSteps
-    return this.allSteps.filter(step => step.id !== "reflection" && step.id !== "pair")
+    const unneeded = new Set<StepId>([
+      ...(this.tvTargetUdid === null ? [] : ["reflection", "pair"]),
+      ...(this.presigned === null ? [] : ["signin", "identity"]),
+    ])
+    return unneeded.size === 0 ? this.allSteps : this.allSteps.filter(step => !unneeded.has(step.id))
   }
 
   // MARK: observation
@@ -559,9 +571,21 @@ export class Engine {
     return this.source === "import" ? this.importedIconPath : null
   }
 
-  setImportedIpa(ipa: DownloadedIpa, name: string, iconPath: string | null = null) {
+  /** Set while the imported IPA is the one to install and is to go on as it is. */
+  get presigned(): PresignedImport | null {
+    return this.presignedImport !== null && this.target === null && this.installSource === "import" ? this.presignedImport : null
+  }
+
+  /** The device an install would go to, as far as this app knows it before connecting. */
+  get installDevice(): PresignedDevice {
+    const tv = this.tvTargetUdid
+    return tv !== null ? { udid: tv, platform: "tvOS" } : { udid: this.pairedDevice?.udid ?? "", platform: "iOS" }
+  }
+
+  setImportedIpa(ipa: DownloadedIpa, name: string, iconPath: string | null = null, presigned: PresignedImport | null = null) {
     const previous = this.importedIpa?.path
     this.importedIpa = ipa
+    this.presignedImport = presigned
     this.importedName = name
     this.importedIconPath = iconPath
     if (this.stateOf("install") !== "pending") this.reset("install")
@@ -1901,6 +1925,7 @@ export class Engine {
       forcePairing,
       requestMoreMemory: this.requestMoreMemory,
       customBundleId: this.customBundleId ?? undefined,
+      presigned: this.presigned ?? undefined,
       tvUdid: this.tvTargetUdid ?? undefined,
       cache: this.runCache ?? new RunCache(),
       ...(step === null ? {} : { progress: (update: StepProgress | null) => this.setProgress(step, update) }),
@@ -1961,7 +1986,7 @@ export class Engine {
         }
       }
       this.say("log.allDone", undefined, "ok")
-      if (this.stateOf("install") === "done" && this.customBundleId !== null) {
+      if (this.stateOf("install") === "done" && this.presigned === null && this.customBundleId !== null) {
         Storage.remove(CUSTOM_BUNDLE_KEY)
         this.notify()
       }
@@ -3729,25 +3754,113 @@ function installOutcomeError(error: unknown): unknown {
   return error instanceof InstallUnconfirmedError ? new StepError("install.unanswered") : error
 }
 
+interface InstallDevicePlan {
+  /** Null for an Apple TV, which is reached through its own session. */
+  plan: DeviceLinkPlan | null
+  directRecord: LockdownRecord | null
+  deviceTarget: DeviceTarget
+}
+
+/**
+ * What the steps before this one left behind. Each of these is a fact the person can go and fix.
+ * The reflection is re-checked rather than trusted: it is the one of these that can stop being
+ * true on its own, and `Connection refused` at the device link is what that looks like.
+ */
+async function planInstallDevice(ctx: EngineContext): Promise<InstallDevicePlan> {
+  const tvRequested = (ctx.tvUdid ?? "").trim().length > 0
+  const plan = tvRequested ? null : await deviceLinkPlan(ctx)
+  if (plan !== null && plan.kind === "rp") {
+    // The device's pairing listener exists only on its Wi-Fi interface. Without Wi-Fi the download
+    // and the signature would be spent before anything could reach the device.
+    const link = await reflectionSnapshot()
+    if (link.state === "noService" && link.wifi === false) throw new StepError("install.needsWifi")
+  }
+  const directRecord = plan !== null && plan.kind === "lockdown" ? plan.record : null
+  return { plan, directRecord, deviceTarget: resolveDeviceTarget(ctx, directRecord) }
+}
+
+function openInstallLink(ctx: EngineContext, plan: DeviceLinkPlan | null, target: DeviceTarget): Promise<InstallLink> {
+  if (plan !== null && plan.kind === "rp") ctx.say("install.connecting", { address: plan.address })
+  else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
+  else ctx.say("install.connectingTv", { name: target.name })
+  return target.tv !== null
+    ? openTvForInstall(target.tv, ctx).then(session => ({ kind: "appleTv" as const, session }))
+    : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
+}
+
+/** Installs an imported IPA under the signature it came with: no account, no App ID, no record to refresh. */
+async function runPresignedInstall(ctx: EngineContext, tracker: InstallTracker, { kind, signature }: PresignedImport): Promise<void> {
+  const { plan, deviceTarget } = await planInstallDevice(ctx)
+  tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
+  tracker.report()
+
+  const { ipa } = await acquireArchive(ctx)
+  if (!FileManager.existsSync(ipa.path)) throw new StepError("install.ipaMissing", { path: ipa.path })
+  const app = appInfoFrom(signature.manifest)
+  requireIpaPlatform(app, deviceTarget.platform)
+  if (presignedKindFor(signature, deviceTarget) !== kind) throw new StepError("install.presigned.otherDevice")
+  if (kind === "store" && signature.sinf === null) throw new StepError("install.store.noLicense")
+  ctx.say(kind === "store" ? "install.store.using" : "install.presigned.using", { name: app.name, version: app.version })
+
+  const opened = await openInstallLink(ctx, plan, deviceTarget)
+  try {
+    const device: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
+    const claimed = signature.applicationIdentifier
+    const replaces = claimed !== null && await mustReplace(ctx, device, app, async () => claimed)
+
+    const meter = new RateMeter()
+    let sent = 0
+    tracker.timeline.enter("transfer")
+    tracker.report = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), null, sent, ipa.bytes, meter, ctx.t))
+    tracker.report()
+    let devicePercent = 0
+    const reportDevice = () => ctx.progress?.({
+      phase: "device", fraction: tracker.timeline.fraction(), key: "install.phase.device", params: { percent: devicePercent },
+    })
+
+    await installPresigned({
+      open: serviceName => device.open(serviceName),
+      openUploader: () => opened.kind === "iphone" ? openBundleUploader(opened.link, "signet-presigned") : openTvUploader(opened.session),
+    }, ipa.path, kind, signature, {
+      onUpload: (bytes, total) => {
+        sent = bytes
+        meter.sample(bytes)
+        tracker.timeline.measure(total > 0 ? bytes / total : 0)
+        tracker.report()
+      },
+      beforeInstall: async () => {
+        if (replaces) await removeInstalled(ctx, device, app)
+      },
+      onInstall: progress => {
+        devicePercent = progress.percent ?? devicePercent
+        tracker.timeline.enter("device")
+        tracker.timeline.measure(progress.percent === null ? null : progress.percent / 100)
+        tracker.report = reportDevice
+        reportDevice()
+        ctx.say("install.progress", { percent: devicePercent, phase: progress.status })
+      },
+    }).catch((error: unknown) => { throw installOutcomeError(error) })
+  } finally {
+    if (opened.kind === "iphone") await opened.link.close()
+    else await opened.session.close()
+  }
+
+  const trust = signature.profile === null ? "none" : installTrustOf(signature.profile, true, deviceTarget.platform)
+  Storage.set("install.name", app.name)
+  Storage.set("install.version", app.version)
+  Storage.set("install.trust", trust)
+  Storage.remove(CERTIFICATE_KEY)
+  ctx.say("install.done", { name: app.name, version: app.version }, "ok")
+  if (trust === "developer") ctx.say("install.trustDeveloper", { name: app.name }, "warn")
+}
+
 async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
     const customInput = ctx.customBundleId
     const customIdentifier = customInput === undefined ? undefined : customInput.trim()
     if (customIdentifier !== undefined && !isValidBundleIdentifier(customIdentifier)) {
       throw new StepError("install.customIdInvalid", { id: customIdentifier })
     }
-    // What the steps before this one left behind. Each of these is a fact the person can go and fix.
-    // The reflection is re-checked rather than trusted: it is the one of these that can stop being
-    // true on its own, and `Connection refused` at the device link is what that looks like.
-    const tvRequested = (ctx.tvUdid ?? "").trim().length > 0
-    const plan = tvRequested ? null : await deviceLinkPlan(ctx)
-    if (plan !== null && plan.kind === "rp") {
-      // The device's pairing listener exists only on its Wi-Fi interface. Without Wi-Fi the download
-      // and the signature below would be spent before anything could reach the device.
-      const link = await reflectionSnapshot()
-      if (link.state === "noService" && link.wifi === false) throw new StepError("install.needsWifi")
-    }
-    const directRecord = plan !== null && plan.kind === "lockdown" ? plan.record : null
-    const deviceTarget = resolveDeviceTarget(ctx, directRecord)
+    const { plan, directRecord, deviceTarget } = await planInstallDevice(ctx)
     const udid = deviceTarget.udid
     const deviceName = deviceTarget.name
     const platform = deviceTarget.platform
@@ -3777,18 +3890,15 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const manifest = await readIpaManifest(ipaPath)
     const early = manifest === null ? null : appInfoFrom(manifest)
     if (early !== null) requireIpaPlatform(early, platform)
+    // An App ID spent on an encrypted executable buys an app that cannot launch.
+    if (await isEncryptedIpa(ipaPath)) throw new StepError("install.encrypted")
 
     // 2. read what needs signing out of the archive, open the device link, and start on the portal,
     // all at once: the portal needs only what the archive calls itself, the device link needs nothing
     // from either, and what signing leaves alone goes up as soon as the device link is there.
     ctx.say("install.unpacking", { path: ipaPath })
     const preparing = prepareBundle(ipaPath, unpackDirectory(), tvRecord !== null ? "tree" : "archive")
-    if (plan !== null && plan.kind === "rp") ctx.say("install.connecting", { address: plan.address })
-    else if (plan !== null) ctx.say("install.connectingDirect", { name: plan.label })
-    else ctx.say("install.connectingTv", { name: deviceName })
-    const linking: Promise<InstallLink> = tvRecord !== null
-      ? openTvForInstall(tvRecord, ctx).then(session => ({ kind: "appleTv" as const, session }))
-      : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
+    const linking = openInstallLink(ctx, plan, deviceTarget)
     const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform, customIdentifier })
     const provisionCustom = async (app: AppInfo) => {
       requireProfilePlatform(customBundle!.profile, platform)
@@ -4095,7 +4205,7 @@ export const installStep: StepDefinition = {
     const tracker: InstallTracker = { timeline: new InstallTimeline(), report: () => {} }
     const ticker = setInterval(() => tracker.report(), INSTALL_TICK_MS)
     try {
-      await runInstall(ctx, tracker)
+      await (ctx.presigned === undefined ? runInstall(ctx, tracker) : runPresignedInstall(ctx, tracker, ctx.presigned))
     } finally {
       clearInterval(ticker)
       await release()

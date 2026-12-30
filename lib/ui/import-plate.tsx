@@ -49,7 +49,7 @@ export function ImportPlate({ disabled, onRun }: { disabled: boolean, onRun: () 
 
   const act = (): void => {
     if (ready === null) void ipaImporter.pickFile()
-    else if (ipaImporter.handOver()) onRun()
+    else void ipaImporter.handOver().then(accepted => { if (accepted) onRun() })
   }
 
   return (
