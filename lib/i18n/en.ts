@@ -39,24 +39,6 @@ export const en = {
   "settings.customCert.warnUdid": "Imported, but this device's UDID is not in the profile.",
   "settings.customCert.enterprise": "Enterprise",
 
-  "settings.connection": "Device Connection",
-  "settings.connection.source": "VPN Mode",
-  "settings.connection.builtIn": "Built-in VPN",
-  "settings.connection.proxyApp": "Proxy App",
-  "settings.connection.note":
-    "iOS allows only one active VPN at a time. Choose Proxy App if you use another VPN tool.",
-  "settings.connection.host": "Device Address",
-  "settings.connection.reflector": "WireGuard Reflector (Beta)",
-  "settings.connection.reflectorNote":
-    "Export the config to a WireGuard client and connect. Turn off any other VPN first. Device address: {address}.",
-  "settings.connection.reflectorExport": "Export WireGuard Config",
-  "settings.connection.reflectorStatus": "Check Status",
-  "settings.connection.reflectorIdle": "Reflector is not running. Connect WireGuard first.",
-  "settings.connection.reflectorStats":
-    "Handshakes: {handshakes} · RX: {received} · TX: {sent} · Error: {problem}",
-  "settings.connection.reflectorFailed": "Export failed: {message}",
-  "settings.connection.hostNote": "Default is {default}. Change only if your proxy uses a different address.",
-
   "settings.machine": "Sign-In Identity",
   "settings.machine.device": "Device",
   "settings.machine.custom": "Custom",
@@ -122,9 +104,6 @@ export const en = {
   "reflection.ownVpnUp": "Built-in VPN is still active and may block the proxy app.",
   "reflection.intentFailed": "Failed to toggle LocalDevVPN: {message}",
   "reflection.proxyAt": "Using proxy app at {host}",
-  "reflection.reflectorAt": "WireGuard connected: {host} (client {client})",
-  "reflection.reflectorWaiting": "Waiting for WireGuard client…",
-  "reflection.reflectorNoClient": "WireGuard client didn't connect within {seconds}s. Check that the tunnel is on.",
   "reflection.directWifi": "Direct connection (Wi-Fi)",
   "reflection.directHotspot": "Direct connection (Personal Hotspot)",
   "reflection.directOther": "Direct connection",
@@ -646,7 +625,6 @@ export const en = {
   "home.installed": "Installed",
   "home.signInExpired": "Sign-In Expired",
   "home.link.active": "VPN",
-  "home.link.connecting": "Connecting",
   "home.link.noService": "No Service",
   "home.link.off": "VPN Off",
   "home.link.unknown": "Unknown",

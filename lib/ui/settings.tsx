@@ -11,7 +11,6 @@ import { loadPresignedChoice, savePresignedChoice, type PresignedChoice } from "
 import { AccountSettingsPage } from "./account-settings"
 import { certificates, useCertificates } from "./cert-manager"
 import { CertsPage } from "./certs"
-import { ConnectionSettingsPage, connectionModeLabel } from "./connection-settings"
 import { DeveloperImagePage } from "./ddi"
 import { developerImage, megabytes, useDeveloperImage } from "./ddi-manager"
 import { Caption } from "./design"
@@ -180,13 +179,6 @@ export function SettingsPage() {
           value={paired.length > 0 ? paired.join(separator) : t("tool.status.notPaired")}
           warn={paired.length === 0}
           destination={<PairingPage />}
-        />
-        <SettingRow
-          symbol="network"
-          tone="systemIndigo"
-          title={t("settings.connection")}
-          value={connectionModeLabel()}
-          destination={<ConnectionSettingsPage />}
         />
       </Section>
 

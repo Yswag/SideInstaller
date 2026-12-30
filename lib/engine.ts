@@ -66,7 +66,6 @@ import {
   clearLockdownRecord, directReachability, exportLockdownRecord, loadLockdownRecord, lockdownRecordXml, saveLockdownRecord,
   type DirectInterface, type DirectReachability, type LockdownExportFormat, type LockdownRecord,
 } from "./direct"
-import { awaitReflectorClient, reflectorStatus, startReflector, type ReflectorStatus } from "./reflector"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
@@ -2345,23 +2344,15 @@ async function awaitReflection(ctx: EngineContext, intervalMs = 1500): Promise<s
   return null
 }
 
-const BACKGROUND_REFLECTOR_CLIENT_WAIT_MS = 5_000
-
 /**
  * The address the device is reachable at right now, without bringing up a VPN.
  *
  * A run started by a Shortcut has nobody in front of the app to answer for a VPN, so it uses this:
  * whatever is live is used, and an empty answer means the run fails with a message instead of
- * starting a tunnel behind a shortcut. The built-in reflector is only a socket in this app, so it is
- * started here like everywhere else.
+ * starting a tunnel behind a shortcut.
  */
 export async function liveReflectionAddress(): Promise<string> {
   const connection = effectiveConnection()
-  if (connection.reflector === true) {
-    await startReflector()
-    await awaitReflectorClient(BACKGROUND_REFLECTOR_CLIENT_WAIT_MS)
-    return connection.host
-  }
   if (connection.source === "proxyApp") return connection.host
   const local = await readLocalDevState()
   return local === null ? "" : reflectedAddressOf(local)
@@ -2376,25 +2367,10 @@ export async function liveReflectionAddress(): Promise<string> {
  * the cheapest thing to check first. With a proxy tool the address is simply the one the setting
  * names — its reflection is not this app's to read.
  */
-const REFLECTOR_CLIENT_WAIT_MS = 30_000
-
-async function reflectorClientReady(ctx: EngineContext): Promise<void> {
-  if (await awaitReflectorClient(0)) return
-  ctx.say("reflection.reflectorWaiting")
-  if (!(await awaitReflectorClient(REFLECTOR_CLIENT_WAIT_MS))) {
-    ctx.say("reflection.reflectorNoClient", { seconds: REFLECTOR_CLIENT_WAIT_MS / 1000 }, "warn")
-  }
-}
-
 export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500): Promise<string> {
   // With a proxy tool there is nothing for us to bring up: the tool owns the one VPN slot iOS
   // allows, and the address is the one it reflects, which is why it is written down.
   const connection = effectiveConnection()
-  if (connection.reflector === true) {
-    await startReflector()
-    await reflectorClientReady(ctx)
-    return connection.host
-  }
   if (connection.source === "proxyApp") return connection.host
   const vpn: any = (globalThis as any).VPN
 
@@ -2493,11 +2469,8 @@ export function deviceLinkForPlan(plan: DeviceLinkPlan, onStep: (message: string
  *
  * `noService` is the one worth keeping apart from `off`: the packets came back but nothing was
  * listening, which is the reflection working and the device's remote-pairing port not.
- * `connecting` is the built-in reflector freshly started and its client not yet back: after the
- * process was reclaimed the client keeps sending on a session nobody remembers, and only its own
- * rekey brings it back.
  */
-export type ReflectionState = "active" | "connecting" | "noService" | "off" | "unknown"
+export type ReflectionState = "active" | "noService" | "off" | "unknown"
 
 /** How long the address may take to answer before it counts as not answering. */
 const PROBE_TIMEOUT_MS = 1500
@@ -2509,14 +2482,6 @@ const PROBE_TIMEOUT_MS = 1500
 export function reflectionStateOf(probe: TcpProbe): ReflectionState {
   if (probe.open) return "active"
   return probe.code === "ECONNREFUSED" ? "noService" : "off"
-}
-
-/** Past this a reflector nobody has shaken hands with is not waiting for a client that is coming. */
-export const REFLECTOR_HANDSHAKE_GRACE_MS = 30_000
-
-export function reflectorLinkStateOf(probed: ReflectionState, reflector: ReflectorStatus | null): ReflectionState {
-  if (probed !== "off" || reflector === null) return probed
-  return reflector.handshakes === 0 && reflector.sinceStartMs < REFLECTOR_HANDSHAKE_GRACE_MS ? "connecting" : "off"
 }
 
 /**
@@ -2531,17 +2496,6 @@ export async function reflectionState(port = REMOTED_PORT): Promise<ReflectionSt
     return (await directReachability(loadLockdownRecord())).state
   }
   let address = connection.host
-
-  if (connection.reflector === true) {
-    try {
-      await startReflector()
-    } catch {
-      return "unknown"
-    }
-    const probed = reflectionStateOf(await probeTcp(address, port, PROBE_TIMEOUT_MS))
-    if (probed !== "off") return probed
-    return reflectorLinkStateOf(probed, await reflectorStatus().catch(() => null))
-  }
 
   if (connection.source === "builtIn") {
     const vpn: any = (globalThis as any).VPN
@@ -2628,12 +2582,6 @@ export const reflectionStep: StepDefinition = {
       if (missing.length > 0) throw new StepError("reflection.permission", { list: missing.join(", ") })
     }
 
-    if (connection.reflector === true) {
-      const started = await startReflector()
-      ctx.say("reflection.reflectorAt", { host: started.serverAddress, client: started.clientAddress })
-      await reflectorClientReady(ctx)
-      return
-    }
     if (connection.source === "proxyApp") {
       // Nothing here may touch a VPN: the proxy tool holds the one iOS allows. The state below is
       // read for a warning and for the switch, and neither is worth failing the gate over.

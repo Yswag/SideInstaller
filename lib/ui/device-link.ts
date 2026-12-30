@@ -38,7 +38,6 @@ export function phoneStatus(link: ReflectionSnapshot): LinkStatus {
   if (link.mode === "lockdown") return directStatus(link)
   switch (link.state) {
     case "active": return { tone: "ready", key: "home.link.active" }
-    case "connecting": return { tone: "pending", key: "home.link.connecting" }
     case "noService": return { tone: "warn", key: "home.link.noService" }
     case "off": return { tone: "down", key: "home.link.off" }
     default: return { tone: "pending", key: "home.link.unknown" }
@@ -91,7 +90,7 @@ export function usePhoneLink(): ReflectionSnapshot {
   useCheck(async () => {
     const next = await reflectionSnapshot()
     if (link.value === undefined || !sameLink(link.value, next)) link.setValue(next)
-  }, () => link.value?.state === "connecting", "phone")
+  }, () => false, "phone")
   return link.value ?? UNKNOWN_LINK
 }
 
