@@ -1,10 +1,10 @@
 import {
-  Button, HStack, Image, LazyVStack, Rectangle, ScrollView, Spacer, Text, VStack, useColorScheme, useState,
-  type Color,
+  Button, HStack, Image, LazyVStack, Rectangle, RoundedRectangle, ScrollView, Spacer, Text, VStack, useColorScheme, useState,
+  type Color, type LinearGradient,
 } from "scripting"
 import { t } from "../i18n"
 import type { SourceApp, SourceVersion } from "../sources"
-import { AppIcon, Caption, EDGE, Hairline, megabytes, paletteOf, shortDate, type Palette } from "./design"
+import { AppIcon, Caption, EDGE, Hairline, megabytes, paletteOf, shortDate, tintWash, type Palette } from "./design"
 import { engine, useLiveTick } from "./engine"
 import { GlassButton } from "./glass"
 import { usePage } from "./paging"
@@ -16,10 +16,11 @@ const VERSIONS_PAGE = 30
 const DESCRIPTION_LINES = 3
 const LINE_UNITS = 38
 
-function Header({ app, sourceName, palette, installing, locked, onInstall }: {
+function Header({ app, sourceName, palette, wash, installing, locked, onInstall }: {
   app: SourceApp
   sourceName: string
   palette: Palette
+  wash: LinearGradient | null
   installing: boolean
   locked: boolean
   onInstall: () => void
@@ -27,10 +28,15 @@ function Header({ app, sourceName, palette, installing, locked, onInstall }: {
   const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
   const ink: Color = palette.fill === "label" ? "white" : palette.onFill
   return (
-    <HStack alignment="top" spacing={18} padding={{ horizontal: EDGE, top: 8, bottom: 26 }}>
+    <HStack
+      alignment="top"
+      spacing={18}
+      padding={{ horizontal: EDGE, top: 8, bottom: 26 }}
+      background={wash !== null ? <Rectangle fill={wash} ignoresSafeArea={{ edges: "top" }} /> : undefined}
+    >
       <AppIcon url={app.iconURL} name={app.name} size={ICON_SIZE} ribbon={app.beta ? "Beta" : undefined} />
       <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", minHeight: ICON_SIZE, alignment: "topLeading" }}>
-        <Text font="title2" fontWeight="bold" kerning={-0.4} lineLimit={2} minScaleFactor={0.85}>{app.name}</Text>
+        <Text font="title2" fontWeight="bold" kerning={-0.5} lineLimit={2} minScaleFactor={0.85}>{app.name}</Text>
         <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>{app.developer.length > 0 ? app.developer : sourceName}</Text>
         <Spacer minLength={8} />
         <GlassButton
@@ -77,8 +83,14 @@ function Facts({ version }: { version: SourceVersion }) {
 function Screenshots({ app }: { app: SourceApp }) {
   if (app.screenshots.length === 0) return null
   return (
-    <ScrollView axes="horizontal" scrollIndicator="hidden" contentMargins={{ edges: "horizontal", insets: EDGE }} padding={{ top: 24 }}>
-      <HStack spacing={12}>
+    <ScrollView
+      axes="horizontal"
+      scrollIndicator="hidden"
+      scrollTargetBehavior="viewAligned"
+      contentMargins={{ edges: "horizontal", insets: EDGE }}
+      padding={{ top: 24 }}
+    >
+      <HStack spacing={12} scrollTargetLayout>
         {app.screenshots.map(shot => {
           const ratio = shot.width !== undefined && shot.height !== undefined ? shot.width / shot.height : 0.4615
           const height = ratio > 1 ? 180 : 330
@@ -92,6 +104,7 @@ function Screenshots({ app }: { app: SourceApp }) {
               scaleToFill
               frame={{ width, height }}
               clipShape={{ type: "rect", cornerRadius: 18, style: "continuous" }}
+              overlay={<RoundedRectangle cornerRadius={18} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.35} />}
             />
           )
         })}
@@ -197,10 +210,16 @@ function OtherVersions({ app, palette, locked, onInstall }: {
   )
 }
 
-export function AppDetail({ app, sourceName }: { app: SourceApp, sourceName: string }) {
+export function AppDetail({ app, sourceName, zoom }: {
+  app: SourceApp
+  sourceName: string
+  zoom?: { id: string, namespace: NamespaceID }
+}) {
   useLiveTick()
   const scheme = useColorScheme()
-  const palette = paletteOf(app.tint, scheme === "dark" ? "dark" : "light")
+  const mode: "light" | "dark" = scheme === "dark" ? "dark" : "light"
+  const palette = paletteOf(app.tint, mode)
+  const wash = tintWash(app.tint, mode, { peak: mode === "dark" ? 0.24 : 0.16, mid: mode === "dark" ? 0.08 : 0.04 })
   const latest = app.versions[0]
   const running = engine.inRun
 
@@ -208,6 +227,7 @@ export function AppDetail({ app, sourceName }: { app: SourceApp, sourceName: str
     <ScrollView
       navigationTitle=""
       navigationBarTitleDisplayMode="inline"
+      navigationTransition={zoom !== undefined ? { type: "zoom", sourceID: zoom.id, namespace: zoom.namespace } : undefined}
       tint={palette.text}
       safeAreaInset={{ bottom: { content: <RunBar /> } }}
     >
@@ -216,6 +236,7 @@ export function AppDetail({ app, sourceName }: { app: SourceApp, sourceName: str
           app={app}
           sourceName={sourceName}
           palette={palette}
+          wash={wash}
           installing={running && engine.sourceTarget?.name === app.name}
           locked={running}
           onInstall={() => runPresenter.prepare(app, latest)}

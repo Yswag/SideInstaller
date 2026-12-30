@@ -15,12 +15,14 @@ const CARD_HIDDEN_OFFSET = 540
 const REVEAL_DELAY_MS = 24
 const UNMOUNT_DELAY_MS = 380
 
-function useCardPresence(showing: boolean): { mounted: boolean, open: boolean } {
+function useCardPresence(showing: boolean): { mounted: boolean, open: boolean, openTick: number } {
   const mounted = useObservable(showing)
   const open = useObservable(showing)
+  const openTick = useObservable(0)
 
   useEffect(() => {
     if (showing) {
+      openTick.setValue((openTick.value ?? 0) + 1)
       if (mounted.value !== true) {
         mounted.setValue(true)
         const timer: number = setTimeout(() => { open.setValue(true) }, REVEAL_DELAY_MS)
@@ -36,7 +38,7 @@ function useCardPresence(showing: boolean): { mounted: boolean, open: boolean } 
     }
   }, [showing])
 
-  return { mounted: mounted.value === true, open: open.value === true }
+  return { mounted: mounted.value === true, open: open.value === true, openTick: openTick.value ?? 0 }
 }
 
 export function RootView() {
@@ -72,6 +74,7 @@ export function RootView() {
   return (
     <ZStack
       frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      sensoryFeedback={{ trigger: presence.openTick, feedback: "impactSoft" }}
       sheet={{
         isPresented: milestone !== null,
         onChanged: (open: boolean) => { if (!open) closeMilestone() },

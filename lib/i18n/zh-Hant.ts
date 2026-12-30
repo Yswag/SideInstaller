@@ -483,6 +483,7 @@ export const zhHant: Catalog = {
   "install.version.latest": "最新版",
   "install.finished": "已安裝",
   "install.moreMemory": "申請更多記憶體",
+  "install.signer": "簽署",
   "install.customBundleId": "自訂 Bundle ID",
   "install.customBundleId.label": "Bundle ID",
   "install.memoryAlready": "記憶體權限已全部啟用（{count} 項）。",

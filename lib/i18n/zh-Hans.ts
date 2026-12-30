@@ -483,6 +483,7 @@ export const zhHans: Catalog = {
   "install.version.latest": "最新版",
   "install.finished": "已安装",
   "install.moreMemory": "申请更多内存",
+  "install.signer": "签名",
   "install.customBundleId": "自定义 Bundle ID",
   "install.customBundleId.label": "Bundle ID",
   "install.memoryAlready": "内存权限已全部启用（{count} 项）。",

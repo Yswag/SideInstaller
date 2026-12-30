@@ -1,6 +1,6 @@
 import {
   Button, Circle, HStack, Image, Menu, ProgressView, RoundedRectangle, Spacer, Text, VStack, ZStack,
-  useObservable, useRef, type Color, type VirtualNode,
+  useEffect, useObservable, useRef, type Color, type VirtualNode,
 } from "scripting"
 import { t } from "../i18n"
 import type { SourceApp, SourceVersion } from "../sources"
@@ -26,6 +26,27 @@ export function ArchiveIcon({ size = HEADER_ICON, muted = false }: { size?: numb
     <ZStack frame={{ width: size, height: size }} clipShape={squircle(size)} saturation={muted ? 0 : 1}>
       <RoundedRectangle cornerRadius={size * 0.225} style="continuous" fill="secondarySystemFill" />
       <Image systemName="doc.zipper" font={size * 0.44} foregroundStyle="secondaryLabel" />
+    </ZStack>
+  )
+}
+
+function StatusBadge({ status }: { status: HeaderBadge }) {
+  const pulse = useObservable(false)
+  useEffect(() => { pulse.setValue(true) }, [])
+  return (
+    <ZStack
+      frame={{ width: 22, height: 22 }}
+      background={<Circle fill={status.tone} />}
+      overlay={<Circle stroke={{ shapeStyle: "systemBackground", strokeStyle: { lineWidth: 2 } }} />}
+      offset={{ x: 22, y: 22 }}
+    >
+      <Image
+        systemName={status.symbol}
+        font={10}
+        fontWeight="bold"
+        foregroundStyle="white"
+        symbolEffect={{ effect: "bounce", value: pulse.value === true }}
+      />
     </ZStack>
   )
 }
@@ -57,18 +78,7 @@ export function CardHeader({
         {archive && iconURL === undefined && (iconFile === undefined || iconFile === null)
           ? <ArchiveIcon size={HEADER_ICON} muted={muted} />
           : <AppIcon url={iconURL} file={iconFile} name={title} size={HEADER_ICON} saturation={muted ? 0 : 1} />}
-        {statusBadge !== undefined
-          ? (
-            <ZStack
-              frame={{ width: 22, height: 22 }}
-              background={<Circle fill={statusBadge.tone} />}
-              overlay={<Circle stroke={{ shapeStyle: "systemBackground", strokeStyle: { lineWidth: 2 } }} />}
-              offset={{ x: 22, y: 22 }}
-            >
-              <Image systemName={statusBadge.symbol} font={10} fontWeight="bold" foregroundStyle="white" />
-            </ZStack>
-          )
-          : null}
+        {statusBadge !== undefined ? <StatusBadge status={statusBadge} /> : null}
       </ZStack>
       <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <Text font="title3" fontWeight="bold" foregroundStyle="label" lineLimit={1}>{title}</Text>
@@ -182,6 +192,7 @@ export function SourceDraftBody({ draft }: { draft: InstallDraft }) {
   const picked = useObservable<SourceVersion>(() => draft.initial)
   const chosen = picked.value ?? draft.initial
   const multiple = draft.app.versions.length > 1
+  const locked = engine.inRun || engine.accountBusy
   const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
   const ink: Color = palette.fill === "label" ? "white" : palette.onFill
 
@@ -201,14 +212,14 @@ export function SourceDraftBody({ draft }: { draft: InstallDraft }) {
                 <VersionRow
                   versions={draft.app.versions}
                   selected={chosen}
-                  locked={engine.inRun}
+                  locked={locked}
                   onPick={version => picked.setValue(version)}
                 />
                 <Hairline />
               </VStack>
             )
             : null}
-          <InstallOptions locked={engine.inRun} />
+          <InstallOptions locked={locked} />
         </VStack>
       </OptionsBox>
       <GlassButton
@@ -218,7 +229,7 @@ export function SourceDraftBody({ draft }: { draft: InstallDraft }) {
         wide
         accent={accent}
         ink={ink}
-        locked={engine.inRun}
+        locked={locked}
         action={() => runPresenter.install(targetOf(draft.app, chosen))}
       />
     </VStack>
@@ -259,8 +270,10 @@ async function installImported(): Promise<void> {
 }
 
 export function ImportBody({ active = true }: { active?: boolean }) {
+  useLiveTick()
   useIpaImporter()
   const device = useTargetDeviceName()
+  const locked = engine.inRun || engine.accountBusy
   const snapshot = useRef({
     ready: ipaImporter.ready,
     download: ipaImporter.download,
@@ -325,7 +338,7 @@ export function ImportBody({ active = true }: { active?: boolean }) {
         trailing={{ symbol: "xmark", label: t("button.close"), action: () => ipaImporter.closePanel() }}
       />
       <OptionsBox>
-        <InstallOptions locked={engine.inRun} />
+        <InstallOptions locked={locked} />
       </OptionsBox>
       <GlassButton
         title={t("install.toDevice", { device })}
@@ -334,7 +347,7 @@ export function ImportBody({ active = true }: { active?: boolean }) {
         wide
         accent="systemBlue"
         ink="white"
-        locked={engine.inRun}
+        locked={locked}
         action={() => { void installImported() }}
       />
     </VStack>

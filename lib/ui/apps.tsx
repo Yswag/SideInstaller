@@ -140,9 +140,10 @@ function GroupHeader({ group, switching, onSwitch }: { group: Group, switching: 
   )
 }
 
-export function AppsPage() {
+export function AppsPage({ zoom }: { zoom?: { id: string, namespace: NamespaceID } } = {}) {
   useLiveTick()
   const switching = useObservable<string | null>(null)
+  const transition = zoom !== undefined ? { type: "zoom" as const, sourceID: zoom.id, namespace: zoom.namespace } : undefined
 
   const owned = refreshableKeys()
   const entries = installedEntries()
@@ -163,6 +164,7 @@ export function AppsPage() {
       <VStack
         navigationTitle={t("home.installed")}
         navigationBarTitleDisplayMode="inline"
+        navigationTransition={transition}
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         safeAreaInset={{ bottom: { content: <RunBar /> } }}
       >
@@ -175,6 +177,7 @@ export function AppsPage() {
     <List
       navigationTitle={t("home.installed")}
       navigationBarTitleDisplayMode="inline"
+      navigationTransition={transition}
       listStyle="insetGroup"
       safeAreaInset={{ bottom: { content: <RunBar /> } }}
       toolbar={

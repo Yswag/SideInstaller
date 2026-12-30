@@ -1,6 +1,6 @@
 import {
   Button, Capsule, HStack, Image, ProgressView, RoundedRectangle, Spacer, Text, VStack,
-  useObservable, useRef, type Color, type VirtualNode,
+  useObservable, useRef, type Color, type SensoryFeedback, type VirtualNode,
 } from "scripting"
 import type { StepDefinition } from "../engine"
 import { t } from "../i18n"
@@ -251,6 +251,7 @@ function resolveCardFrame(draft: InstallDraft | null): CardFrame {
   const finished = steps.length > 0 && engine.doneCount === steps.length
   const importing = ipaImporter.isPanelOpen
   const customExpanded = engine.customBundleId !== null
+  const customCert = engine.activeCustomCertificate !== null
 
   if (importing) {
     const sub = ipaImporter.download !== null
@@ -259,13 +260,13 @@ function resolveCardFrame(draft: InstallDraft | null): CardFrame {
         ? "err"
         : ipaImporter.ready === null
           ? "loading"
-          : `ready:${customExpanded}`
+          : `ready:${customExpanded}|${customCert}`
     return { kind: "import", layoutKey: `import:${sub}`, draft: null, stopped: null }
   }
   if (draft !== null) {
     return {
       kind: "draft",
-      layoutKey: `draft:${draft.app.id}|${draft.initial.version}|${customExpanded}`,
+      layoutKey: `draft:${draft.app.id}|${draft.initial.version}|${customExpanded}|${customCert}`,
       draft,
       stopped: null,
     }
@@ -310,17 +311,27 @@ function cardBodyOf(frame: CardFrame, active: boolean): VirtualNode {
   }
 }
 
+function outcomeFeedback(kind: CardFrame["kind"]): SensoryFeedback {
+  if (kind === "done") return "success"
+  if (kind === "failed") return "error"
+  return "start"
+}
+
 export function RunScreen({ active = true }: { active?: boolean }) {
   useLiveTick()
   useIpaImporter()
   const draft = useInstallDraft()
   const frame = useFrozen(active, resolveCardFrame(draft))
+  const feedbackTrigger = frame.kind === "done" || frame.kind === "failed" || frame.kind === "running"
+    ? frame.kind
+    : "idle"
 
   return (
     <VStack
       spacing={0}
       padding={{ horizontal: 12, bottom: 10 }}
       frame={{ maxWidth: "infinity" }}
+      sensoryFeedback={{ trigger: feedbackTrigger, feedback: outcomeFeedback(frame.kind) }}
       animation={{ animation: MORPH, value: frame.layoutKey }}
     >
       <VStack

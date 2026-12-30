@@ -1,10 +1,11 @@
 import {
-  Button, Circle, Divider, HStack, Image, Menu, Navigation, NavigationLink, NavigationStack, Picker, ProgressView,
-  Rectangle, RoundedRectangle, ScrollView, Spacer, Text, Toolbar, ToolbarItem, ToolbarSpacer, VStack, ZStack,
-  useEffect, useObservable, type Color, type VirtualNode,
+  Button, Circle, Divider, HStack, Image, Menu, NamespaceReader, Navigation, NavigationLink, NavigationStack, Picker,
+  ProgressView, Rectangle, RoundedRectangle, ScrollView, Spacer, Text, Toolbar, ToolbarItem, ToolbarSpacer, VStack,
+  ZStack, useColorScheme, useEffect, useObservable, type Color,
 } from "scripting"
 import type { TvRecord } from "../atv"
 import { t } from "../i18n"
+import { SIGNET_SOURCE_URL } from "../signet"
 import { releaseOf, type AppMatch } from "../sources"
 import { signInWithAccount, signInWithNewAccount } from "./account-sign-in"
 import { AddSourceItems } from "./add-source"
@@ -12,7 +13,7 @@ import { AppDetail } from "./app-detail"
 import { lookOf } from "./app-icons"
 import { AppleTvPage } from "./apple-tv"
 import { AppsPage } from "./apps"
-import { AppIcon, Hairline, usePalette } from "./design"
+import { AppIcon, Hairline, megabytes, tintRgba, tintWash, usePalette } from "./design"
 import { TONE_COLOR, phoneStatus, tvStatus, usePhoneLink, useTvLink, type LinkStatus } from "./device-link"
 import { Dock } from "./dock"
 import { engine, useLiveTick } from "./engine"
@@ -30,8 +31,9 @@ import { useSources } from "./source-manager"
 import { useTvRecords } from "./tv-records"
 
 const EDGE = 18
-const SHOWN_APPS = 6
-const SHOWN_INSTALLED = 8
+const SHOWN_APPS = 8
+const SHOWN_INSTALLED = 4
+const EXPLORE_CARD_WIDTH = 272
 const SETTLE = Animation.smooth({ duration: 0.35 })
 
 type Route =
@@ -142,6 +144,7 @@ function AlertStrip({ symbol, title, subtitle, actionTitle, busy = false, locked
           <GlassButton
             title={actionTitle}
             prominent
+            solid
             accent="systemOrange"
             ink="white"
             size="small"
@@ -180,105 +183,221 @@ function ActionTile({ symbol, title, accent, locked, action }: {
   )
 }
 
-function SectionHeader({ title, trailing, destination }: {
-  title: string
-  trailing?: string
-  destination?: VirtualNode
+function InstalledSectionHeader({ count, refreshing, canRefreshAll, onRefreshAll }: {
+  count: number
+  refreshing: boolean
+  canRefreshAll: boolean
+  onRefreshAll: () => void
 }) {
-  const row = (
-    <HStack spacing={4} padding={{ top: 22, bottom: 10 }} contentShape="rect">
-      <Text font="headline" foregroundStyle="label">{title}</Text>
-      <Spacer />
-      {trailing !== undefined
-        ? <Text font="subheadline" monospacedDigit foregroundStyle="secondaryLabel">{trailing}</Text>
+  const tap = useObservable(0)
+  return (
+    <HStack
+      spacing={10}
+      padding={{ top: 24, bottom: 10 }}
+      sensoryFeedback={{ trigger: tap.value ?? 0, feedback: "impactSoft" }}
+    >
+      <NavigationLink destination={<AppsPage />}>
+        <HStack spacing={5} contentShape="rect">
+          <Text font="title3" fontWeight="bold" kerning={-0.3} foregroundStyle="label">{t("home.installed")}</Text>
+          <Text font="subheadline" fontWeight="medium" monospacedDigit contentTransition="numericText" foregroundStyle="secondaryLabel">
+            {count.toLocaleString()}
+          </Text>
+          <Image systemName="chevron.right" font="caption" fontWeight="semibold" foregroundStyle="tertiaryLabel" />
+        </HStack>
+      </NavigationLink>
+      <Spacer minLength={8} />
+      <GlassButton
+        key={refreshing ? "stop-refresh" : "refresh-all"}
+        title={refreshing ? t("apps.stop") : t("apps.refreshAll")}
+        size="small"
+        accent={refreshing ? "systemRed" : undefined}
+        locked={!refreshing && !canRefreshAll}
+        action={() => {
+          tap.setValue((tap.value ?? 0) + 1)
+          onRefreshAll()
+        }}
+      />
+    </HStack>
+  )
+}
+
+function BrowseSectionHeader({ total, onBrowse }: { total: number, onBrowse: () => void }) {
+  const title = (
+    <HStack spacing={5} contentShape="rect">
+      <Text font="title3" fontWeight="bold" kerning={-0.3} foregroundStyle="label">{t("home.available")}</Text>
+      {total > 0
+        ? (
+          <Text font="subheadline" fontWeight="medium" monospacedDigit contentTransition="numericText" foregroundStyle="secondaryLabel">
+            {total.toLocaleString()}
+          </Text>
+        )
         : null}
-      {destination !== undefined
+      {total > 0
         ? <Image systemName="chevron.right" font="caption" fontWeight="semibold" foregroundStyle="tertiaryLabel" />
         : null}
     </HStack>
   )
-  return destination === undefined ? row : <NavigationLink destination={destination}>{row}</NavigationLink>
+  return (
+    <HStack spacing={10} padding={{ top: 24, bottom: 10 }}>
+      {total > 0 ? <NavigationLink destination={<AllAppsPage />}>{title}</NavigationLink> : title}
+      <Spacer minLength={8} />
+      {total > 0
+        ? (
+          <Menu
+            label={
+              <HStack
+                frame={{ width: 32, height: 32 }}
+                contentShape="circle"
+                {...glassSurface("circle", { interactive: true })}
+              >
+                <Image systemName="plus" font="subheadline" fontWeight="semibold" foregroundStyle="label" />
+              </HStack>
+            }
+          >
+            <AddSourceItems onBrowse={onBrowse} />
+          </Menu>
+        )
+        : null}
+    </HStack>
+  )
 }
 
-function InstalledCard({ entry, owned }: { entry: InstalledEntry, owned: boolean }) {
+function InstalledRow({ entry, owned, namespace }: { entry: InstalledEntry, owned: boolean, namespace: NamespaceID }) {
   useLiveTick()
   const { record, tv } = entry
   const look = lookOf(record.identifier, record.teamId)
   const status = installedStatus(record, jobOf(entry), !tv && engine.enablingJIT === record.identifier)
   const jitFailed = !tv && !status.busy && engine.jitFailureOf(record.identifier).length > 0
   const canRefresh = owned && !isGone(record) && !status.busy
+  const zoomId = `installed:${entry.key}`
+  const toneColor: Color = jitFailed ? "systemRed" : status.color
+
   return (
-    <VStack contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}>
-      <NavigationLink destination={<AppsPage />}>
-        <VStack
-          alignment="leading"
-          spacing={10}
-          padding={12}
-          frame={{ width: 156 }}
-          contentShape="rect"
-          background={<RoundedRectangle cornerRadius={20} style="continuous" fill="secondarySystemGroupedBackground" />}
-          overlay={<RoundedRectangle cornerRadius={20} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.45} />}
-        >
-          <HStack spacing={10}>
-            <AppIcon url={look.url} file={look.file} name={record.name} size={38} saturation={record.deviceState === "missing" ? 0 : 1} />
-            <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-              <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={1}>{record.name}</Text>
-              <Text font="caption" fontWeight="semibold" monospacedDigit foregroundStyle={jitFailed ? "systemRed" : status.color} lineLimit={1}>
-                {jitFailed ? t("state.failed") : status.text}
+    <VStack
+      contextMenu={{ menuItems: <InstalledMenu entry={entry} canRefresh={canRefresh} /> }}
+      matchedTransitionSource={{ id: zoomId, namespace }}
+    >
+      <NavigationLink destination={<AppsPage zoom={{ id: zoomId, namespace }} />}>
+        <HStack spacing={12} padding={{ horizontal: 14, vertical: 12 }} contentShape="rect">
+          <AppIcon url={look.url} file={look.file} name={record.name} size={44} saturation={record.deviceState === "missing" ? 0 : 1} />
+          <VStack alignment="leading" spacing={7} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            <HStack spacing={6} alignment="firstTextBaseline">
+              <Text font="body" fontWeight="semibold" foregroundStyle="label" lineLimit={1} minScaleFactor={0.85}>
+                {record.name}
               </Text>
-            </VStack>
-          </HStack>
-          <ProgressView value={status.days} total={7} progressViewStyle="linear" tint={status.color} />
-        </VStack>
+              {tv ? <Image systemName="appletv" font="caption2" foregroundStyle="tertiaryLabel" /> : null}
+              <Spacer minLength={6} />
+              {status.busy
+                ? <ProgressView controlSize="small" />
+                : (
+                  <Text
+                    font="footnote"
+                    fontWeight="semibold"
+                    monospacedDigit
+                    contentTransition="numericText"
+                    foregroundStyle={toneColor}
+                    lineLimit={1}
+                    fixedSize
+                  >
+                    {jitFailed ? t("state.failed") : status.text}
+                  </Text>
+                )}
+            </HStack>
+            <ProgressView value={status.days} total={7} progressViewStyle="linear" tint={toneColor} />
+          </VStack>
+        </HStack>
       </NavigationLink>
     </VStack>
   )
 }
 
-function BrowseRow({ match, locked }: { match: AppMatch, locked: boolean }) {
+function exploreCardText(match: AppMatch): { subtitle: string, meta: string } {
   const { app, source } = match
   const version = releaseOf(app)
+  const rawSubtitle = app.subtitle?.trim() ?? ""
+  const rawDeveloper = app.developer.trim()
+  const sameAs = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+
+  const distinctSubtitle = rawSubtitle.length > 0 && !sameAs(rawSubtitle, app.name)
+    ? rawSubtitle
+    : rawDeveloper.length > 0 && !sameAs(rawDeveloper, source.name) && !sameAs(rawDeveloper, app.name)
+      ? rawDeveloper
+      : null
+
+  if (distinctSubtitle !== null) {
+    return { subtitle: distinctSubtitle, meta: `${version.version} · ${source.name}` }
+  }
+  const size = version.size !== undefined ? ` · ${megabytes(version.size)}` : ""
+  return { subtitle: source.name, meta: `${version.version}${size}` }
+}
+
+function ExploreCard({ match, locked, namespace }: { match: AppMatch, locked: boolean, namespace: NamespaceID }) {
+  const { app, source } = match
+  const scheme = useColorScheme()
+  const mode: "light" | "dark" = scheme === "dark" ? "dark" : "light"
+  const version = releaseOf(app)
   const palette = usePalette(app.tint)
-  const accent: Color | undefined = palette.fill === "label" ? undefined : palette.fill
+  const wash = tintWash(app.tint, mode, { peak: mode === "dark" ? 0.2 : 0.12, mid: mode === "dark" ? 0.06 : 0.03, diagonal: true })
+  const strokeColor: Color = tintRgba(app.tint, mode === "dark" ? 0.32 : 0.22, mode) ?? "separator"
+  const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
+  const ink: Color = palette.fill === "label" ? "white" : palette.onFill
+  const zoomId = `explore:${source.url}|${app.id}`
+  const { subtitle, meta } = exploreCardText(match)
+
   return (
-    <HStack spacing={12} padding={{ horizontal: 14, vertical: 11 }}>
-      <NavigationLink destination={<AppDetail app={app} sourceName={source.name} />}>
+    <VStack
+      alignment="leading"
+      spacing={14}
+      padding={16}
+      frame={{ width: EXPLORE_CARD_WIDTH, alignment: "leading" }}
+      background={
+        <ZStack clipShape={{ type: "rect", cornerRadius: 24, style: "continuous" }}>
+          <RoundedRectangle cornerRadius={24} style="continuous" fill="secondarySystemGroupedBackground" />
+          {wash !== null ? <RoundedRectangle cornerRadius={24} style="continuous" fill={wash} /> : null}
+        </ZStack>
+      }
+      overlay={<RoundedRectangle cornerRadius={24} style="continuous" stroke={{ shapeStyle: strokeColor, strokeStyle: { lineWidth: 0.5 } }} opacity={0.55} />}
+      matchedTransitionSource={{ id: zoomId, namespace }}
+    >
+      <NavigationLink destination={<AppDetail app={app} sourceName={source.name} zoom={{ id: zoomId, namespace }} />}>
         <HStack spacing={12} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect">
-          <AppIcon url={app.iconURL} name={app.name} size={46} ribbon={app.beta ? "Beta" : undefined} />
-          <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            <Text font="body" fontWeight="semibold" foregroundStyle="label" lineLimit={2} minScaleFactor={0.85} multilineTextAlignment="leading">{app.name}</Text>
-            <Text font="caption" monospacedDigit foregroundStyle="secondaryLabel" lineLimit={1}>
-              {`${version.version} · ${source.name}`}
+          <AppIcon url={app.iconURL} name={app.name} size={52} ribbon={app.beta ? "Beta" : undefined} />
+          <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            <Text font="headline" fontWeight="bold" kerning={-0.2} foregroundStyle="label" lineLimit={1} minScaleFactor={0.85}>
+              {app.name}
+            </Text>
+            <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>
+              {subtitle}
             </Text>
           </VStack>
         </HStack>
       </NavigationLink>
-      <GlassButton
-        title={t("detail.install")}
-        size="small"
-        accent={accent}
-        locked={locked}
-        action={() => runPresenter.prepare(app, version)}
-      />
-    </HStack>
-  )
-}
-
-function AddSourceRow({ onBrowse }: { onBrowse: () => void }) {
-  return (
-    <Menu
-      label={
-        <HStack spacing={12} padding={{ horizontal: 14, vertical: 11 }} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect">
-          <ZStack frame={{ width: 46, height: 46 }} background={<RoundedRectangle cornerRadius={10.35} style="continuous" fill="tertiarySystemFill" />}>
-            <Image systemName="plus" font="title3" fontWeight="medium" foregroundStyle="secondaryLabel" />
-          </ZStack>
-          <Text font="body" fontWeight="semibold" foregroundStyle="label" lineLimit={1}>{t("sources.add")}</Text>
-          <Spacer minLength={0} />
-        </HStack>
-      }
-    >
-      <AddSourceItems onBrowse={onBrowse} />
-    </Menu>
+      <HStack spacing={10} alignment="center">
+        <NavigationLink destination={<AppDetail app={app} sourceName={source.name} zoom={{ id: zoomId, namespace }} />}>
+          <Text
+            font="caption"
+            fontWeight="medium"
+            monospacedDigit
+            foregroundStyle="secondaryLabel"
+            lineLimit={1}
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+            contentShape="rect"
+          >
+            {meta}
+          </Text>
+        </NavigationLink>
+        <GlassButton
+          title={t("detail.install")}
+          prominent
+          solid
+          size="small"
+          accent={accent}
+          ink={ink}
+          locked={locked}
+          action={() => runPresenter.prepare(app, version)}
+        />
+      </HStack>
+    </VStack>
   )
 }
 
@@ -318,8 +437,17 @@ export function HomePage() {
 
   useEffect(() => { void refreshStaleSources() }, [])
 
-  const shelf = shelfOf(targetSources(), SHOWN_APPS, Date.now())
+  const sources = targetSources()
+  const shelf = shelfOf(sources, SHOWN_APPS, Date.now())
+  const featured = shelf.featured !== null && shelf.featured.source.url !== SIGNET_SOURCE_URL
+    ? shelf.featured
+    : shelf.shown.find(match => match.source.url !== SIGNET_SOURCE_URL) ?? null
+  const featuredKey = featured === null ? null : `${featured.source.url}|${featured.app.id}`
+  const exploreMatches = featured === null
+    ? shelf.shown
+    : [featured, ...shelf.shown.filter(match => `${match.source.url}|${match.app.id}` !== featuredKey)]
   const installed = soonestFirst(installedEntries())
+  const shownInstalled = installed.slice(0, SHOWN_INSTALLED)
   const owned = refreshableKeys()
   const signInAlert = needsSignIn()
   const pairAlert = !signInAlert && needsPairing()
@@ -327,143 +455,167 @@ export function HomePage() {
   const glass = liquidGlassAvailable()
   const account = engine.savedAccount
   const locked = engine.inRun
+  const refreshing = engine.isRefreshing
 
   return (
-    <NavigationStack>
-      <ScrollView
-        navigationTitle=""
-        navigationBarTitleDisplayMode="inline"
-        refreshable={refreshSources}
-        background={<Rectangle fill="systemGroupedBackground" ignoresSafeArea />}
-        safeAreaInset={{
-          bottom: {
-            content: <Dock hasApps={shelf.total > 0} onSearch={() => go({ page: "search" })} onBrowse={() => go({ page: "directory" })} />,
-          },
-        }}
-        navigationDestination={{
-          isPresented: pushed.value === true,
-          onChanged: (open: boolean) => pushed.setValue(open),
-          content: (
-            <RoutePage
-              route={route.value ?? { page: "settings" }}
-              onTvPaired={record => {
-                engine.setTvTargetUdid(record.udid)
-                pushed.setValue(false)
-              }}
-            />
-          ),
-        }}
-        toolbar={
-          <Toolbar>
-            <ToolbarItem placement="topBarLeading">
-              <Button title={t("button.close")} systemImage="xmark" action={dismiss} />
-            </ToolbarItem>
-            <ToolbarItem placement="topBarLeading" {...(glass ? { sharedBackgroundVisibility: "hidden" as const } : {})}>
-              <Text font="title2" fontWeight="bold" fixedSize>{t("app.title")}</Text>
-            </ToolbarItem>
-            <ToolbarItem placement="topBarTrailing">
-              <DeviceMenu onAddTv={() => go({ page: "appleTv" })} />
-            </ToolbarItem>
-            {glass ? <ToolbarSpacer sizing="fixed" placement="topBarTrailing" /> : null}
-            <ToolbarItem placement="topBarTrailing">
-              <Button title={t("button.settings")} systemImage="gearshape" action={() => go({ page: "settings" })} />
-            </ToolbarItem>
-          </Toolbar>
-        }
-      >
-        <VStack alignment="leading" spacing={0} padding={{ top: 8, bottom: 28 }} animation={{ animation: SETTLE, value: alertKey }}>
-          <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE }}>
-            {signInAlert
-              ? (
-                <VStack padding={{ bottom: 14 }}>
-                  <AlertStrip
-                    symbol="person.crop.circle.badge.exclamationmark"
-                    title={t(account === null ? "home.notSignedIn" : "home.signInExpired")}
-                    subtitle={account ?? "Apple ID"}
-                    actionTitle={t("stage.signin")}
-                    busy={engine.accountBusy}
-                    locked={locked}
-                    onAction={() => { void (account === null ? signInWithNewAccount() : signInWithAccount(account)) }}
-                  />
-                </VStack>
-              )
-              : pairAlert
-                ? (
-                  <VStack padding={{ bottom: 14 }}>
-                    <AlertStrip
-                      symbol="iphone.badge.exclamationmark"
-                      title={t("tool.status.notPaired")}
-                      subtitle={t("tool.pairing")}
-                      actionTitle={t("pairing.generate")}
+    <NamespaceReader>
+      {namespace => (
+        <NavigationStack>
+          <ScrollView
+            navigationTitle=""
+            navigationBarTitleDisplayMode="inline"
+            refreshable={refreshSources}
+            sensoryFeedback={{ trigger: engine.tvTargetUdid ?? "", feedback: "selection" }}
+            background={<Rectangle fill="systemGroupedBackground" ignoresSafeArea />}
+            safeAreaInset={{
+              bottom: {
+                content: <Dock hasApps={shelf.total > 0} onSearch={() => go({ page: "search" })} onBrowse={() => go({ page: "directory" })} />,
+              },
+            }}
+            navigationDestination={{
+              isPresented: pushed.value === true,
+              onChanged: (open: boolean) => pushed.setValue(open),
+              content: (
+                <RoutePage
+                  route={route.value ?? { page: "settings" }}
+                  onTvPaired={record => {
+                    engine.setTvTargetUdid(record.udid)
+                    pushed.setValue(false)
+                  }}
+                />
+              ),
+            }}
+            toolbar={
+              <Toolbar>
+                <ToolbarItem placement="topBarLeading">
+                  <Button title={t("button.close")} systemImage="xmark" action={dismiss} />
+                </ToolbarItem>
+                <ToolbarItem placement="topBarLeading" {...(glass ? { sharedBackgroundVisibility: "hidden" as const } : {})}>
+                  <Text font="title2" fontWeight="bold" fixedSize>{t("app.title")}</Text>
+                </ToolbarItem>
+                <ToolbarItem placement="topBarTrailing">
+                  <DeviceMenu onAddTv={() => go({ page: "appleTv" })} />
+                </ToolbarItem>
+                {glass ? <ToolbarSpacer sizing="fixed" placement="topBarTrailing" /> : null}
+                <ToolbarItem placement="topBarTrailing">
+                  <Button title={t("button.settings")} systemImage="gearshape" action={() => go({ page: "settings" })} />
+                </ToolbarItem>
+              </Toolbar>
+            }
+          >
+            <VStack alignment="leading" spacing={0} padding={{ top: 8, bottom: 28 }} animation={{ animation: SETTLE, value: alertKey }}>
+              <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE }}>
+                {signInAlert
+                  ? (
+                    <VStack padding={{ bottom: 14 }}>
+                      <AlertStrip
+                        symbol="person.crop.circle.badge.exclamationmark"
+                        title={t(account === null ? "home.notSignedIn" : "home.signInExpired")}
+                        subtitle={account ?? "Apple ID"}
+                        actionTitle={t("stage.signin")}
+                        busy={engine.accountBusy}
+                        locked={locked}
+                        onAction={() => { void (account === null ? signInWithNewAccount() : signInWithAccount(account)) }}
+                      />
+                    </VStack>
+                  )
+                  : pairAlert
+                    ? (
+                      <VStack padding={{ bottom: 14 }}>
+                        <AlertStrip
+                          symbol="iphone.badge.exclamationmark"
+                          title={t("tool.status.notPaired")}
+                          subtitle={t("tool.pairing")}
+                          actionTitle={t("pairing.generate")}
+                          locked={locked}
+                          onAction={() => go({ page: "pairing" })}
+                        />
+                      </VStack>
+                    )
+                    : null}
+
+                <GlassGroup spacing={10}>
+                  <HStack spacing={10}>
+                    <ActionTile
+                      symbol="folder.fill"
+                      title={t("install.import")}
+                      accent="systemBlue"
                       locked={locked}
-                      onAction={() => go({ page: "pairing" })}
+                      action={() => { void ipaImporter.pickFile() }}
                     />
+                    <ActionTile
+                      symbol="link"
+                      title={t("home.import.url")}
+                      accent="systemIndigo"
+                      locked={locked}
+                      action={() => { void ipaImporter.enterAddress() }}
+                    />
+                  </HStack>
+                </GlassGroup>
+              </VStack>
+
+              {shownInstalled.length > 0
+                ? (
+                  <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE }}>
+                    <InstalledSectionHeader
+                      count={installed.length}
+                      refreshing={refreshing}
+                      canRefreshAll={owned.size > 0 && !locked}
+                      onRefreshAll={() => {
+                        if (refreshing) engine.cancelRefresh()
+                        else void engine.refreshAll()
+                      }}
+                    />
+                    <VStack
+                      spacing={0}
+                      background={<RoundedRectangle cornerRadius={24} style="continuous" fill="secondarySystemGroupedBackground" />}
+                      overlay={<RoundedRectangle cornerRadius={24} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.45} />}
+                    >
+                      {shownInstalled.map((entry, index) => (
+                        <VStack key={entry.key} spacing={0}>
+                          {index > 0 ? <VStack padding={{ leading: 70 }}><Hairline /></VStack> : null}
+                          <InstalledRow entry={entry} owned={owned.has(entry.key)} namespace={namespace} />
+                        </VStack>
+                      ))}
+                    </VStack>
                   </VStack>
                 )
                 : null}
 
-            <GlassGroup spacing={10}>
-              <HStack spacing={10}>
-                <ActionTile
-                  symbol="folder.fill"
-                  title={t("install.import")}
-                  accent="systemBlue"
-                  locked={locked}
-                  action={() => { void ipaImporter.pickFile() }}
-                />
-                <ActionTile
-                  symbol="link"
-                  title={t("home.import.url")}
-                  accent="systemIndigo"
-                  locked={locked}
-                  action={() => { void ipaImporter.enterAddress() }}
-                />
-              </HStack>
-            </GlassGroup>
-          </VStack>
-
-          {installed.length > 0
-            ? (
               <VStack alignment="leading" spacing={0}>
                 <VStack padding={{ horizontal: EDGE }}>
-                  <SectionHeader title={t("home.installed")} trailing={`${installed.length}`} destination={<AppsPage />} />
+                  <BrowseSectionHeader total={shelf.total} onBrowse={() => go({ page: "directory" })} />
                 </VStack>
-                <ScrollView axes="horizontal" scrollIndicator="hidden" contentMargins={{ edges: "horizontal", insets: EDGE }}>
-                  <HStack spacing={10}>
-                    {installed.slice(0, SHOWN_INSTALLED).map(entry => <InstalledCard key={entry.key} entry={entry} owned={owned.has(entry.key)} />)}
-                  </HStack>
-                </ScrollView>
-              </VStack>
-            )
-            : null}
-
-          <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE }}>
-            <SectionHeader
-              title={t("home.available")}
-              trailing={shelf.total > 0 ? `${shelf.total}` : undefined}
-              destination={shelf.total > 0 ? <AllAppsPage /> : undefined}
-            />
-            {shelf.shown.length === 0
-              ? <EmptyBrowseCard onBrowse={() => go({ page: "directory" })} />
-              : (
-                <VStack
-                  spacing={0}
-                  background={<RoundedRectangle cornerRadius={22} style="continuous" fill="secondarySystemGroupedBackground" />}
-                  overlay={<RoundedRectangle cornerRadius={22} style="continuous" stroke={{ shapeStyle: "separator", strokeStyle: { lineWidth: 0.5 } }} opacity={0.45} />}
-                >
-                  {shelf.shown.map((match, index) => (
-                    <VStack key={`${match.source.url}|${match.app.id}`} spacing={0}>
-                      {index > 0 ? <VStack padding={{ leading: 72 }}><Hairline /></VStack> : null}
-                      <BrowseRow match={match} locked={locked} />
+                {exploreMatches.length === 0
+                  ? (
+                    <VStack padding={{ horizontal: EDGE }}>
+                      <EmptyBrowseCard onBrowse={() => go({ page: "directory" })} />
                     </VStack>
-                  ))}
-                  <VStack padding={{ leading: 72 }}><Hairline /></VStack>
-                  <AddSourceRow onBrowse={() => go({ page: "directory" })} />
-                </VStack>
-              )}
-          </VStack>
-        </VStack>
-      </ScrollView>
-    </NavigationStack>
+                  )
+                  : (
+                    <ScrollView
+                      axes="horizontal"
+                      scrollIndicator="hidden"
+                      scrollTargetBehavior="viewAligned"
+                      contentMargins={{ edges: "horizontal", insets: EDGE }}
+                    >
+                      <HStack spacing={12} scrollTargetLayout>
+                        {exploreMatches.map(match => (
+                          <ExploreCard
+                            key={`${match.source.url}|${match.app.id}`}
+                            match={match}
+                            locked={locked}
+                            namespace={namespace}
+                          />
+                        ))}
+                      </HStack>
+                    </ScrollView>
+                  )}
+              </VStack>
+            </VStack>
+          </ScrollView>
+        </NavigationStack>
+      )}
+    </NamespaceReader>
   )
 }

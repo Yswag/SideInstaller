@@ -481,6 +481,7 @@ export const en = {
   "install.version.latest": "Latest",
   "install.finished": "Installed",
   "install.moreMemory": "Increased Memory Limit",
+  "install.signer": "Signing",
   "install.customBundleId": "Custom Bundle ID",
   "install.customBundleId.label": "Bundle ID",
   "install.memoryAlready": "Memory capabilities already enabled ({count}).",
