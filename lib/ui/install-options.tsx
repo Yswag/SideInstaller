@@ -6,6 +6,7 @@ import { Hairline } from "./design"
 import { engine, useLiveTick } from "./engine"
 
 function SignerRow({ locked }: { locked: boolean }) {
+  useLiveTick()
   const accounts = engine.savedAccounts
   const customCerts = engine.customCertificates
   const activeCustom = engine.activeCustomCertificate
