@@ -8,11 +8,12 @@ import { Script, fetch } from "scripting"
 import type { TranslationKey } from "./i18n"
 import {
   AnisetteNotProvisionedError, AnisetteServer, AppleHttpError, AppleRefusals, GSA_CLIENT_INFO, GSA_USER_AGENT,
-  GrandSlam, GrandSlamError, PortalClient, PortalError, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, claimFits, clearSession,
+  GrandSlam, GrandSlamError, PortalClient, PortalError, SIDECONF_FILE_NAME, MACHINE_NAME, anisetteCandidates, claimFits, expireSession, needsSignIn,
+  SessionAnisetteError, openSessionAnisette, sessionAnisetteHost,
   ensureSigningIdentity, fetchAnisetteServers, fetchUrlBag, isCredentialRejection, isSessionUsable,
   importsAccountConfigSilently, loadOrCreateSigningKey, loadSession, rememberedClaim, saveAnisettePick, saveClaim,
   saveSession, savedAnisettePick,
-  selectIdentity, sideconfBytes, readMachineProfile, selectedMachine,
+  selectIdentity, sideconfBytes, selectedMachine,
   localAnisetteIsRunning, startLocalAnisette, stopLocalAnisette, isLocalAnisette,
   activeAccount, dropAccount, forgetTeam, loadAccounts, loadAppIdQuota, loadIneligibleCapabilities, loadTeam,
   rememberAccount, saveAppIdQuota, saveIneligibleCapabilities, saveTeam,
@@ -367,6 +368,7 @@ export class Engine {
   private readonly progressListeners = new Set<() => void>()
   /** A sign-in started from Settings, which is not a gate; see `useAccount`. */
   private accountSignIn = false
+  private accountFailure: string | null = null
 
   // What to install. Read from `Storage` on first use rather than here: this module is imported
   // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
@@ -388,10 +390,7 @@ export class Engine {
     this.directory = options.directory ?? Script.directory
     this.surface = options.surface ?? null
     this.reminders = options.reminders ?? null
-    this.openPortal = options.openPortal ?? (async email => {
-      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
-      return openSavedSession(email, this.sayFor, bag, provisioningFrom(bag))
-    })
+    this.openPortal = options.openPortal ?? (email => openSavedSession(email, this.sayFor))
     for (const step of steps) this.state.set(step.id, "pending")
   }
 
@@ -704,6 +703,14 @@ export class Engine {
     return loadAccounts()
   }
 
+  accountNeedsSignIn(email: string): boolean {
+    return needsSignIn(email)
+  }
+
+  get signInFailure(): string | null {
+    return this.accountFailure
+  }
+
   /** Imported `.p12` + `.mobileprovision` custom certificates. */
   get customCertificates(): CustomCertificateRecord[] {
     return loadCustomCertificates()
@@ -782,6 +789,7 @@ export class Engine {
    * reset, because what they hold (the team, the signed app) is the previous account's.
    */
   async useAccount(email: string): Promise<boolean> {
+    this.accountFailure = null
     if (this.isRunning || this.accountSignIn) {
       this.say("log.busy", undefined, "warn")
       return false
@@ -797,7 +805,9 @@ export class Engine {
     try {
       await signInAs(this.context(), address)
     } catch (error) {
-      this.say("settings.account.failed", { email: address, message: this.describe(error) }, "error")
+      const message = this.describe(error)
+      if (!(error instanceof StepError && error.key === "signin.cancelled")) this.accountFailure = message
+      this.say("settings.account.failed", { email: address, message }, "error")
       return false
     } finally {
       this.accountSignIn = false
@@ -816,6 +826,7 @@ export class Engine {
 
   /** Asks for an Apple ID, then signs in as it. See `useAccount`. */
   async addAccount(): Promise<void> {
+    this.accountFailure = null
     if (this.isRunning || this.accountSignIn) {
       this.say("log.busy", undefined, "warn")
       return
@@ -824,6 +835,7 @@ export class Engine {
     const email = (typed ?? "").trim()
     if (email === "") return
     if (!/^[^@\s]+@[^@\s]+$/.test(email)) {
+      this.accountFailure = this.t("settings.account.add.invalid", { email })
       this.say("settings.account.add.invalid", { email }, "warn")
       return
     }
@@ -1228,11 +1240,10 @@ export class Engine {
 
     let aborted: string | null = null
     try {
-      const bag = await fetchUrlBag(GSA_CLIENT_INFO, GSA_USER_AGENT)
       for (const device of devices) {
         if (this.refreshStop) break
-        if (device.kind === "iphone") await this.refreshPhoneDevice(device.records, bag, options)
-        else await this.refreshTvDevice(device.tv, bag, device.records)
+        if (device.kind === "iphone") await this.refreshPhoneDevice(device.records, options)
+        else await this.refreshTvDevice(device.tv, device.records)
       }
     } catch (error) {
       aborted = this.describe(error)
@@ -1254,14 +1265,14 @@ export class Engine {
     return summary
   }
 
-  private async refreshPhoneDevice(targets: InstalledRecord[], bag: Record<string, string>, options: RefreshOptions): Promise<void> {
+  private async refreshPhoneDevice(targets: InstalledRecord[], options: RefreshOptions): Promise<void> {
     try {
       const plan = await deviceLinkPlan(this.context(), options.background === true)
       if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
       else this.say("apps.addressDirect", { name: plan.label })
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
       try {
-        await this.refreshOver(device, bag, targets)
+        await this.refreshOver(device, targets)
       } finally {
         await device.close().catch((error: unknown) => this.sayRaw(this.describe(error), "warn"))
       }
@@ -1272,7 +1283,7 @@ export class Engine {
     }
   }
 
-  private async refreshTvDevice(tv: TvRecord, bag: Record<string, string>, targets: TvInstalledRecord[]): Promise<void> {
+  private async refreshTvDevice(tv: TvRecord, targets: TvInstalledRecord[]): Promise<void> {
     let session: TvSession | null = null
     try {
       const tvSession = await openTvLink(tv, { onStep: message => this.sayRaw(message) })
@@ -1294,7 +1305,7 @@ export class Engine {
         isStopped: () => this.refreshStop,
         isListed: identifier => this.jobs.some(job => job.device === tv.udid && job.bundleId === identifier),
         accountOf: record => this.refreshTvAccountOf(tv.udid, record, facts.apps),
-        open: key => this.openRefreshAccount(key, bag),
+        open: key => this.openRefreshAccount(key),
         renew: async (record, { teamId }, { client, appIds, certificates }) => {
           const profile = await fetchRenewedProfile({
             record,
@@ -1388,7 +1399,7 @@ export class Engine {
     this.setJob(device, bundleId, { state: "failed", reason })
   }
 
-  private async refreshOver(device: DeviceLink, bag: Record<string, string>, targets: InstalledRecord[]): Promise<void> {
+  private async refreshOver(device: DeviceLink, targets: InstalledRecord[]): Promise<void> {
     const apps = await this.readApps(device)
     this.forgetMissing(apps)
     const renewed: string[] = []
@@ -1396,7 +1407,7 @@ export class Engine {
       isStopped: () => this.refreshStop,
       isListed: identifier => this.jobs.some(job => job.bundleId === identifier),
       accountOf: record => this.refreshAccountOf(record, apps),
-      open: key => this.openRefreshAccount(key, bag),
+      open: key => this.openRefreshAccount(key),
       renew: async (record, { teamId }, { client, appIds, certificates }) => {
         const profile = await fetchRenewedProfile({
           record, signed: apps.find(app => app.bundleIdentifier === record.identifier)?.entitlements ?? {},
@@ -1439,8 +1450,8 @@ export class Engine {
     return { account, teamId }
   }
 
-  private async openRefreshAccount({ account, teamId }: AccountKey, bag: Record<string, string>): Promise<RefreshAccount> {
-    const client = await openSavedSession(account, this.sayFor, bag, provisioningFrom(bag))
+  private async openRefreshAccount({ account, teamId }: AccountKey): Promise<RefreshAccount> {
+    const client = await openSavedSession(account, this.sayFor)
     if (client === null) throw new StepError("identity.noSession", { email: account })
     this.say("apps.session", { email: account })
     const { appIds, maxQuantity } = await client.listAppIds(teamId)
@@ -1887,6 +1898,7 @@ export class Engine {
   /** An error as the log shows it: a step's key translated, anything else its own message. */
   private describe(error: unknown): string {
     if (error instanceof StepError) return this.t(error.key, error.params)
+    if (error instanceof PortalError && verdictFor(error) === "expired") return this.t("signin.expired")
     return error instanceof Error ? error.message : String(error)
   }
 
@@ -1900,10 +1912,19 @@ export class Engine {
     return (key, params, level) => this.say(key, params, level)
   }
 
+  private reopenExpiredSignIn(): void {
+    if (this.isRunning || this.stateOf("signin") !== "done") return
+    const signer = this.activeSigner
+    if (signer?.kind === "customCert") return
+    const email = this.savedAccount
+    if (email === null || needsSignIn(email)) this.reset("signin")
+  }
+
   /** Runs every gate in order, stopping at the first failure or unavailable gate. */
   async runAll(): Promise<void> {
     this.batch += 1
     if (this.batch === 1) this.runCache = new RunCache()
+    this.reopenExpiredSignIn()
     try {
       for (const step of this.steps) {
         if (this.stateOf(step.id) === "done") {
@@ -2003,58 +2024,12 @@ async function connectAnisette(
   provisioning: ProvisioningUrls,
   url: string,
   machine: MachineProfile,
-  identityKey = "",
   claim: AnisetteClaim = "advertised",
 ): Promise<AnisetteServer> {
   ctx.say("signin.connectingAnisette", { server: url })
   const server = await AnisetteServer.connect(url, undefined, claim, machine)
-  await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist, undefined, false, identityKey)
+  await selectIdentity(server, provisioning, new GrandSlam(bag, server).postPlist)
   return server
-}
-
-/**
- * Bring up an anisette server with a usable identity, preferring the one a saved token
- * belongs to. `selectIdentity` does the interesting part: it reloads a remembered identity
- * for that server, reuses one that still works, or provisions a fresh one.
- *
- * The order is the app's (`AnisetteServer.candidates`): the pick, the rest of its ADI library,
- * then the Windows servers, then the Android ones — the macOS servers last, since Apple asked an
- * account with trusted devices for a code by text through them and then refused to send one.
- */
-async function bringUpAnisette(
-  ctx: { say: EngineContext["say"] },
-  bag: Record<string, string>,
-  provisioning: ProvisioningUrls,
-  preferred: string,
-  machine: MachineProfile,
-  /** The identity the saved token was issued to, which the table is not allowed to overrule. */
-  identityKey = "",
-): Promise<AnisetteServer> {
-  const servers = await loadAnisetteServers(ctx)
-  // A saved token belongs to the machine it was issued to, so a call that names a server keeps
-  // that server first; the local machine only has to be running if it is the one named.
-  if (isLocalAnisette(preferred)) {
-    try {
-      await startLocalAnisette()
-    } catch (error) {
-      ctx.say("signin.anisetteLocalFailed", { message: error instanceof Error ? error.message : String(error) }, "warn")
-    }
-  }
-  const candidates = anisetteCandidates(preferred, servers)
-  let lastError = ""
-
-  for (const url of candidates) {
-    try {
-      return await connectAnisette(
-        ctx, bag, provisioning, url, machine, url === preferred ? identityKey : "",
-        rememberedClaim(url) ?? "advertised",
-      )
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error)
-      ctx.say("signin.anisetteFailed", { server: url, message: lastError }, "warn")
-    }
-  }
-  throw new StepError("signin.noAnisette", { message: lastError })
 }
 
 // MARK: - what a failed attempt means
@@ -2126,16 +2101,6 @@ function textOf(error: unknown): string {
 
 // MARK: - the saved session, and the portal it opens
 
-/** The two anisette provisioning endpoints, which live in the URL bag. */
-export function provisioningFrom(bag: Record<string, string>): ProvisioningUrls {
-  const start = bag["midStartProvisioning"]
-  const finish = bag["midFinishProvisioning"]
-  if (start === undefined || finish === undefined) {
-    throw new Error("the URL bag carried no anisette provisioning endpoints")
-  }
-  return { midStartProvisioning: start, midFinishProvisioning: finish }
-}
-
 /**
  * The portal client for a saved session, or null when the account has none that is still usable.
  *
@@ -2147,15 +2112,22 @@ export function provisioningFrom(bag: Record<string, string>): ProvisioningUrls 
 export async function openSavedSession(
   email: string,
   say: EngineContext["say"],
-  bag: Record<string, string>,
-  provisioning: ProvisioningUrls,
 ): Promise<PortalClient | null> {
   const saved = loadSession(email)
   if (saved === null || !isSessionUsable(saved)) return null
-  const anisette = await bringUpAnisette(
-    { say }, bag, provisioning, saved.anisette.server, readMachineProfile(saved.anisette.machine), saved.anisette.identityKey,
-  )
-  return new PortalClient(anisette, saved.token, saved.adsid)
+  let anisette: AnisetteServer
+  try {
+    anisette = await openSessionAnisette(saved.anisette, sessionAnisetteHost(() => loadAnisetteServers({ say })))
+  } catch (error) {
+    if (!(error instanceof SessionAnisetteError)) throw error
+    recordSignIn("identity", error.problem === "identityLost" ? "lost" : "unreachable", saved.anisette.server)
+    throw error.problem === "identityLost"
+      ? new StepError("identity.noSession", { email })
+      : new StepError("signin.identityUnreachable", { message: error.detail })
+  }
+  return new PortalClient(anisette, saved.token, saved.adsid, undefined, () => {
+    if (expireSession(email, saved.token)) recordSignIn("portal", "expired, same identity", anisette.url)
+  })
 }
 
 function cacheOf(ctx: EngineContext): RunCache {
@@ -2171,9 +2143,8 @@ function portalKey(email: string): string {
   return `portal:${email.toLowerCase()}:${loadSession(email)?.token ?? ""}`
 }
 
-async function savedPortal(ctx: EngineContext, email: string): Promise<PortalClient | null> {
-  const bag = await urlBag(ctx)
-  return cacheOf(ctx).once(portalKey(email), () => openSavedSession(email, ctx.say, bag, provisioningFrom(bag)))
+function savedPortal(ctx: EngineContext, email: string): Promise<PortalClient | null> {
+  return cacheOf(ctx).once(portalKey(email), () => openSavedSession(email, ctx.say))
 }
 
 function teamsOf(ctx: EngineContext, client: PortalClient): Promise<Team[]> {
@@ -2850,7 +2821,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
    *
    * Nothing is asked here on purpose: the token, the address it belongs to and the anisette
    * identity it was issued to are all already stored, so a sign-in that is still valid is not a
-   * question. The token belongs to that identity, so `bringUpAnisette` has to bring the same one
+   * question. The token belongs to that identity, so `openSessionAnisette` has to bring the same one
    * back — if its slot is gone the call fails, the session is reported as stale, and the caller
    * falls through to a full sign-in rather than guessing.
    */
@@ -2866,11 +2837,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
       recordSignIn("session", "reused", saved.anisette.server)
       return true
     } catch (error) {
-      ctx.say("signin.staleSession", { message: error instanceof Error ? error.message : String(error) }, "warn")
-      // 1100, or an HTTP 401, is Apple having forgotten the token: drop it, or every later run
-      // pays for the same refusal. 1102 and 2160 are the account refusing outright, which
-      // signing in again cannot change either — so that session is kept.
-      if (verdictFor(error) === "expired") clearSession(email)
+      const message = error instanceof StepError ? ctx.t(error.key, error.params) : textOf(error)
+      ctx.say("signin.staleSession", { message }, "warn")
       recordSignIn("session", verdictFor(error) === "expired" ? "expired" : outcomeOf(error), saved.anisette.server)
       return false
     }
@@ -2893,7 +2861,8 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
     const machine = selectedMachine()
     const candidates = [...new Set([
       ...(await localAnisetteCandidate(ctx)),
-      ...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers),
+      ...anisetteCandidates(loadSession(email)?.anisette.server ?? savedAnisettePick(), servers)
+        .filter(url => !isLocalAnisette(url)),
     ])]
     const refusals = new AppleRefusals(servers, machine.platform)
     const askCode = async (prompt: CodePrompt): Promise<string> => {
@@ -2934,7 +2903,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
       let switchedClaim = false
       let server: AnisetteServer
       try {
-        server = await connectAnisette(ctx, bag, provisioning, url, machine, "", claim)
+        server = await connectAnisette(ctx, bag, provisioning, url, machine, claim)
       } catch (error) {
         lastAnisetteError = textOf(error)
         ctx.say("signin.anisetteFailed", { server: url, message: lastAnisetteError }, "warn")
@@ -2994,7 +2963,7 @@ async function signInAs(ctx: EngineContext, email: string): Promise<void> {
             if (!switchedClaim && server.machine === null && claimFits(server.clientInfo, other)) {
               switchedClaim = true
               try {
-                const swapped = await connectAnisette(ctx, bag, provisioning, url, machine, "", other)
+                const swapped = await connectAnisette(ctx, bag, provisioning, url, machine, other)
                 if (swapped.claim === other) {
                   ctx.say("signin.claimSwitch", { server: url })
                   server = swapped

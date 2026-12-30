@@ -67,7 +67,10 @@ export { logHost, outcomeOf, recentSignInLines, recordSignIn, signInLogPath, tri
 
 // --- the session between runs ------------------------------------------------------------------
 
-export { clearSession, isSessionUsable, loadSession, migrateSessionsToKeychain, saveSession, verdictFor } from "./session"
+export {
+  clearSession, expireSession, isSessionUsable, loadSession, migrateSessionsToKeychain, needsSignIn, saveSession, verdictFor,
+} from "./session"
+export { SessionAnisetteError, openSessionAnisette, sessionAnisetteHost } from "./session-anisette"
 
 // --- the Apple IDs this device knows, and which one is in use ----------------------------------
 
