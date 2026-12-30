@@ -578,7 +578,7 @@ export const zhHant: Catalog = {
   "apps.profileLacksEntitlements": "「{name}」的新描述檔缺少 {names}，未安裝。",
   "apps.profileLacksCertificate": "「{name}」的新描述檔不含簽名憑證，請重新安裝。",
   "apps.signedElsewhere": "「{name}」已改用其他簽名安裝。",
-  "apps.forgotten": "「{name}」已不在手機上，已移出清單。",
+  "apps.forgotten": "「{name}」已不在裝置上，已移出清單。",
   "apps.deviceListEmpty": "裝置沒有回傳 App 清單，請再試一次。",
   "apps.profilesTidied": "已清除 {count} 份舊描述檔。",
   "apps.profilesTidyFailed": "舊描述檔未清除：{message}",

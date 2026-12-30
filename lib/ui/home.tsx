@@ -638,22 +638,26 @@ export function HomePage({ onSettings }: { onSettings: () => void }) {
             <HStack padding={{ top: 34, bottom: 14 }}>
               <Text font="title2" fontWeight="bold" kerning={-0.4}>{t("stage.install")}</Text>
               <Spacer />
-              <Picker
-                title={t("install.channel")}
-                value={engine.releaseChannel}
-                onChanged={(value: unknown) => engine.setReleaseChannel(value as ReleaseChannel)}
-                pickerStyle="segmented"
-                disabled={running}
-                frame={{ width: 180 }}
-              >
-                {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
-              </Picker>
+              {targetRecord === null
+                ? (
+                  <Picker
+                    title={t("install.channel")}
+                    value={engine.releaseChannel}
+                    onChanged={(value: unknown) => engine.setReleaseChannel(value as ReleaseChannel)}
+                    pickerStyle="segmented"
+                    disabled={running}
+                    frame={{ width: 180 }}
+                  >
+                    {RELEASE_CHANNELS.map(id => <Text key={id} tag={id}>{t(channelName(id))}</Text>)}
+                  </Picker>
+                )
+                : null}
             </HStack>
           </VStack>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="viewAligned" contentMargins={{ edges: "horizontal", insets: MARGIN }}>
             <HStack spacing={14} scrollTargetLayout>
               <ImportPlate key="import" disabled={running} onRun={run} />
-              {INSTALL_SOURCES.map(source => <BuildPlate key={source} source={source} disabled={running} onRun={run} />)}
+              {(targetRecord === null ? INSTALL_SOURCES : []).map(source => <BuildPlate key={source} source={source} disabled={running} onRun={run} />)}
             </HStack>
           </ScrollView>
           <InstallOptions disabled={running} />
