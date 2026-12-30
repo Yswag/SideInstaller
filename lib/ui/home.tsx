@@ -11,7 +11,7 @@ import {
 } from "../builds"
 import { t, type TranslationKey } from "../i18n"
 import { isValidBundleIdentifier } from "../util"
-import { AppIcon, Caption, Hairline, MARGIN, Readout, WideButton, usePalette, type ReadoutCell } from "./design"
+import { AppIcon, Caption, Hairline, MARGIN, NumberedSteps, Readout, WideButton, usePalette, type ReadoutCell } from "./design"
 import { AppIdsSheet } from "./app-ids"
 import { BUILD_LOOK } from "./app-icons"
 import { AppleTvPage } from "./apple-tv"
@@ -258,7 +258,6 @@ function BuildPlate({ source, disabled, onRun }: { source: InstallSource, disabl
 function PairingSheet() {
   useLiveTick()
   const code = engine.pairingCode
-  const steps = t("step.pair.cardSteps").split("\n")
   return (
     <VStack alignment="leading" spacing={0} padding={{ horizontal: MARGIN, top: 32, bottom: 24 }} presentationDetents={["medium", "large"]} presentationDragIndicator="visible">
       <Caption>{t("step.pair.title")}</Caption>
@@ -271,13 +270,8 @@ function PairingSheet() {
         )
         : <VStack padding={{ top: 12 }} />}
       <Hairline />
-      <VStack alignment="leading" spacing={14} padding={{ top: 18 }}>
-        {steps.map((line, index) => (
-          <HStack key={`${index}`} alignment="firstTextBaseline" spacing={14}>
-            <Text font={15} fontDesign="monospaced" fontWeight="medium" foregroundStyle="tertiaryLabel">{`0${index + 1}`}</Text>
-            <Text font="body" multilineTextAlignment="leading">{line}</Text>
-          </HStack>
-        ))}
+      <VStack alignment="leading" padding={{ top: 18 }}>
+        <NumberedSteps text={t("step.pair.cardSteps")} />
       </VStack>
       <Spacer />
     </VStack>

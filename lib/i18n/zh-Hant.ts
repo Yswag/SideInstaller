@@ -452,7 +452,10 @@ export const zhHant: Catalog = {
   "pairing.appleTv.searching.scan": "掃描埠 {percent}%",
   "pairing.appleTv.searching.probing": "確認埠…",
   "pairing.appleTv.unreachable": "無法連線到 Apple TV。",
-  "pairing.appleTv.portNotFound": "Apple TV 不在配對模式。",
+  "pairing.appleTv.steps":
+    "在 Apple TV 打開「設定」›「遙控器和裝置」›「遙控器 App 和裝置」\n" +
+    "停在該畫面，回到這裡掃描",
+  "pairing.appleTv.portNotFound": "Apple TV 不在配對模式。請在 Apple TV 打開「設定」›「遙控器和裝置」›「遙控器 App 和裝置」，並停在該畫面。",
   "pairing.appleTv.retry": "重試",
 
   "channel.stable": "穩定版",

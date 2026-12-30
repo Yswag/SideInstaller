@@ -453,7 +453,10 @@ export const en = {
   "pairing.appleTv.searching.scan": "Scanning Ports {percent}%",
   "pairing.appleTv.searching.probing": "Checking Port…",
   "pairing.appleTv.unreachable": "Apple TV is unreachable.",
-  "pairing.appleTv.portNotFound": "Apple TV is not in pairing mode.",
+  "pairing.appleTv.steps":
+    "On Apple TV, open Settings › Remotes and Devices › Remote App and Devices\n" +
+    "Stay on that screen, then scan here",
+  "pairing.appleTv.portNotFound": "Apple TV is not in pairing mode. On Apple TV, open Settings › Remotes and Devices › Remote App and Devices and stay on that screen.",
   "pairing.appleTv.retry": "Retry",
 
   "channel.stable": "Stable",
