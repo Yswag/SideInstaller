@@ -1,4 +1,4 @@
-import { Rectangle, ZStack, useEffect, useObservable } from "scripting"
+import { Rectangle, Spacer, VStack, ZStack, useEffect, useObservable } from "scripting"
 import { dismissMilestone, engine, useLiveTick } from "./engine"
 import { HomePage } from "./home"
 import { watchInstallCard } from "./install-card"
@@ -61,13 +61,16 @@ export function RootView() {
           />
         )
         : null}
-      {showingCard
-        ? (
-          <ZStack key="run" zIndex={2} transition={Transition.move("bottom").combined(Transition.opacity())}>
-            <RunScreen />
-          </ZStack>
-        )
-        : null}
+      <VStack spacing={0} zIndex={2} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+        <Spacer minLength={0} />
+        {showingCard
+          ? (
+            <VStack key="run" transition={Transition.move("bottom").combined(Transition.opacity())}>
+              <RunScreen />
+            </VStack>
+          )
+          : null}
+      </VStack>
     </ZStack>
   )
 }

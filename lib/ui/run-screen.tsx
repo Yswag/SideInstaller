@@ -1,6 +1,6 @@
 import {
-  Button, Capsule, HStack, Image, ProgressView, RoundedRectangle, Spacer, Text, VStack,
-  useObservable, type Color,
+  Button, Capsule, GeometryReader, HStack, Image, ProgressView, Rectangle, RoundedRectangle, Spacer, Text, VStack,
+  useObservable, type Color, type VirtualNode,
 } from "scripting"
 import type { StepDefinition } from "../engine"
 import { t } from "../i18n"
@@ -218,6 +218,37 @@ function FailedBody({ stopped }: { stopped: StepDefinition }) {
   )
 }
 
+function MorphCard({ children }: { children: VirtualNode }) {
+  const height = useObservable(0)
+  const shown = height.value ?? 0
+  return (
+    <VStack
+      spacing={0}
+      padding={20}
+      frame={shown > 0 ? { maxWidth: "infinity", height: shown, alignment: "top" } : { maxWidth: "infinity" }}
+      clipped
+      {...glassSurface({ cornerRadius: 36 }, { fallbackFill: "secondarySystemGroupedBackground", strokeOpacity: 0.35 })}
+    >
+      <VStack
+        spacing={0}
+        frame={{ maxWidth: "infinity" }}
+        fixedSize={{ horizontal: false, vertical: true }}
+        background={
+          <GeometryReader>
+            {(proxy) => {
+              const next = Math.round((proxy.size.height + 40) * 2) / 2
+              if (Math.abs(next - shown) >= 0.5) withAnimation(MORPH, () => height.setValue(next))
+              return <Rectangle fill="clear" frame={{ maxWidth: "infinity", maxHeight: "infinity" }} />
+            }}
+          </GeometryReader>
+        }
+      >
+        {children}
+      </VStack>
+    </VStack>
+  )
+}
+
 export function RunScreen() {
   useLiveTick()
   useIpaImporter()
@@ -227,26 +258,9 @@ export function RunScreen() {
   const finished = steps.length > 0 && engine.doneCount === steps.length
   const importing = ipaImporter.isPanelOpen
 
-  const mode = importing
-    ? `import:${ipaImporter.download !== null ? "dl" : ipaImporter.failure !== null ? "err" : "ready"}`
-    : draft !== null
-      ? `draft:${draft.app.id}|${draft.initial.version}`
-      : finished
-        ? "done"
-        : stopped !== null
-          ? `failed:${stopped.id}`
-          : "running"
-
   return (
-    <VStack spacing={0} padding={{ horizontal: 12, bottom: 10 }} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-      <Spacer minLength={0} />
-      <VStack
-        spacing={0}
-        padding={20}
-        frame={{ maxWidth: "infinity" }}
-        animation={{ animation: MORPH, value: mode }}
-        {...glassSurface({ cornerRadius: 36 }, { fallbackFill: "secondarySystemGroupedBackground", strokeOpacity: 0.35 })}
-      >
+    <VStack spacing={0} padding={{ horizontal: 12, bottom: 10 }} frame={{ maxWidth: "infinity" }}>
+      <MorphCard>
         {importing
           ? <ImportBody />
           : draft !== null
@@ -256,7 +270,7 @@ export function RunScreen() {
               : stopped !== null
                 ? <FailedBody stopped={stopped} />
                 : <RunningBody />}
-      </VStack>
+      </MorphCard>
     </VStack>
   )
 }
