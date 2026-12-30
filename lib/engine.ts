@@ -80,9 +80,8 @@ import {
   type AppPlatform, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
 } from "./util"
 import {
-  INSTALL_SOURCES, RELEASE_CHANNELS, channelName, displayName as buildDisplayName, fileSha256,
-  getJson, releaseCatalog, repo as repoOf, repoGone, searchFor,
-  type BuildChoice, type InstallSource, type ReleaseCatalog, type ReleaseChannel, type ReleaseVersion,
+  channelName, displayName as buildDisplayName, fileSha256, getJson, repo as repoOf, repoGone, searchFor,
+  type BuildChoice,
 } from "./builds"
 
 export type StepId = string
@@ -138,7 +137,7 @@ export interface EngineContext {
   /** Null when nothing draws the code; the step then only logs it. */
   surface: PairingCodeSurface | null
   /** Which build to install, resolved from the picker. Absent means this project's one default. */
-  build?: BuildChoice | { source: "import", ipa: DownloadedIpa | null } | { source: "source", target: SourceTarget }
+  build?: { source: "import", ipa: DownloadedIpa | null } | { source: "source", target: SourceTarget }
   /** A manual request to pair again rather than reuse the saved record. */
   forcePairing?: boolean
   /** The Apple TV to target, by its pairing record's UDID. Absent means this iPhone. */
@@ -233,28 +232,9 @@ export function redact(text: string): string {
 
 // MARK: - engine
 
-const SOURCE_KEY = "install.source"
-const CHANNEL_KEY = "install.channel"
 const MORE_MEMORY_KEY = "install.moreMemory"
 const CUSTOM_BUNDLE_KEY = "install.customBundleId"
 const TV_TARGET_KEY = "atv.target"
-
-/** How long a fetched release list is reused, as the Swift app does. */
-const CATALOG_TTL_MS = 15 * 60 * 1000
-
-function versionKey(source: InstallSource, channel: ReleaseChannel): string {
-  return `install.version.${source}.${channel}`
-}
-
-/** Every release a catalogue holds, the two latest ones included. */
-function catalogVersions(catalog: ReleaseCatalog): ReleaseVersion[] {
-  return [
-    ...(catalog.latest.stable === undefined ? [] : [catalog.latest.stable]),
-    ...catalog.others.stable,
-    ...(catalog.latest.nightly === undefined ? [] : [catalog.latest.nightly]),
-    ...catalog.others.nightly,
-  ]
-}
 
 /** Used when no translator is injected: the key itself, which is what tests assert on. */
 const passthrough: Translate = key => key
@@ -399,16 +379,10 @@ export class Engine {
   // before `Script.requestAccess` has settled, and until it has, `Storage` hands out an empty store.
   private tvTargetLoaded = false
   private tvTarget: string | null = null
-  private selectionLoaded = false
-  private source: InstallSource | "import" = "sideStore"
+  private importChosen = false
   private importedIpa: DownloadedIpa | null = null
   private presignedImport: PresignedImport | null = null
   private target: SourceTarget | null = null
-  private channel: ReleaseChannel = "stable"
-  private loadingCatalog: InstallSource | null = null
-  private readonly picked = new Map<string, string>()
-  private readonly catalogs = new Map<InstallSource, ReleaseCatalog>()
-  private readonly catalogFailures = new Map<InstallSource, string>()
 
   constructor(steps: StepDefinition[], options: EngineOptions = {}) {
     this.allSteps = steps
@@ -472,8 +446,8 @@ export class Engine {
   /** What the install step's title names, before its IPA has been unpacked. */
   private installTargetName(): string {
     if (this.target !== null) return this.target.name
-    if (this.source === "import") return this.importedName ?? this.t("install.import")
-    return this.source === "sideStore" ? "SideStore" : "LiveContainer"
+    if (this.importChosen) return this.importedName ?? this.t("install.import")
+    return buildDisplayName(DEFAULT_BUILD.source)
   }
 
   /** Newest first — that is how the console reads. */
@@ -506,67 +480,41 @@ export class Engine {
 
   // MARK: what to install
 
-  private loadSelection() {
-    if (this.selectionLoaded) return
-    this.selectionLoaded = true
-    const source = Storage.get<string>(SOURCE_KEY)
-    if (source === "import" || INSTALL_SOURCES.includes(source as InstallSource)) {
-      this.source = source as InstallSource | "import"
-    }
-    const channel = Storage.get<string>(CHANNEL_KEY)
-    if (channel === "stable" || channel === "nightly") this.channel = channel
-    for (const saved of INSTALL_SOURCES) {
-      for (const track of RELEASE_CHANNELS) {
-        const tag = Storage.get<string>(versionKey(saved, track))
-        if (typeof tag === "string" && tag.length > 0) this.picked.set(`${saved}|${track}`, tag)
-      }
-    }
-  }
-
-  get installSource(): InstallSource | "import" {
-    this.loadSelection()
-    return this.source
+  get isImportChosen(): boolean {
+    return this.importChosen
   }
 
   get sourceTarget(): SourceTarget | null {
     return this.target
   }
 
-  setSourceTarget(target: SourceTarget | null) {
+  setSourceTarget(target: SourceTarget) {
     if (this.target === target) return
     this.target = target
+    this.importChosen = false
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
 
-  setInstallSource(source: InstallSource | "import") {
-    this.loadSelection()
-    if (this.target !== null) {
-      this.target = null
-      if (this.source === source) {
-        if (this.stateOf("install") !== "pending") this.reset("install")
-        this.notify()
-        return
-      }
-    }
-    if (this.source === source) return
-    this.source = source
-    Storage.set(SOURCE_KEY, source)
+  chooseImport() {
+    if (this.importChosen) return
+    this.target = null
+    this.importChosen = true
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
   }
 
   get importedFileName(): string | null {
-    return this.source === "import" ? this.importedName : null
+    return this.importChosen ? this.importedName : null
   }
 
   get importedIcon(): string | null {
-    return this.source === "import" ? this.importedIconPath : null
+    return this.importChosen ? this.importedIconPath : null
   }
 
   /** Set while the imported IPA is the one to install and is to go on as it is. */
   get presigned(): PresignedImport | null {
-    return this.presignedImport !== null && this.target === null && this.installSource === "import" ? this.presignedImport : null
+    return this.importChosen ? this.presignedImport : null
   }
 
   /** The device an install would go to, as far as this app knows it before connecting. */
@@ -605,11 +553,6 @@ export class Engine {
   private importedName: string | null = null
   private importedIconPath: string | null = null
 
-  get releaseChannel(): ReleaseChannel {
-    this.loadSelection()
-    return this.channel
-  }
-
   get requestMoreMemory(): boolean {
     return Storage.get<boolean>(MORE_MEMORY_KEY) === true
   }
@@ -633,15 +576,6 @@ export class Engine {
     this.notify()
   }
 
-  setReleaseChannel(channel: ReleaseChannel) {
-    this.loadSelection()
-    if (this.channel === channel) return
-    this.channel = channel
-    Storage.set(CHANNEL_KEY, channel)
-    if (this.stateOf("install") !== "pending") this.reset("install")
-    this.notify()
-  }
-
   get tvTargetUdid(): string | null {
     if (!this.tvTargetLoaded) {
       this.tvTargetLoaded = true
@@ -661,76 +595,6 @@ export class Engine {
     Storage.set(TV_TARGET_KEY, udid ?? "")
     if (this.stateOf("install") !== "pending") this.reset("install")
     this.notify()
-  }
-
-  /** The release picked under Advanced for this build and channel, or undefined for "Latest". */
-  get pickedTag(): string | undefined {
-    this.loadSelection()
-    return this.source === "import" ? undefined : this.picked.get(`${this.source}|${this.channel}`)
-  }
-
-  pickedTagFor(source: InstallSource): string | undefined {
-    this.loadSelection()
-    return this.picked.get(`${source}|${this.channel}`)
-  }
-
-  setPickedTag(tag: string | undefined) {
-    this.loadSelection()
-    if (this.source === "import") return
-    const key = `${this.source}|${this.channel}`
-    if (tag === undefined) this.picked.delete(key)
-    else this.picked.set(key, tag)
-    Storage.set(versionKey(this.source, this.channel), tag ?? "")
-    if (this.stateOf("install") !== "pending") this.reset("install")
-    this.notify()
-  }
-
-  /** The picked release itself, resolved against the loaded catalogue. */
-  get selectedVersion(): ReleaseVersion | undefined {
-    const tag = this.pickedTag
-    if (tag === undefined) return undefined
-    if (this.installSource === "import") return undefined
-    const catalog = this.catalogOf(this.installSource)
-    if (catalog === undefined) return undefined
-    return catalogVersions(catalog).find(version => version.tag === tag)
-  }
-
-  catalogOf(source: InstallSource): ReleaseCatalog | undefined {
-    return this.catalogs.get(source)
-  }
-
-  catalogErrorOf(source: InstallSource): string | undefined {
-    return this.catalogFailures.get(source)
-  }
-
-  get catalogLoading(): InstallSource | null {
-    return this.loadingCatalog
-  }
-
-  /** Lists a build's releases for the version picker, reusing a list fetched in the last 15 minutes. */
-  async loadCatalog(source: InstallSource, force = false): Promise<void> {
-    if (this.loadingCatalog === source) return
-    const cached = this.catalogs.get(source)
-    if (!force && cached !== undefined && Date.now() - cached.fetched < CATALOG_TTL_MS) return
-    this.loadingCatalog = source
-    this.catalogFailures.delete(source)
-    this.notify()
-    try {
-      const catalog = await releaseCatalog(source, getJson, Date.now())
-      this.catalogs.set(source, catalog)
-      this.say("build.listed", {
-        name: buildDisplayName(source),
-        stable: catalog.others.stable.length,
-        nightly: catalog.others.nightly.length,
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.catalogFailures.set(source, message)
-      this.say("build.listFailed", { name: buildDisplayName(source), message }, "warn")
-    } finally {
-      if (this.loadingCatalog === source) this.loadingCatalog = null
-      this.notify()
-    }
   }
 
   // MARK: what Settings shows
@@ -1930,9 +1794,7 @@ export class Engine {
       surface: this.surface,
       build: this.target !== null
         ? { source: "source", target: this.target }
-        : this.installSource === "import"
-          ? { source: "import", ipa: this.importedIpa }
-          : { source: this.installSource, channel: this.releaseChannel, version: this.selectedVersion },
+        : this.importChosen ? { source: "import", ipa: this.importedIpa } : undefined,
     }
   }
 
@@ -3468,7 +3330,7 @@ export async function acquireArchive(
     }
     return { ipa, imported: false }
   }
-  const choice: BuildChoice = (build?.source === "source" ? build.target.build : build) ?? DEFAULT_BUILD
+  const choice: BuildChoice = build?.target.build ?? DEFAULT_BUILD
   const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
   return { ipa: override.length > 0 ? await download(override, ctx) : await chosen(ctx, choice), imported: false }
 }

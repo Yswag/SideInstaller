@@ -1,17 +1,6 @@
-import { BUILD_PROFILES, type BuildProfile, type InstallSource } from "../builds"
+import { BUILD_PROFILES, type BuildProfile } from "../builds"
 import { iconFile } from "../icons"
-import type { TranslationKey } from "../i18n"
 import { sourceLibrary } from "./source-manager"
-
-export interface BuildLook extends BuildProfile {
-  note: TranslationKey
-}
-
-export const BUILD_LOOK: Record<InstallSource, BuildLook> = {
-  sideStore: { ...BUILD_PROFILES.sideStore, note: "home.plate.sideStore" },
-  liveContainer: { ...BUILD_PROFILES.liveContainer, note: "home.plate.liveContainer" },
-  liveContainerPlain: { ...BUILD_PROFILES.liveContainerPlain, note: "home.plate.liveContainerPlain" },
-}
 
 const KNOWN: Record<string, BuildProfile> = {
   [BUILD_PROFILES.sideStore.bundleIdentifier]: BUILD_PROFILES.sideStore,

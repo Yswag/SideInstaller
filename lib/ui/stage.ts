@@ -4,7 +4,7 @@ import { t, type TranslationKey } from "../i18n"
 import { runFraction } from "../progress"
 import { engine } from "./engine"
 
-export const STAGE_LABEL: Record<string, TranslationKey> = {
+const STAGE_LABEL: Record<string, TranslationKey> = {
   reflection: "stage.reflection",
   signin: "stage.signin",
   identity: "stage.identity",
@@ -56,7 +56,6 @@ export interface InstallIdentity {
 export function installIdentity(): InstallIdentity {
   const target = engine.sourceTarget
   if (target !== null) return { name: target.name, iconURL: target.iconURL, tint: target.tint }
-  const source = engine.installSource
-  if (source === "import") return { name: engine.importedFileName ?? t("install.import"), iconFile: engine.importedIcon }
-  return { name: buildName(source), iconURL: BUILD_PROFILES[source].icon, tint: BUILD_PROFILES[source].tint }
+  if (engine.isImportChosen) return { name: engine.importedFileName ?? t("install.import"), iconFile: engine.importedIcon }
+  return { name: buildName("sideStore"), iconURL: BUILD_PROFILES.sideStore.icon, tint: BUILD_PROFILES.sideStore.tint }
 }

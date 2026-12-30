@@ -9,6 +9,7 @@ import { inspectIpaSignature, loadPresignedChoice, presignedKindFor, type IpaSig
 import { importedArchivePath } from "../util"
 import type { PresignedImport } from "../engine"
 import { engine, useLiveTick } from "./engine"
+import { afterDismissal } from "./run-presenter"
 
 export interface ReadyIpa extends DownloadedArchive {
   icon: string | null
@@ -55,7 +56,22 @@ class IpaImporter {
   private busy = false
   private handedOver = false
   private chosen: ReadyIpa | null = null
+  private presented = false
   download: IpaDownload | null = null
+  failure: string | null = null
+
+  get isPanelOpen(): boolean {
+    return this.presented
+  }
+
+  closePanel(): void {
+    this.transfer?.cancel()
+    if (!this.presented) return
+    this.presented = false
+    this.failure = null
+    if (!this.handedOver) this.discardChosen()
+    this.notify()
+  }
 
   get ready(): ReadyIpa | null {
     return this.handedOver && !engine.hasImportedIpa ? null : this.chosen
@@ -91,6 +107,7 @@ class IpaImporter {
         await Dialog.alert(t("sources.error.invalidURL"))
         return
       }
+      await afterDismissal()
       const host: string = addressHost(address)
       this.download = { host, bytes: 0, fraction: null }
       this.transfer = startArchiveTransfer(address, importedArchivePath(Date.now()), progress => {
@@ -98,7 +115,7 @@ class IpaImporter {
         this.download = { host, ...progress }
         this.notify()
       })
-      this.notify()
+      this.showPanel()
       try {
         await this.accept(await this.transfer.finished)
       } finally {
@@ -119,7 +136,7 @@ class IpaImporter {
       const { ready } = this
       if (ready === null) return
       const presigned = await askHowToInstall(ready.signature)
-      if (presigned === undefined || engine.inRun) return
+      if (presigned === undefined || engine.inRun || !this.presented) return
       this.give(ready, presigned)
       accepted = true
     })
@@ -127,7 +144,7 @@ class IpaImporter {
   }
 
   private give({ path, bytes, name, icon }: ReadyIpa, presigned: PresignedImport | null): void {
-    engine.setInstallSource("import")
+    engine.chooseImport()
     engine.setImportedIpa({ path, bytes }, name, icon, presigned)
     this.handedOver = true
   }
@@ -140,10 +157,34 @@ class IpaImporter {
   private async accept(archive: DownloadedArchive): Promise<void> {
     const icon: string | null = (await extractIpaIcon(archive.path))?.path ?? null
     const signature: IpaSignature | null = await inspectIpaSignature(archive.path)
-    const previous: ReadyIpa | null = this.chosen
+    if (!this.handedOver) this.discardChosen()
     this.chosen = { ...archive, icon, signature }
-    if (previous !== null && !this.handedOver && FileManager.existsSync(previous.path)) FileManager.removeSync(previous.path)
     this.handedOver = false
+    this.showPanel()
+  }
+
+  private discardChosen(): void {
+    const path: string | undefined = this.chosen?.path
+    this.chosen = null
+    if (path !== undefined && FileManager.existsSync(path)) FileManager.removeSync(path)
+  }
+
+  private showPanel(): void {
+    this.failure = null
+    this.presented = true
+    this.notify()
+  }
+
+  private async report(error: unknown): Promise<void> {
+    if (error instanceof ArchiveTransferError && error.problem === "cancelled") {
+      this.closePanel()
+      return
+    }
+    if (!this.presented) {
+      await Dialog.alert(messageOf(error))
+      return
+    }
+    this.failure = messageOf(error)
     this.notify()
   }
 
@@ -153,7 +194,7 @@ class IpaImporter {
     try {
       await work()
     } catch (error) {
-      if (!(error instanceof ArchiveTransferError && error.problem === "cancelled")) await Dialog.alert(messageOf(error))
+      await this.report(error)
     } finally {
       this.busy = false
     }

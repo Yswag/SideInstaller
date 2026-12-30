@@ -1,56 +1,73 @@
-import { TabView, Tab, ZStack, useObservable, useEffect } from "scripting"
-import { t } from "../i18n"
-import { dismissMilestone, useLiveTick } from "./engine"
+import { Rectangle, ZStack, useEffect, useObservable } from "scripting"
+import { dismissMilestone, engine, useLiveTick } from "./engine"
+import { HomePage } from "./home"
 import { watchInstallCard } from "./install-card"
-import { AppsPage } from "./apps"
-import { HomePage, MilestoneSheet, milestoneNow } from "./home"
-import { SourcesPage } from "./sources"
-import { ToolsPage } from "./tools"
-import { SettingsPage } from "./settings"
+import { ipaImporter, useIpaImporter } from "./ipa-importer"
+import { MilestoneSheet, milestoneNow } from "./milestones"
+import { runPresenter, useRunView } from "./run-presenter"
+import { RunScreen } from "./run-screen"
+
+const COVER = Animation.smooth({ duration: 0.35 })
 
 export function RootView() {
   useLiveTick()
+  useIpaImporter()
   useEffect(watchInstallCard, [])
-  const page = useObservable("install")
-  const settings = useObservable(false)
+  const view = useRunView()
   const milestoneTick = useObservable(0)
 
-  const openSettings = () => settings.setValue(true)
-  const showInstall = () => page.setValue("install")
-
-  const milestone = milestoneNow()
-  const closeMilestone = () => {
+  const showingCard = view === "open" || ipaImporter.isPanelOpen
+  const rawMilestone = milestoneNow()
+  const milestone = rawMilestone === "installed" && view === "open" ? null : rawMilestone
+  const closeMilestone = (): void => {
     if (milestone === null) return
     dismissMilestone(milestone)
+    if (milestone === "installed") runPresenter.close()
     milestoneTick.setValue((milestoneTick.value ?? 0) + 1)
+  }
+
+  const dismissCard = (): void => {
+    if (ipaImporter.isPanelOpen) {
+      if (ipaImporter.download === null) ipaImporter.closePanel()
+      return
+    }
+    if (runPresenter.draft !== null || !engine.inRun) {
+      runPresenter.close()
+      return
+    }
+    runPresenter.minimize()
   }
 
   return (
     <ZStack
       frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      animation={{ animation: COVER, value: showingCard }}
       sheet={{
         isPresented: milestone !== null,
         onChanged: (open: boolean) => { if (!open) closeMilestone() },
         content: <MilestoneSheet milestone={milestone} onClose={closeMilestone} />,
       }}
     >
-      <TabView
-        selection={page}
-        sheet={{ isPresented: settings, content: <SettingsPage /> }}
-      >
-        <Tab title={t("tab.install")} systemImage="iphone" value="install">
-          <HomePage onSettings={openSettings} />
-        </Tab>
-        <Tab title={t("tab.sources")} systemImage="square.stack" value="sources">
-          <SourcesPage onSettings={openSettings} onInstall={showInstall} />
-        </Tab>
-        <Tab title={t("tab.apps")} systemImage="checkmark.seal" value="apps">
-          <AppsPage onSettings={openSettings} onShowInstall={showInstall} />
-        </Tab>
-        <Tab title={t("tab.tools")} systemImage="wrench.and.screwdriver" value="tools">
-          <ToolsPage onSettings={openSettings} onShowInstall={showInstall} />
-        </Tab>
-      </TabView>
+      <HomePage />
+      {showingCard
+        ? (
+          <Rectangle
+            key="backdrop"
+            fill="rgba(0,0,0,0.34)"
+            ignoresSafeArea
+            zIndex={1}
+            transition={Transition.opacity()}
+            onTapGesture={dismissCard}
+          />
+        )
+        : null}
+      {showingCard
+        ? (
+          <ZStack key="run" zIndex={2} transition={Transition.move("bottom").combined(Transition.opacity())}>
+            <RunScreen />
+          </ZStack>
+        )
+        : null}
     </ZStack>
   )
 }

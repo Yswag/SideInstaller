@@ -91,18 +91,18 @@ function loadImage(path: string): UIImage | null {
   return images.get(path) ?? null
 }
 
-export function AppIcon({ url, file, name, size, saturation = 1, badge }: {
+export function AppIcon({ url, file, name, size, saturation = 1, ribbon }: {
   url?: string
   file?: string | null
   name: string
   size: number
   saturation?: number
-  badge?: string
+  ribbon?: string
 }) {
   const icon = <IconArtwork url={url} file={file ?? undefined} name={name} size={size} saturation={saturation} />
-  if (badge === undefined) return icon
+  if (ribbon === undefined) return icon
   return (
-    <ZStack frame={{ width: size, height: size }} overlay={{ alignment: "bottom", content: <IconBadge label={badge} size={size} /> }}>
+    <ZStack frame={{ width: size, height: size }} overlay={{ alignment: "bottom", content: <IconBadge label={ribbon} size={size} /> }}>
       {icon}
     </ZStack>
   )
@@ -160,56 +160,6 @@ export function WideButton({ title, palette, action, disabled = false, busy = fa
   )
 }
 
-export interface ReadoutCell {
-  label: string
-  value: string
-  warn?: boolean
-  fills?: boolean
-  action?: () => void
-}
-
-function ReadoutValue({ cell, leading, trailing, compact }: { cell: ReadoutCell, leading: number, trailing: number, compact: boolean }) {
-  const body = (
-    <VStack
-      alignment="leading"
-      spacing={5}
-      padding={{ leading, trailing }}
-      frame={compact ? undefined : { maxWidth: "infinity", alignment: "leading" }}
-      fixedSize={compact}
-      contentShape="rect"
-    >
-      <Caption>{cell.label}</Caption>
-      <Text font="subheadline" fontWeight="semibold" monospacedDigit lineLimit={1} minScaleFactor={0.85} truncationMode="middle" foregroundStyle={cell.warn === true ? "systemOrange" : "label"}>
-        {cell.value}
-      </Text>
-    </VStack>
-  )
-  if (cell.action === undefined) return body
-  return <Button action={cell.action} buttonStyle="plain">{body}</Button>
-}
-
-export function Readout({ cells }: { cells: ReadoutCell[] }) {
-  const weighted = cells.some(cell => cell.fills === true)
-  return (
-    <HStack alignment="top" spacing={0}>
-      {cells.map((cell, index) => {
-        const compact = weighted && cell.fills !== true
-        return (
-          <HStack key={cell.label} spacing={0} frame={compact ? undefined : { maxWidth: "infinity" }}>
-            {index > 0 ? <Rectangle fill="separator" frame={{ width: 0.5, height: 34 }} /> : null}
-            <ReadoutValue
-              cell={cell}
-              leading={index > 0 ? 14 : 0}
-              trailing={weighted && index < cells.length - 1 ? 14 : 0}
-              compact={compact}
-            />
-          </HStack>
-        )
-      })}
-    </HStack>
-  )
-}
-
 export function EmptyState({ systemImage, title, action }: { systemImage: string, title: string, action?: { title: string, run: () => void } }) {
   return (
     <VStack spacing={12} frame={{ maxWidth: "infinity" }} padding={{ vertical: 80 }}>
@@ -263,21 +213,6 @@ export function SkeletonRows({ count = 3 }: { count?: number }) {
 
 export function lifeColor(days: number): Color {
   return days <= 1 ? "systemRed" : days <= 3 ? "systemOrange" : "systemGreen"
-}
-
-export function DayGauge({ days, color, total = 7 }: { days: number, color: Color, total?: number }) {
-  return (
-    <HStack spacing={3} alignment="bottom">
-      {Array.from({ length: total }, (_, index) => (
-        <Rectangle
-          key={index}
-          fill={index < days ? color : "quaternaryLabel"}
-          frame={{ width: 4, height: 18 }}
-          clipShape="capsule"
-        />
-      ))}
-    </HStack>
-  )
 }
 
 export function megabytes(bytes: number | undefined): string {

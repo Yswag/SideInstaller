@@ -1,51 +1,47 @@
 import {
   Button, HStack, Image, LazyVStack, Rectangle, ScrollView, Spacer, Text, VStack, useColorScheme, useState,
+  type Color,
 } from "scripting"
 import { t } from "../i18n"
 import type { SourceApp, SourceVersion } from "../sources"
 import { AppIcon, Caption, EDGE, Hairline, megabytes, paletteOf, shortDate, type Palette } from "./design"
 import { engine, useLiveTick } from "./engine"
+import { GlassButton } from "./glass"
 import { usePage } from "./paging"
-import { targetOf } from "./source-manager"
+import { runPresenter } from "./run-presenter"
+import { RunBar } from "./run-screen"
 
 const ICON_SIZE = 116
 const VERSIONS_PAGE = 30
 const DESCRIPTION_LINES = 3
 const LINE_UNITS = 38
 
-function InstallPill({ title, palette, disabled, action }: { title: string, palette: Palette, disabled: boolean, action: () => void }) {
-  return (
-    <Button action={action} buttonStyle="plain" disabled={disabled}>
-      <Text
-        font="subheadline"
-        fontWeight="bold"
-        foregroundStyle={palette.onFill}
-        padding={{ horizontal: 24, vertical: 8 }}
-        background={<Rectangle fill={palette.fill} clipShape="capsule" />}
-        opacity={disabled ? 0.35 : 1}
-      >
-        {title}
-      </Text>
-    </Button>
-  )
-}
-
-function Header({ app, sourceName, palette, installing, disabled, onInstall }: {
+function Header({ app, sourceName, palette, installing, locked, onInstall }: {
   app: SourceApp
   sourceName: string
   palette: Palette
   installing: boolean
-  disabled: boolean
+  locked: boolean
   onInstall: () => void
 }) {
+  const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
+  const ink: Color = palette.fill === "label" ? "white" : palette.onFill
   return (
     <HStack alignment="top" spacing={18} padding={{ horizontal: EDGE, top: 8, bottom: 26 }}>
-      <AppIcon url={app.iconURL} name={app.name} size={ICON_SIZE} badge={app.beta ? "Beta" : undefined} />
+      <AppIcon url={app.iconURL} name={app.name} size={ICON_SIZE} ribbon={app.beta ? "Beta" : undefined} />
       <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", minHeight: ICON_SIZE, alignment: "topLeading" }}>
         <Text font="title2" fontWeight="bold" kerning={-0.4} lineLimit={2} minScaleFactor={0.85}>{app.name}</Text>
         <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>{app.developer.length > 0 ? app.developer : sourceName}</Text>
         <Spacer minLength={8} />
-        <InstallPill title={installing ? t("detail.installing") : t("detail.install")} palette={palette} disabled={disabled} action={onInstall} />
+        <GlassButton
+          title={installing ? t("detail.installing") : t("detail.install")}
+          prominent
+          size="small"
+          accent={accent}
+          ink={ink}
+          locked={locked}
+          action={onInstall}
+        />
       </VStack>
     </HStack>
   )
@@ -142,12 +138,12 @@ function sharedVersions(versions: SourceVersion[]): Set<string> {
   return shared
 }
 
-function VersionRow({ app, version, notes, palette, disabled, onInstall }: {
+function VersionRow({ app, version, notes, palette, locked, onInstall }: {
   app: SourceApp
   version: SourceVersion
   notes?: string
   palette: Palette
-  disabled: boolean
+  locked: boolean
   onInstall: (version: SourceVersion) => void
 }) {
   return (
@@ -162,17 +158,17 @@ function VersionRow({ app, version, notes, palette, disabled, onInstall }: {
           ? <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={2} multilineTextAlignment="leading">{notes}</Text>
           : null}
       </VStack>
-      <Button action={() => onInstall(version)} buttonStyle="plain" disabled={disabled}>
-        <Image systemName="arrow.down.circle" font="title2" foregroundStyle={palette.text} opacity={disabled ? 0.35 : 1} accessibilityLabel={`${t("detail.install")} ${app.name} ${version.version}`} />
+      <Button action={() => onInstall(version)} buttonStyle="plain" disabled={locked}>
+        <Image systemName="arrow.down.circle" font="title2" foregroundStyle={palette.text} opacity={locked ? 0.35 : 1} accessibilityLabel={`${t("detail.install")} ${app.name} ${version.version}`} />
       </Button>
     </HStack>
   )
 }
 
-function OtherVersions({ app, palette, disabled, onInstall }: {
+function OtherVersions({ app, palette, locked, onInstall }: {
   app: SourceApp
   palette: Palette
-  disabled: boolean
+  locked: boolean
   onInstall: (version: SourceVersion) => void
 }) {
   const { shown, more } = usePage(app.versions.slice(1), VERSIONS_PAGE)
@@ -190,7 +186,7 @@ function OtherVersions({ app, palette, disabled, onInstall }: {
               version={version}
               notes={shared.has(version.version) ? version.notes?.replace(/\s+/g, " ") : undefined}
               palette={palette}
-              disabled={disabled}
+              locked={locked}
               onInstall={onInstall}
             />
           </VStack>
@@ -201,34 +197,33 @@ function OtherVersions({ app, palette, disabled, onInstall }: {
   )
 }
 
-export function AppDetail({ app, sourceName, onInstall }: { app: SourceApp, sourceName: string, onInstall: () => void }) {
+export function AppDetail({ app, sourceName }: { app: SourceApp, sourceName: string }) {
   useLiveTick()
   const scheme = useColorScheme()
   const palette = paletteOf(app.tint, scheme === "dark" ? "dark" : "light")
   const latest = app.versions[0]
-  const running = engine.isRunning
-
-  const install = (version: SourceVersion): void => {
-    engine.setSourceTarget(targetOf(app, version))
-    onInstall()
-    void engine.runAll()
-  }
+  const running = engine.inRun
 
   return (
-    <ScrollView navigationTitle="" navigationBarTitleDisplayMode="inline" tint={palette.text}>
+    <ScrollView
+      navigationTitle=""
+      navigationBarTitleDisplayMode="inline"
+      tint={palette.text}
+      safeAreaInset={{ bottom: { content: <RunBar /> } }}
+    >
       <VStack alignment="leading" spacing={0} padding={{ bottom: 48 }}>
         <Header
           app={app}
           sourceName={sourceName}
           palette={palette}
           installing={running && engine.sourceTarget?.name === app.name}
-          disabled={running}
-          onInstall={() => install(latest)}
+          locked={running}
+          onInstall={() => runPresenter.prepare(app, latest)}
         />
         <Facts version={latest} />
         <Screenshots app={app} />
         {app.description !== undefined ? <Description text={app.description} palette={palette} /> : null}
-        <OtherVersions app={app} palette={palette} disabled={running} onInstall={install} />
+        <OtherVersions app={app} palette={palette} locked={running} onInstall={version => runPresenter.prepare(app, version)} />
       </VStack>
     </ScrollView>
   )

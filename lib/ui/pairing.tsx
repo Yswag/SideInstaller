@@ -1,12 +1,11 @@
-import { Button, HStack, Image, Picker, ScrollView, Spacer, Text, VStack, useObservable } from "scripting"
+import { Button, List, Picker, Rectangle, Section, Text, useObservable, type VirtualNode } from "scripting"
 import { t } from "../i18n"
 import type { PairingExportFormat } from "../rpp"
 import type { Bytes } from "../util"
-import { Caption, Hairline, MARGIN, WideButton, type Palette } from "./design"
 import { engine, useLiveTick } from "./engine"
-import { AppleTvSection } from "./apple-tv"
-
-const NEUTRAL: Palette = { fill: "label", onFill: "systemBackground", text: "label" }
+import { AppleTvList } from "./apple-tv"
+import { ValueRow, WorkingRow } from "./list-rows"
+import { RunBar } from "./run-screen"
 
 function readPickedBytes(path: string): Bytes {
   const raw: any = FileManager.readAsBytesSync(path)
@@ -108,44 +107,61 @@ async function exportClipboard(): Promise<void> {
   }
 }
 
-function ActionRow({ systemImage, title, disabled, action }: { systemImage: string, title: string, disabled: boolean, action: () => void }) {
-  return (
-    <Button action={action} buttonStyle="plain" disabled={disabled}>
-      <HStack spacing={14} padding={{ vertical: 16 }} contentShape="rect" opacity={disabled ? 0.35 : 1}>
-        <Image systemName={systemImage} font="body" fontWeight="medium" foregroundStyle="secondaryLabel" frame={{ width: 24 }} />
-        <Text font="body" foregroundStyle="label">{title}</Text>
-        <Spacer />
-      </HStack>
-    </Button>
-  )
-}
-
 export function PairingPage() {
   const segment = useObservable<"local" | "appleTv">("local")
   const current = segment.value === "appleTv" ? "appleTv" : "local"
-  return (
-    <ScrollView navigationTitle="" navigationBarTitleDisplayMode="inline">
-      <VStack alignment="leading" spacing={0} padding={{ horizontal: MARGIN, bottom: 40 }}>
-        <Caption>{t("tool.pairing")}</Caption>
-        <VStack padding={{ top: 12, bottom: 24 }}>
-          <Picker
-            title={t("tool.pairing")}
-            value={current}
-            onChanged={(value: unknown) => segment.setValue(value === "appleTv" ? "appleTv" : "local")}
-            pickerStyle="segmented"
-            frame={{ maxWidth: "infinity" }}
-          >
-            <Text tag="local">{t("pairing.segment.local")}</Text>
-            <Text tag="appleTv">{t("pairing.segment.appleTv")}</Text>
-          </Picker>
-        </VStack>
-        {current === "appleTv" ? <AppleTvSection /> : <LocalPairing />}
-      </VStack>
-    </ScrollView>
+  const switcher = (
+    <Section>
+      <Picker
+        title={t("tool.pairing")}
+        value={current}
+        onChanged={(value: unknown) => segment.setValue(value === "appleTv" ? "appleTv" : "local")}
+        pickerStyle="segmented"
+        listRowBackground={<Rectangle fill="clear" />}
+        listRowInsets={0}
+      >
+        <Text tag="local">{t("pairing.segment.local")}</Text>
+        <Text tag="appleTv">{t("pairing.segment.appleTv")}</Text>
+      </Picker>
+    </Section>
   )
+  return current === "appleTv"
+    ? <AppleTvList title={t("tool.pairing")} switcher={switcher} />
+    : <LocalPairing switcher={switcher} />
 }
 
-function LocalPairing() {
+interface PairingAction {
+  key: string
+  systemImage: string
+  title: string
+  run: () => void
+  destructive?: boolean
+}
+
+function pairingActions(lockdown: boolean, exists: boolean): PairingAction[] {
+  const exports: PairingAction[] = exists
+    ? [
+      { key: "export", systemImage: "square.and.arrow.up", title: t("pairing.export"), run: () => { void exportFile() } },
+      { key: "exportClipboard", systemImage: "doc.on.doc", title: t("pairing.exportClipboard"), run: () => { void exportClipboard() } },
+    ]
+    : []
+  if (!lockdown) {
+    return [
+      { key: "importFile", systemImage: "square.and.arrow.down", title: t("pairing.importFile"), run: () => { void importRecord(false) } },
+      { key: "importClipboard", systemImage: "doc.on.clipboard", title: t("pairing.importClipboard"), run: () => { void importRecord(true) } },
+      ...exports,
+    ]
+  }
+  return [
+    { key: "importLockdown", systemImage: "square.and.arrow.down", title: t("pairing.importLockdown"), run: () => { void importLockdownFile() } },
+    ...exports,
+    ...(exists
+      ? [{ key: "removeLockdown", systemImage: "trash", title: t("pairing.removeLockdown"), run: () => { void removeLockdownFile() }, destructive: true }]
+      : []),
+  ]
+}
+
+function LocalPairing({ switcher }: { switcher: VirtualNode }) {
   useLiveTick()
   const pressed = useObservable(false)
   const mode = engine.pairingMode
@@ -157,85 +173,63 @@ function LocalPairing() {
   const failed = engine.stateOf("pair") === "failed" && !cancelled
   const finishedHere = pressed.value === true && !generating
   const busy = engine.isRunning
+  const status = lockdown
+    ? t(exists ? "pairing.lockdownReady" : "pairing.lockdownNone")
+    : t(exists ? "pairing.fileReady" : "pairing.fileNone")
 
-  const generate = () => {
+  const generate = (): void => {
     if (busy) return
     pressed.setValue(true)
     void engine.runStep("pair", true)
   }
 
-  const actions = lockdown
-    ? [
-      { key: "importLockdown", systemImage: "square.and.arrow.down", title: t("pairing.importLockdown"), run: () => { void importLockdownFile() }, shown: true },
-      { key: "exportLockdown", systemImage: "square.and.arrow.up", title: t("pairing.export"), run: () => { void exportFile() }, shown: exists },
-      { key: "exportLockdownClipboard", systemImage: "doc.on.doc", title: t("pairing.exportClipboard"), run: () => { void exportClipboard() }, shown: exists },
-      { key: "removeLockdown", systemImage: "trash", title: t("pairing.removeLockdown"), run: () => { void removeLockdownFile() }, shown: exists },
-    ].filter(action => action.shown)
-    : [
-      { key: "importFile", systemImage: "square.and.arrow.down", title: t("pairing.importFile"), run: () => { void importRecord(false) }, shown: true },
-      { key: "importClipboard", systemImage: "doc.on.clipboard", title: t("pairing.importClipboard"), run: () => { void importRecord(true) }, shown: true },
-      { key: "export", systemImage: "square.and.arrow.up", title: t("pairing.export"), run: () => { void exportFile() }, shown: exists },
-      { key: "exportClipboard", systemImage: "doc.on.doc", title: t("pairing.exportClipboard"), run: () => { void exportClipboard() }, shown: exists },
-    ].filter(action => action.shown)
-
   return (
-    <>
-      <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6}>
-        {device?.name ?? t("tool.pairing")}
-      </Text>
-        <Text font={42} fontWeight="bold" kerning={-1.2} lineLimit={1} minScaleFactor={0.6} foregroundStyle={exists ? "tertiaryLabel" : "systemOrange"} padding={{ bottom: 16 }}>
-          {lockdown
-            ? exists ? t("pairing.lockdownReady") : t("pairing.lockdownNone")
-            : generating ? t("pairing.generating") : exists ? t("pairing.fileReady") : t("pairing.fileNone")}
-        </Text>
-        <VStack alignment="leading" spacing={0} padding={{ bottom: 24 }}>
-          <Picker
-            title=""
-            value={mode}
-            onChanged={(value: unknown) => engine.setPairingMode(value === "lockdown" ? "lockdown" : "rp")}
-            pickerStyle="segmented"
+    <List
+      navigationTitle={t("tool.pairing")}
+      navigationBarTitleDisplayMode="inline"
+      listStyle="insetGroup"
+      safeAreaInset={{ bottom: { content: <RunBar /> } }}
+    >
+      {switcher}
+      <Section>
+        <ValueRow title={device?.name ?? t("pairing.segment.local")} value={status} warn={!exists} />
+        <Picker
+          title={t("pairing.file")}
+          value={mode}
+          onChanged={(value: unknown) => engine.setPairingMode(value === "lockdown" ? "lockdown" : "rp")}
+          disabled={busy}
+        >
+          <Text tag="rp">{t("pairing.mode.rp")}</Text>
+          <Text tag="lockdown">{t("pairing.mode.lockdown")}</Text>
+        </Picker>
+      </Section>
+      {lockdown
+        ? null
+        : (
+          <Section>
+            {generating
+              ? <WorkingRow title={t("pairing.generating")} />
+              : <Button title={t(exists ? "pairing.regenerate" : "pairing.generate")} action={generate} disabled={busy} />}
+            {generating
+              ? <Button title={t("button.cancel")} role="destructive" action={() => engine.cancelPairing()} />
+              : null}
+            {finishedHere && failed
+              ? <Text font="subheadline" foregroundStyle="systemRed" multilineTextAlignment="leading">{engine.detailOf("pair")}</Text>
+              : null}
+          </Section>
+        )}
+      <Section>
+        {pairingActions(lockdown, exists).map(action => (
+          <Button
+            key={action.key}
+            title={action.title}
+            systemImage={action.systemImage}
+            role={action.destructive === true ? "destructive" : undefined}
+            action={action.run}
             disabled={busy}
-            frame={{ maxWidth: "infinity" }}
-          >
-            <Text tag="rp">{t("pairing.mode.rp")}</Text>
-            <Text tag="lockdown">{t("pairing.mode.lockdown")}</Text>
-          </Picker>
-        </VStack>
-        {lockdown
-          ? null
-          : (
-            <>
-              <WideButton
-                title={generating ? t("pairing.generating") : exists ? t("pairing.regenerate") : t("pairing.generate")}
-                palette={NEUTRAL}
-                busy={generating}
-                disabled={busy}
-                action={generate}
-              />
-              {generating
-                ? (
-                  <Button action={() => engine.cancelPairing()} buttonStyle="plain">
-                    <Text font="body" fontWeight="semibold" foregroundStyle="systemRed" frame={{ maxWidth: "infinity" }} padding={{ vertical: 14 }}>
-                      {t("button.cancel")}
-                    </Text>
-                  </Button>
-                )
-                : null}
-              {finishedHere && failed
-                ? <Text font="footnote" foregroundStyle="systemRed" multilineTextAlignment="leading" padding={{ top: 14 }}>{engine.detailOf("pair")}</Text>
-                : null}
-            </>
-          )}
-        <VStack spacing={0} padding={{ top: lockdown ? 0 : 28 }}>
-          <Hairline />
-          {actions.map((action, index) => (
-            <VStack key={action.key} spacing={0}>
-              {index > 0 ? <Hairline /> : null}
-              <ActionRow systemImage={action.systemImage} title={action.title} disabled={busy} action={action.run} />
-            </VStack>
-          ))}
-          <Hairline />
-        </VStack>
-    </>
+          />
+        ))}
+      </Section>
+    </List>
   )
 }

@@ -1,4 +1,4 @@
-import type { Source, SourceApp } from "./parse"
+import type { Source, SourceApp, SourceVersion } from "./parse"
 
 export interface AppMatch {
   source: Source
@@ -14,16 +14,23 @@ export function searchApps(sources: readonly Source[], query: string): AppMatch[
     .map(app => ({ source, app })))
 }
 
+export function newestFirst(sources: readonly Source[], now: number): AppMatch[] {
+  return ranked(sources, now).map(entry => entry.match)
+}
+
 export function recentlyUpdated(sources: readonly Source[], now: number): AppMatch | null {
-  let newest: AppMatch | null = null
-  let newestTime = -Infinity
-  for (const match of searchApps(sources, "")) {
-    const time = updatedAt(match.app, now + CLOCK_TOLERANCE_MS)
-    if (time <= newestTime) continue
-    newest = match
-    newestTime = time
-  }
-  return newest
+  const [newest] = ranked(sources, now)
+  return newest === undefined || newest.time === -Infinity ? null : newest.match
+}
+
+export function releaseOf(app: SourceApp): SourceVersion {
+  return app.versions.find(version => version.build?.channel !== "nightly") ?? app.versions[0]
+}
+
+function ranked(sources: readonly Source[], now: number): { match: AppMatch, time: number }[] {
+  return searchApps(sources, "")
+    .map(match => ({ match, time: updatedAt(match.app, now + CLOCK_TOLERANCE_MS) }))
+    .sort((a, b) => a.time === b.time ? 0 : b.time - a.time)
 }
 
 function updatedAt(app: SourceApp, latest: number): number {
