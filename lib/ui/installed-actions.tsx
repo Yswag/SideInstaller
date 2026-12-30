@@ -9,11 +9,10 @@ async function report(error: unknown): Promise<void> {
 
 async function askToUninstall(entry: InstalledEntry): Promise<void> {
   const { record, tv, tvUdid, device } = entry
-  const gone = isGone(record)
-  const index = await Dialog.actionSheet({
-    title: t(gone ? "apps.removeTitle" : "apps.uninstallTitle", { name: record.name }),
-    message: gone ? t("apps.removeMessage") : t("apps.uninstallMessage", { device }),
-    actions: [{ label: t(gone ? "apps.removeAction" : "apps.uninstallAction"), destructive: true }],
+  const index: number | null = await Dialog.actionSheet({
+    title: t("apps.uninstallTitle", { name: record.name }),
+    message: t("apps.uninstallMessage", { device }),
+    actions: [{ label: t("apps.uninstallAction"), destructive: true }],
   })
   if (index !== 0) return
   try {
@@ -45,7 +44,7 @@ export function InstalledMenu({ entry, canRefresh, uninstalling }: { entry: Inst
         ? <Button title={t("apps.jitAction")} systemImage="bolt" action={() => { void engine.enableJIT(record.identifier) }} />
         : null}
       <Button
-        title={t(gone ? "apps.removeAction" : "apps.uninstallAction")}
+        title={t("apps.uninstallAction")}
         systemImage="trash"
         role="destructive"
         disabled={uninstalling}

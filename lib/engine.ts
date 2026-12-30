@@ -806,23 +806,9 @@ export class Engine {
     return this.uninstallTarget
   }
 
-  forgetInstalledApp(identifier: string): void {
-    const record = this.installedApps.find(candidate => candidate.identifier === identifier)
-    if (record === undefined) return
-    forgetInstalled(identifier)
-    this.jobs = this.jobs.filter(job => job.device !== null || job.bundleId !== identifier)
-    this.say("apps.removed", { name: record.name }, "ok")
-    this.notify()
-    void this.syncReminders()
-  }
-
   async uninstallInstalledApp(identifier: string): Promise<void> {
     const record = this.installedApps.find(candidate => candidate.identifier === identifier)
     if (record === undefined) return
-    if (record.deviceState === "missing") {
-      this.forgetInstalledApp(identifier)
-      return
-    }
     if (this.uninstallTarget !== null || this.isRunning || this.refreshing || this.checkingDevice) {
       this.say("log.busy", undefined, "warn")
       throw new Error(this.t("log.busy"))
@@ -855,14 +841,6 @@ export class Engine {
     const store = new TvInstalledStore()
     const record = store.list(tvUdid).find(candidate => candidate.identifier === identifier)
     if (record === undefined) return
-    if (record.deviceState === "missing") {
-      store.forget(tvUdid, identifier)
-      this.jobs = this.jobs.filter(job => !(job.device === tvUdid && job.bundleId === identifier))
-      this.say("apps.removed", { name: record.name }, "ok")
-      this.notify()
-      await this.syncReminders()
-      return
-    }
     if (this.uninstallTarget !== null || this.isRunning || this.refreshing || this.checkingDevice) {
       this.say("log.busy", undefined, "warn")
       throw new Error(this.t("log.busy"))
