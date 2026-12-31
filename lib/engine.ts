@@ -475,7 +475,7 @@ export class Engine {
   }
 
   get isRunning(): boolean {
-    return this.steps.some(s => this.stateOf(s.id) === "running")
+    return this.allSteps.some(s => this.stateOf(s.id) === "running")
   }
 
   get inRun(): boolean {
@@ -1802,7 +1802,7 @@ export class Engine {
   }
 
   async runStep(id: StepId, forcePairing = false): Promise<void> {
-    const step = this.steps.find(s => s.id === id)
+    const step = this.allSteps.find(s => s.id === id)
     if (step === undefined) throw new Error(`unknown step ${id}`)
     if (this.isRunning || (id === "install" && this.installBlocked)) {
       this.say("log.busy", undefined, "warn")
