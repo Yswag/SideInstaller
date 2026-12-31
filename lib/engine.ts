@@ -48,7 +48,7 @@ import {
 } from "./apps"
 import {
   InstallationProxy, InstallUnconfirmedError, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
-  openBundleUploader, openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord,
+  openBundleUploader, openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord, uninstallBundle,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
 import {
@@ -2230,12 +2230,7 @@ export async function mustReplace(
 }
 
 export async function uninstallAppOnDevice(device: AppLink, bundleId: string): Promise<boolean> {
-  if (!await withInstaller(device, proxy => proxy.isInstalled(bundleId))) return false
-  await withInstaller(device, proxy => proxy.uninstall(bundleId))
-  if (await withInstaller(device, proxy => proxy.isInstalled(bundleId))) {
-    throw new Error("the app is still installed")
-  }
-  return true
+  return uninstallBundle(body => withInstaller(device, body), bundleId)
 }
 
 export async function removeInstalled(ctx: InstallTalk, device: AppLink, app: { identifier: string, name: string }): Promise<void> {
@@ -3571,6 +3566,66 @@ interface InstallTracker {
 
 const INSTALL_TICK_MS = 500
 
+function installProgress(ctx: EngineContext, tracker: InstallTracker) {
+  const meter = new RateMeter()
+  let foreground: ForegroundTask | null = null
+  let sent = 0
+  let planned = 0
+  let devicePercent: number | null = null
+
+  const reportTransfer = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), foreground, sent, planned, meter, ctx.t))
+  const reportDevice = () => ctx.progress?.({
+    phase: "device",
+    fraction: tracker.timeline.fraction(),
+    key: "install.phase.device",
+    params: { percent: devicePercent ?? 0 },
+  })
+  const prepare = (): void => {
+    tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
+    tracker.report()
+  }
+  const enterTransfer = (task: ForegroundTask | null = null): void => {
+    foreground = task
+    tracker.timeline.enter("transfer")
+    tracker.report = reportTransfer
+    reportTransfer()
+  }
+  const setForeground = (task: ForegroundTask | null): void => {
+    foreground = task
+  }
+  const restartRate = (): void => {
+    meter.restart()
+  }
+  const resetUpload = (): void => {
+    sent = 0
+    planned = 0
+    meter.restart()
+  }
+  const upload = (bytes: number, total: number): void => {
+    tracker.timeline.enter("transfer")
+    tracker.timeline.measure(total > 0 ? bytes / total : 0)
+    sent = bytes
+    planned = total
+    meter.sample(bytes)
+    reportTransfer()
+  }
+  const enterDevice = (): void => {
+    tracker.timeline.enter("device")
+    tracker.report = reportDevice
+  }
+  const reportInstall = (update: InstallProgress): void => {
+    devicePercent = update.percent ?? devicePercent
+    enterDevice()
+    tracker.timeline.measure(update.percent === null ? null : update.percent / 100)
+    reportDevice()
+    ctx.say("install.progress", { percent: devicePercent ?? 0, phase: update.status })
+  }
+  return {
+    prepare, enterTransfer, reportTransfer, setForeground, restartRate, resetUpload, upload,
+    enterDevice, reportDevice, reportInstall,
+  }
+}
+
 export type TargetKind = "iphone" | "appleTv"
 
 export interface DeviceTarget {
@@ -3673,8 +3728,8 @@ function openInstallLink(ctx: EngineContext, plan: DeviceLinkPlan | null, target
 /** Installs an imported IPA under the signature it came with: no account, no App ID, no record to refresh. */
 async function runPresignedInstall(ctx: EngineContext, tracker: InstallTracker, { kind, signature }: PresignedImport): Promise<void> {
   const { plan, deviceTarget } = await planInstallDevice(ctx)
-  tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
-  tracker.report()
+  const shown = installProgress(ctx, tracker)
+  shown.prepare()
 
   const { ipa } = await acquireArchive(ctx)
   if (!FileManager.existsSync(ipa.path)) throw new StepError("install.ipaMissing", { path: ipa.path })
@@ -3690,37 +3745,17 @@ async function runPresignedInstall(ctx: EngineContext, tracker: InstallTracker, 
     const claimed = signature.applicationIdentifier
     const replaces = claimed !== null && await mustReplace(ctx, device, app, async () => claimed)
 
-    const meter = new RateMeter()
-    let sent = 0
-    tracker.timeline.enter("transfer")
-    tracker.report = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), null, sent, ipa.bytes, meter, ctx.t))
-    tracker.report()
-    let devicePercent = 0
-    const reportDevice = () => ctx.progress?.({
-      phase: "device", fraction: tracker.timeline.fraction(), key: "install.phase.device", params: { percent: devicePercent },
-    })
+    shown.enterTransfer()
 
     await installPresigned({
       open: serviceName => device.open(serviceName),
       openUploader: () => opened.kind === "iphone" ? openBundleUploader(opened.link, "signet-presigned") : openTvUploader(opened.session),
     }, ipa.path, kind, signature, {
-      onUpload: (bytes, total) => {
-        sent = bytes
-        meter.sample(bytes)
-        tracker.timeline.measure(total > 0 ? bytes / total : 0)
-        tracker.report()
-      },
+      onUpload: (bytes, total) => shown.upload(bytes, total),
       beforeInstall: async () => {
         if (replaces) await removeInstalled(ctx, device, app)
       },
-      onInstall: progress => {
-        devicePercent = progress.percent ?? devicePercent
-        tracker.timeline.enter("device")
-        tracker.timeline.measure(progress.percent === null ? null : progress.percent / 100)
-        tracker.report = reportDevice
-        reportDevice()
-        ctx.say("install.progress", { percent: devicePercent, phase: progress.status })
-      },
+      onInstall: update => shown.reportInstall(update),
     }).catch((error: unknown) => { throw installOutcomeError(error) })
   } finally {
     if (opened.kind === "iphone") await opened.link.close()
@@ -3754,8 +3789,8 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
     const teamId = customBundle !== null ? customBundle.record.teamId : loadTeam(email)
     if (customBundle === null && teamId === "") throw new StepError("install.noTeam")
 
-    tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
-    tracker.report()
+    const shown = installProgress(ctx, tracker)
+    shown.prepare()
 
     // 1. the archive: an imported IPA, a source's app, the URL override, or the chosen build.
     const { ipa: downloaded, imported } = await acquireArchive(ctx)
@@ -3847,49 +3882,16 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         const { profile, identifier } = await provisioned
         return String(entitlementsFor(profile, identifier)["application-identifier"])
       })
-      const meter = new RateMeter()
-      let foreground: ForegroundTask | null = { key: "install.phase.portal" }
-      let sent = 0
-      let planned = 0
       let lastDecile = -1
-      const reportTransfer = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), foreground, sent, planned, meter, ctx.t))
-      const measureUpload = (bytes: number, total: number) => {
-        tracker.timeline.enter("transfer")
-        tracker.timeline.measure(total > 0 ? bytes / total : 0)
-      }
       const trailing = (bytes: number, total: number) => {
-        measureUpload(bytes, total)
-        sent = bytes
-        planned = total
-        meter.sample(bytes)
-        reportTransfer()
+        shown.upload(bytes, total)
         if (total <= 0) return
         const decile = Math.floor((bytes / total) * 10)
         if (decile === lastDecile) return
         lastDecile = decile
         ctx.say("install.progress", { percent: decile * 10, phase: prepared.bundleName })
       }
-      let devicePercent: number | null = null
-      const reportDevice = () => ctx.progress?.({
-        phase: "device",
-        fraction: tracker.timeline.fraction(),
-        key: "install.phase.device",
-        params: { percent: devicePercent ?? 0 },
-      })
-      const enterDevice = () => {
-        tracker.timeline.enter("device")
-        tracker.report = reportDevice
-      }
-      const reportInstall = (progress: InstallProgress) => {
-        devicePercent = progress.percent ?? null
-        enterDevice()
-        tracker.timeline.measure(devicePercent === null ? null : devicePercent / 100)
-        reportDevice()
-        ctx.say("install.progress", { percent: devicePercent ?? 0, phase: progress.status })
-      }
-      tracker.timeline.enter("transfer")
-      tracker.report = reportTransfer
-      reportTransfer()
+      shown.enterTransfer({ key: "install.phase.portal" })
 
       // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
       // account already has. A failure here is the install's own, not the delivery's to retry.
@@ -3903,8 +3905,8 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
         const bundleTotal = countBundles(target.appPath, target.source)
         let bundlesSigned = 0
         const reportSigning = () => {
-          foreground = { key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } }
-          reportTransfer()
+          shown.setForeground({ key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } })
+          shown.reportTransfer()
         }
         reportSigning()
         await yieldToRuntime()
@@ -3935,9 +3937,9 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           await removeInstalled(ctx, appLink, { identifier, name: app.name })
           replaces = false
         }
-        foreground = null
-        meter.restart()
-        reportTransfer()
+        shown.setForeground(null)
+        shown.restartRate()
+        shown.reportTransfer()
       }
 
       // 4. Hand it over, as one IPA or as a folder, whichever the device unpacks sooner.
@@ -3946,8 +3948,8 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
       if (opened.kind === "appleTv") {
         await sign(prepared)
         const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
-          onUpload: progress => trailing(progress.bytes, progress.total),
-          onInstall: reportInstall,
+          onUpload: chunk => trailing(chunk.bytes, chunk.total),
+          onInstall: shown.reportInstall,
         }).catch((error: unknown) => { throw installOutcomeError(error) })
         delivered = { appPath: prepared.appPath, bundleName: prepared.bundleName, files: uploaded.files }
       } else {
@@ -3958,35 +3960,33 @@ async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<
           handlers: {
             sign,
             onAttempt: (kind, shape) => {
-              sent = 0
-              planned = 0
+              shown.resetUpload()
               lastDecile = -1
-              meter.restart()
               ctx.say(DELIVERY_KIND[kind], { files: shape.files, megabytes: (shape.bytes / (1024 * 1024)).toFixed(1) })
             },
             onRetry: (next, error) => {
-              foreground = null
+              shown.setForeground(null)
               ctx.say(DELIVERY_RETRY[next], { message: textOf(error) }, "warn")
             },
             onUpload: trailing,
-            onInstall: reportInstall,
+            onInstall: shown.reportInstall,
             onStage: (stage: DeliveryStage) => {
               ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
               if (stage === "installStarted") {
-                foreground = null
-                enterDevice()
-                reportDevice()
+                shown.setForeground(null)
+                shown.enterDevice()
+                shown.reportDevice()
                 return
               }
-              foreground = { key: "install.phase.staging" }
-              reportTransfer()
+              shown.setForeground({ key: "install.phase.staging" })
+              shown.reportTransfer()
             },
             onPause: paused => {
               ctx.say(paused ? "install.paused" : "install.resumed")
               if (tracker.timeline.phase !== "transfer") return
-              foreground = paused ? { key: "install.phase.paused" } : null
-              meter.restart()
-              reportTransfer()
+              shown.setForeground(paused ? { key: "install.phase.paused" } : null)
+              shown.restartRate()
+              shown.reportTransfer()
             },
           },
         }).catch((error: unknown) => {

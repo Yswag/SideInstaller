@@ -124,6 +124,21 @@ export class InstallUnconfirmedError extends Error {
   }
 }
 
+export type InstallerSession = <T>(body: (proxy: InstallationProxy) => Promise<T>) => Promise<T>
+
+/**
+ * Uninstalls the bundle and confirms the device no longer lists it. False when it was not there.
+ * Each step opens its own connection through `withProxy`.
+ */
+export async function uninstallBundle(withProxy: InstallerSession, bundleId: string): Promise<boolean> {
+  if (!await withProxy(proxy => proxy.isInstalled(bundleId))) return false
+  await withProxy(proxy => proxy.uninstall(bundleId))
+  if (await withProxy(proxy => proxy.isInstalled(bundleId))) {
+    throw new Error("the app is still installed")
+  }
+  return true
+}
+
 export class InstallationProxy {
   private readonly plists: PlistStream
 

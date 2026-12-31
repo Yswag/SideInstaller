@@ -1,5 +1,5 @@
 import { deviceAppFrom, splitApplicationIdentifier, type DeviceApp, type DeviceProfile } from "../apps"
-import { InstallationProxy, MisagentClient, SERVICES } from "../rsd"
+import { InstallationProxy, MisagentClient, SERVICES, uninstallBundle } from "../rsd"
 import { parseProvisioningProfile } from "../sign"
 import type { Bytes } from "../util"
 import type { TvSession } from "./session"
@@ -27,12 +27,7 @@ async function withTvInstaller<T>(session: TvSession, body: (proxy: Installation
 }
 
 export async function uninstallFromTv(session: TvSession, bundleId: string): Promise<boolean> {
-  if (!await withTvInstaller(session, proxy => proxy.isInstalled(bundleId))) return false
-  await withTvInstaller(session, proxy => proxy.uninstall(bundleId))
-  if (await withTvInstaller(session, proxy => proxy.isInstalled(bundleId))) {
-    throw new Error("the app is still installed")
-  }
-  return true
+  return uninstallBundle(body => withTvInstaller(session, body), bundleId)
 }
 
 export async function readTvApps(session: TvSession, bundleIds: string[] = []): Promise<DeviceApp[]> {
