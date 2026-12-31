@@ -11,3 +11,7 @@ export class StepError extends Error {
     this.params = params
   }
 }
+
+export function textOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
