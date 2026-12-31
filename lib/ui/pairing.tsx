@@ -1,7 +1,9 @@
-import { Button, List, Picker, Rectangle, Section, Text, useObservable, type VirtualNode } from "scripting"
+import { Button, HStack, List, Picker, Rectangle, Section, Spacer, Text, TextField, useObservable, useEffect, type VirtualNode } from "scripting"
+import { DEFAULT_DEVICE_HOST, isValidHost, loadConnectionSettings, normalizeHost, setDeviceHost } from "../connection"
 import { t } from "../i18n"
 import type { PairingExportFormat } from "../rpp"
 import type { Bytes } from "../util"
+import { SETTLE } from "./design"
 import { engine, useLiveTick } from "./engine"
 import { useTvSections } from "./apple-tv"
 import { ValueRow, WorkingRow } from "./list-rows"
@@ -169,9 +171,61 @@ function pairingActions(lockdown: boolean, exists: boolean): PairingAction[] {
   ]
 }
 
+export function ReflectionHostRows({ host, draft, editing, busy, onBeginEdit, onDraftChange, onCommit, onRestore }: {
+  host: string
+  draft: string
+  editing: boolean
+  busy: boolean
+  onBeginEdit: () => void
+  onDraftChange: (value: string) => void
+  onCommit: () => void
+  onRestore: () => void
+}) {
+  return (
+    <>
+      {editing
+        ? (
+          <HStack spacing={12}>
+            <Text foregroundStyle="label" lineLimit={1}>{t("pairing.reflection.host")}</Text>
+            <TextField
+              title=""
+              value={draft}
+              keyboardType="numbersAndPunctuation"
+              multilineTextAlignment="trailing"
+              fontDesign="monospaced"
+              autocorrectionDisabled
+              textInputAutocapitalization="never"
+              foregroundStyle={isValidHost(draft) ? "label" : "systemRed"}
+              autofocus
+              disabled={busy}
+              onChanged={(value: string) => onDraftChange(value.replace(/[^0-9.]/g, ""))}
+              onBlur={onCommit}
+              onSubmit={onCommit}
+            />
+          </HStack>
+        )
+        : (
+          <Button action={onBeginEdit} disabled={busy}>
+            <HStack spacing={12} contentShape="rect">
+              <Text foregroundStyle="label" lineLimit={1}>{t("pairing.reflection.host")}</Text>
+              <Spacer />
+              <Text monospacedDigit foregroundStyle="secondaryLabel" lineLimit={1}>{host}</Text>
+            </HStack>
+          </Button>
+        )}
+      {host !== DEFAULT_DEVICE_HOST
+        ? <Button title={t("pairing.reflection.restore", { address: DEFAULT_DEVICE_HOST })} action={onRestore} disabled={busy} />
+        : null}
+    </>
+  )
+}
+
 function useLocalPairingSections(): VirtualNode {
   useLiveTick()
   const pressed = useObservable(false)
+  const host = useObservable<string>(() => loadConnectionSettings().host)
+  const draft = useObservable<string>(() => loadConnectionSettings().host)
+  const editing = useObservable(false)
   const mode = engine.pairingMode
   const lockdown = mode === "lockdown"
   const device = engine.pairedDevice
@@ -184,6 +238,47 @@ function useLocalPairingSections(): VirtualNode {
   const status = lockdown
     ? t(exists ? "pairing.lockdownReady" : "pairing.lockdownNone")
     : t(exists ? "pairing.fileReady" : "pairing.fileNone")
+  const currentHost = host.value ?? DEFAULT_DEVICE_HOST
+  const draftHost = draft.value ?? currentHost
+
+  useEffect(() => {
+    if (!busy || editing.value !== true) return
+    editing.setValue(false)
+    draft.setValue(currentHost)
+  }, [busy])
+
+  const beginEdit = (): void => {
+    if (busy) return
+    draft.setValue(currentHost)
+    withAnimation(SETTLE, () => editing.setValue(true))
+  }
+  const commitDraft = (): void => {
+    if (editing.value !== true) return
+    editing.setValue(false)
+    const text = draft.value ?? currentHost
+    if (busy) {
+      draft.setValue(currentHost)
+      return
+    }
+    if (setDeviceHost(text)) {
+      const next = normalizeHost(text)
+      withAnimation(SETTLE, () => {
+        host.setValue(next)
+        draft.setValue(next)
+      })
+    } else {
+      draft.setValue(currentHost)
+    }
+  }
+  const restoreHost = (): void => {
+    if (busy) return
+    editing.setValue(false)
+    setDeviceHost(DEFAULT_DEVICE_HOST)
+    withAnimation(SETTLE, () => {
+      host.setValue(DEFAULT_DEVICE_HOST)
+      draft.setValue(DEFAULT_DEVICE_HOST)
+    })
+  }
 
   const generate = (): void => {
     if (busy) return
@@ -204,6 +299,20 @@ function useLocalPairingSections(): VirtualNode {
           <Text tag="rp">{t("pairing.mode.rp")}</Text>
           <Text tag="lockdown">{t("pairing.mode.lockdown")}</Text>
         </Picker>
+        {lockdown
+          ? null
+          : (
+            <ReflectionHostRows
+              host={currentHost}
+              draft={draftHost}
+              editing={editing.value === true}
+              busy={busy}
+              onBeginEdit={beginEdit}
+              onDraftChange={value => draft.setValue(value)}
+              onCommit={commitDraft}
+              onRestore={restoreHost}
+            />
+          )}
       </Section>
       {lockdown
         ? null

@@ -430,6 +430,8 @@ export const zhHant: Catalog = {
   "pairing.exportFailed": "匯出失敗：{message}",
   "pairing.mode.rp": "RP Pairing",
   "pairing.mode.lockdown": "Lockdownd",
+  "pairing.reflection.host": "反射 IPv4",
+  "pairing.reflection.restore": "還原 {address}",
   "pairing.importLockdown": "匯入配對檔",
   "pairing.removeLockdown": "移除配對檔",
   "pairing.lockdownReady": "已就緒",

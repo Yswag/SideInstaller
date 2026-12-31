@@ -428,6 +428,8 @@ export const en = {
   "pairing.exportFailed": "Export failed: {message}",
   "pairing.mode.rp": "RP Pairing",
   "pairing.mode.lockdown": "Lockdownd",
+  "pairing.reflection.host": "Reflection IPv4",
+  "pairing.reflection.restore": "Restore {address}",
   "pairing.importLockdown": "Import Pairing File",
   "pairing.removeLockdown": "Remove Pairing File",
   "pairing.lockdownReady": "Ready",
