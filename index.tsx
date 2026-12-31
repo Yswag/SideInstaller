@@ -4,7 +4,8 @@ import { Script, Navigation } from "scripting"
 import { migrateAccountStateToKeychain, migrateSessionsToKeychain } from "./lib/apple"
 import { migrateCustomCertStateToKeychain } from "./lib/custom-certs"
 import { initI18n } from "./lib/i18n"
-import { RootView, adoptSharedIpa, announceKeychainMigration, closeMainSession, serveMainSession } from "./lib/ui"
+import { RootView, adoptSharedIpa, announceKeychainMigration } from "./lib/ui"
+import { closeMainSession, serveMainSession } from "./lib/main-session"
 
 async function run() {
   // Ask for everything the script can need up front, here in the entry point where a person
