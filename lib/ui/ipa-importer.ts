@@ -28,6 +28,27 @@ function messageOf(error: unknown): string {
   return t("install.importFailed", { message: error instanceof Error ? error.message : String(error) })
 }
 
+interface SharedIpa {
+  path: string
+  name: string
+}
+
+function sharedIpaAmong(rawPaths: string[]): SharedIpa | null {
+  for (const raw of rawPaths) {
+    const path = raw.replace(/^file:\/\//i, "")
+    let decoded = path
+    if (path !== raw) {
+      try {
+        decoded = decodeURIComponent(path)
+      } catch {
+        decoded = path
+      }
+    }
+    if (/\.ipa$/i.test(decoded)) return { path: decoded, name: decoded.split("/").pop() ?? "" }
+  }
+  return null
+}
+
 /** Whether to install it as it is. Undefined when the person backed out. */
 async function askHowToInstall(signature: IpaSignature | null): Promise<PresignedImport | null | undefined> {
   if (signature === null) return null
@@ -97,6 +118,33 @@ class IpaImporter {
       }
       await this.accept({ path: copy, bytes, name })
     })
+  }
+
+  async adoptShared(rawPaths: string[]): Promise<boolean> {
+    let adopted = false
+    await this.exclusively(async () => {
+      const shared = sharedIpaAmong(rawPaths)
+      if (shared === null) {
+        await Dialog.alert(t("install.importWrongExtension", { name: (rawPaths[0] ?? "").split("/").pop() ?? "" }))
+        return
+      }
+      const copy: string = importedArchivePath(Date.now())
+      await FileManager.copyFile(shared.path, copy)
+      try {
+        const bytes: number = FileManager.statSync(copy).size
+        if (bytes <= 0) {
+          FileManager.removeSync(copy)
+          await Dialog.alert(t("install.importInvalid"))
+          return
+        }
+        await this.accept({ path: copy, bytes, name: shared.name })
+        adopted = true
+      } catch (error) {
+        if (FileManager.existsSync(copy)) FileManager.removeSync(copy)
+        throw error
+      }
+    })
+    return adopted
   }
 
   async enterAddress(): Promise<void> {
@@ -207,6 +255,10 @@ class IpaImporter {
 }
 
 export const ipaImporter = new IpaImporter()
+
+export async function adoptSharedIpa(paths: string[]): Promise<boolean> {
+  return ipaImporter.adoptShared(paths)
+}
 
 export function useIpaImporter(): void {
   useLiveTick()

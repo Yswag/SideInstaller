@@ -4,7 +4,7 @@
 // background refresh needs: the records and the saved session are already here. What it does not do
 // is bring the VPN up — a shortcut that starts one behind the person is a surprise — so a run with
 // nothing live answers with a message instead.
-import { Intent, Script } from "scripting"
+import { Intent, Navigation, Script } from "scripting"
 import { migrateAccountStateToKeychain, migrateSessionsToKeychain } from "./lib/apple"
 import { migrateCustomCertStateToKeychain } from "./lib/custom-certs"
 import { createEngine } from "./lib/engine"
@@ -33,7 +33,30 @@ function wantedApps(): string[] {
   return text.split(/[\s,]+/).map(value => value.trim()).filter(value => value.length > 0)
 }
 
+async function openShared(paths: string[]): Promise<void> {
+  await Script.requestAccess(["fileSystem", "vpn", "localDevVPN"] as any)
+  await initI18n()
+  migrateSessionsToKeychain()
+  migrateAccountStateToKeychain()
+  migrateCustomCertStateToKeychain()
+  const { RootView, adoptSharedIpa, handToMainSession } = await import("./lib/ui")
+  if (await handToMainSession(paths) !== null) {
+    Script.exit()
+    return
+  }
+  if (await adoptSharedIpa(paths)) {
+    await Navigation.present({ element: <RootView />, modalPresentationStyle: "overFullScreen" })
+  }
+  Script.exit()
+}
+
 async function run() {
+  const sharedFiles = Intent.fileURLsParameter
+  if (Array.isArray(sharedFiles) && sharedFiles.length > 0) {
+    await openShared(sharedFiles)
+    return
+  }
+
   await initI18n()
   migrateSessionsToKeychain()
   migrateAccountStateToKeychain()

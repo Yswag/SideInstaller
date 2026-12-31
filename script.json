@@ -4,7 +4,7 @@
   ],
   "entry" : "index.tsx",
   "intentInputTypes" : [
-    "texts"
+    "FileURLs"
   ],
   "author" : {
     "homepage" : null,
