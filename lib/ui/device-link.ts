@@ -1,5 +1,6 @@
 import { useEffect, useObservable, type Color } from "scripting"
-import { probeTvLink, type TvLinkState, type TvRecord } from "../atv"
+import type { TvLinkState } from "../tv-probe"
+import type { TvRecord } from "../tv-state"
 import { reflectionSnapshot, type ReflectionSnapshot } from "../engine"
 import { t, type TranslationKey } from "../i18n"
 import { engine } from "./engine"
@@ -99,7 +100,9 @@ export function useTvLink(tv: TvRecord | null): TvLink {
   const signature = tv === null ? "" : `${tv.udid}|${tv.ip ?? ""}|${tv.port ?? ""}|${tv.manual}`
   useCheck(async () => {
     if (tv === null) return
-    const state = await probeTvLink(tv)
+    const state: TvLinkState = await import("../tv-probe")
+      .then(probe => probe.probeTvLink(tv))
+      .catch((): TvLinkState => "unknown")
     if (link.value?.signature !== signature || link.value.state !== state) link.setValue({ signature, state })
   }, () => false, signature)
   return link.value?.signature === signature ? link.value.state : "checking"

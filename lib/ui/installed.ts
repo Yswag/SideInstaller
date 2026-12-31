@@ -1,6 +1,6 @@
 import type { Color } from "scripting"
 import { daysLeft, expiryOf, urgencyOf, type InstalledRecord } from "../apps"
-import { TvInstalledStore, TvRecordStore } from "../atv"
+import { TvInstalledStore, TvRecordStore } from "../tv-state"
 import type { RefreshJob } from "../engine"
 import { t } from "../i18n"
 import { lifeColor } from "./design"

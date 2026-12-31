@@ -36,7 +36,7 @@ async function openShared(paths: string[]): Promise<void> {
   }
   const { initI18n } = await import("./lib/i18n")
   const { migrateAccountStateToKeychain, migrateSessionsToKeychain } = await import("./lib/account-state")
-  const { migrateCustomCertStateToKeychain } = await import("./lib/custom-certs")
+  const { migrateCustomCertStateToKeychain } = await import("./lib/cert-state")
   await initI18n()
   migrateSessionsToKeychain()
   migrateAccountStateToKeychain()
@@ -51,7 +51,7 @@ async function openShared(paths: string[]): Promise<void> {
 async function refreshRun(): Promise<void> {
   const { initI18n, t } = await import("./lib/i18n")
   const { migrateAccountStateToKeychain, migrateSessionsToKeychain } = await import("./lib/account-state")
-  const { migrateCustomCertStateToKeychain } = await import("./lib/custom-certs")
+  const { migrateCustomCertStateToKeychain } = await import("./lib/cert-state")
   const { createEngine } = await import("./lib/engine")
   const { refreshReport } = await import("./lib/refresh-summary")
   const { ExpiryReminders, systemReminders } = await import("./lib/reminders")

@@ -18,12 +18,13 @@ import { ask, confirm } from "./engine-prompts"
 import type { AccountKey, ProfileStore } from "./refresh"
 import { summarizeRefresh, type RefreshSummary } from "./refresh-summary"
 import type { ExpiryReminders } from "./reminders"
-import { isPersonalTeamProfile, type ParsedPkcs12, type ProvisioningProfile } from "./sign"
+import type { ParsedPkcs12 } from "./sign"
+import { isPersonalTeamProfile, type ProvisioningProfile } from "./profiles"
 import {
-  loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
+  loadActiveSigner, loadCustomCertificates, removeCustomCertificate,
   saveActiveSigner, saveImportedCertificate,
   type ActiveSigner, type CustomCertificateRecord, type ImportCustomCertificateResult,
-} from "./custom-certs"
+} from "./cert-state"
 import {
   InstallTimeline, type StepProgress,
 } from "./progress"
@@ -39,11 +40,9 @@ import {
   openBundleUploader, openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord, uninstallBundle,
   type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
 } from "./rsd"
-import {
-  TvInstalledStore, TvLinkCancelledError, TvRecordStore, TvRefusedError, TvTunnelPortError, installAppOnTv, openTvLink, openTvProfileStore, openTvSession, openTvUploader,
-  preflightTvInstall, readTvApps, readTvFacts, tvRecordOfInstall, uninstallFromTv,
-  type TvInstalledRecord, type TvRecord, type TvSession,
-} from "./atv"
+import type { TvDeviceFacts, TvSession } from "./atv"
+import { TvInstalledStore, TvRecordStore, type TvInstalledRecord, type TvRecord } from "./tv-state"
+import { TvLinkCancelledError, tvLinkFailure } from "./tv-errors"
 import {
   PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
   pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
@@ -206,6 +205,7 @@ export interface DeviceCheckSummary {
 }
 
 type RefreshModule = typeof import("./refresh")
+type TvModule = typeof import("./atv")
 
 export class Engine {
   private readonly allSteps: StepDefinition[]
@@ -722,9 +722,10 @@ export class Engine {
     await this.withUninstall(tvUdid, record, async () => {
       const tv = new TvRecordStore().get(tvUdid)
       if (tv === null) throw new StepError("install.tvNotPaired", { udid: tvUdid })
-      const session = await openTvFor(tv, this.context())
+      const atv: TvModule = await import("./atv")
+      const session: TvSession = await openTvFor(tv, this.context(), atv)
       try {
-        await uninstallFromTv(session, identifier)
+        await atv.uninstallFromTv(session, identifier)
       } finally {
         await session.close().catch(() => {})
       }
@@ -1100,13 +1101,15 @@ export class Engine {
     const watch = new Stopwatch()
     let session: TvSession | null = null
     try {
-      const tvSession = await openTvLink(tv, {
+      const atv: TvModule = await import("./atv")
+      if (this.refreshStop) return
+      const tvSession: TvSession = await atv.openTvLink(tv, {
         onStep: message => this.sayRaw(message), isCancelled: () => this.refreshStop,
       })
       session = tvSession
       const link = watch.lap()
       const store = new TvInstalledStore()
-      const apps = await readTvApps(tvSession, targets.map(record => record.identifier))
+      const apps = await atv.readTvApps(tvSession, targets.map(record => record.identifier))
       this.say("apps.linkTiming", { name: tv.name, link, apps: watch.lap() })
       const gone = missingRecords(targets, apps)
       for (const record of gone) {
@@ -1121,7 +1124,7 @@ export class Engine {
       await this.refreshOn({
         udid: tv.udid, name: tv.name, platform: "tvos", onlyLocalProfiles: false, apps,
         withProfiles: async use => {
-          const profiles = await openTvProfileStore(tvSession)
+          const profiles = await atv.openTvProfileStore(tvSession)
           try {
             return await use(profiles)
           } finally {
@@ -1335,9 +1338,10 @@ export class Engine {
   }
 
   private async checkTvRecords(tv: TvRecord, records: TvInstalledRecord[]): Promise<{ identifier: string, state: DeviceState }[]> {
-    const session = await openTvFor(tv, this.context())
+    const atv: TvModule = await import("./atv")
+    const session: TvSession = await openTvFor(tv, this.context(), atv)
     try {
-      const facts = await readTvFacts(session)
+      const facts: TvDeviceFacts = await atv.readTvFacts(session)
       const states = records.map(record => ({ identifier: record.identifier, state: deviceStateOf(record, facts) }))
       const store = new TvInstalledStore()
       store.setDeviceStates(tv.udid, states)
@@ -2487,29 +2491,24 @@ function waitMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-async function openTvFor(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
+async function openTvFor(tv: TvRecord, ctx: EngineContext, atv: TvModule): Promise<TvSession> {
   try {
-    return await openTvLink(tv, { onStep: message => ctx.sayRaw(message) })
+    return await atv.openTvLink(tv, { onStep: message => ctx.sayRaw(message) })
   } catch (error) {
     if (tv.manual && tv.ip === null) throw new StepError("install.tvNotPaired", { udid: tv.udid })
     throw tvLinkFailure(error)
   }
 }
 
-function tvLinkFailure(error: unknown): unknown {
-  if (error instanceof TvTunnelPortError) return new StepError("install.tvTunnelNotFound", { ip: error.ip })
-  if (error instanceof TvRefusedError) return new StepError("install.tvRefused", { ip: error.ip })
-  return error
-}
-
-async function openTvForInstall(tv: TvRecord, ctx: EngineContext): Promise<Awaited<ReturnType<typeof openTvSession>>> {
+async function openTvForInstall(tv: TvRecord, ctx: EngineContext): Promise<TvSession> {
+  const atv: TvModule = await import("./atv")
   try {
-    return await openTvFor(tv, ctx)
+    return await openTvFor(tv, ctx, atv)
   } catch (error) {
     if (error instanceof StepError && (error.key === "install.tvNotPaired" || error.key === "install.tvRefused")) throw error
     ctx.say("install.tvRetrying", undefined, "warn")
     await waitMs(TV_LINK_RETRY_MS)
-    return openTvFor(tv, ctx)
+    return openTvFor(tv, ctx, atv)
   }
 }
 

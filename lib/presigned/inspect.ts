@@ -3,7 +3,7 @@
 // A signature being there means little: a decrypted App Store build still carries the one it broke.
 // So this reads the facts that tell the cases apart — whether the executable is still encrypted, and
 // whether the certificate that signed it is one its embedded profile lists.
-import { parseProvisioningProfile, type ProvisioningProfile } from "../sign"
+import { parseProvisioningProfile, type ProvisioningProfile } from "../profiles"
 import {
   asDict, fromBase64, manifestFromPlists, parsePlist, pythonHeld, pythonHosted, runPython,
   type Bytes, type IpaManifest, type PythonRunner,

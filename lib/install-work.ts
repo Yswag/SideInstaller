@@ -3,9 +3,8 @@ import {
   type AnisetteIdentity, type AppGroup, type PortalClient, type RsaJwk,
 } from "./apple"
 import { rememberInstalled, recordOfInstall, type InstallFacts } from "./apps"
-import { TvInstalledStore, installAppOnTv, preflightTvInstall, tvRecordOfInstall } from "./atv"
+import { TvInstalledStore, tvRecordOfInstall } from "./tv-state"
 import type { EngineContext } from "./engine-contracts"
-import { loadCustomCertificateBundle } from "./custom-certs"
 import { lockdownRecordXml } from "./direct"
 import { extractIpaIcon, placeholderIcon } from "./icons"
 import { acquireArchive } from "./install-archive"
@@ -222,7 +221,9 @@ export async function runInstall(ctx: EngineContext, tracker: InstallTracker, se
   const platform = deviceTarget.platform
   const tvRecord = deviceTarget.tv
   const customCertRecord = services.activeCustomCert()
-  const customBundle = customCertRecord !== null ? loadCustomCertificateBundle(customCertRecord.serial) : null
+  const customBundle: import("./custom-certs").LoadedCustomCertificate | null = customCertRecord === null
+    ? null
+    : (await import("./custom-certs")).loadCustomCertificateBundle(customCertRecord.serial)
   const email = customBundle !== null ? customBundle.record.name : (activeAccount() ?? "")
   if (customBundle === null && email === "") throw new StepError("identity.noAccount")
   const teamId = customBundle !== null ? customBundle.record.teamId : loadTeam(email)
@@ -309,7 +310,7 @@ export async function runInstall(ctx: EngineContext, tracker: InstallTracker, se
     const opened = await linking
     if (opened.kind === "appleTv") {
       try {
-        await preflightTvInstall(opened.session)
+        await (await import("./atv")).preflightTvInstall(opened.session)
       } catch (error) {
         throw new StepError("install.tvAfcUnavailable", { message: textOf(error) })
       }
@@ -385,7 +386,7 @@ export async function runInstall(ctx: EngineContext, tracker: InstallTracker, se
     let delivered: { appPath: string, bundleName: string, files: number }
     if (opened.kind === "appleTv") {
       await sign(prepared)
-      const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
+      const uploaded = await (await import("./atv")).installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
         onUpload: chunk => trailing(chunk.bytes, chunk.total),
         onInstall: shown.reportInstall,
       }).catch((error: unknown) => { throw installOutcomeError(error) })

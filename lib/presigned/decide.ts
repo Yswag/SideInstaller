@@ -1,4 +1,4 @@
-import { isExpired, supportsPlatform, type ProvisioningProfile } from "../sign"
+import { isExpired, supportsPlatform, type ProvisioningProfile } from "../profiles"
 import { globalStore, type AppPlatform, type KeyValueStore } from "../util"
 import type { IpaSignature } from "./inspect"
 

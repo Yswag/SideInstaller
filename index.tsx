@@ -2,7 +2,7 @@
 // language, and presenting the shell (`lib/ui/`).
 import { Script, Navigation } from "scripting"
 import { migrateAccountStateToKeychain, migrateSessionsToKeychain } from "./lib/account-state"
-import { migrateCustomCertStateToKeychain } from "./lib/custom-certs"
+import { migrateCustomCertStateToKeychain } from "./lib/cert-state"
 import { initI18n } from "./lib/i18n"
 import { RootView, adoptSharedIpa, announceKeychainMigration } from "./lib/ui"
 import { closeMainSession, serveMainSession } from "./lib/main-session"

@@ -1,4 +1,3 @@
-import { openTvUploader } from "./atv"
 import type { EngineContext, PresignedImport } from "./engine-contracts"
 import { acquireArchive } from "./install-archive"
 import {
@@ -35,7 +34,9 @@ export async function runPresignedInstall(
 
     await installPresigned({
       open: serviceName => device.open(serviceName),
-      openUploader: () => opened.kind === "iphone" ? openBundleUploader(opened.link, "signet-presigned") : openTvUploader(opened.session),
+      openUploader: () => opened.kind === "iphone"
+        ? openBundleUploader(opened.link, "signet-presigned")
+        : import("./atv").then(atv => atv.openTvUploader(opened.session)),
     }, ipa.path, kind, signature, {
       onUpload: (bytes, total) => shown.upload(bytes, total),
       beforeInstall: async () => {
