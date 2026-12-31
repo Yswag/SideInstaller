@@ -8,7 +8,7 @@ export {
 } from "./sources"
 
 export {
-  buildCatalog, channelOf, channelRelease, fetchReleases, releaseCatalog, versionHasRemark,
+  DEFAULT_BUILD, buildCatalog, channelOf, channelRelease, fetchReleases, releaseCatalog, versionHasRemark,
   versionMenuTitle, versionTitle,
   type BuildChoice, type GHRelease, type GetJson, type JsonResult, type ReleaseCatalog, type ReleaseVersion,
 } from "./catalog"

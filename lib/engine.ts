@@ -4,7 +4,7 @@
 //
 // A step with no `run` is not a failure: it reports `blocked` with a reason, so a gate that
 // is not wired up yet never looks like it succeeded.
-import { Script, fetch } from "scripting"
+import { Script } from "scripting"
 import type { TranslationKey } from "./i18n"
 import type { AppId, AppIdListing, DeveloperCertificate, DevicePlatform, PortalClient, Team } from "./apple"
 import type { RefreshAccount } from "./auth-work"
@@ -30,10 +30,10 @@ import {
 } from "./progress"
 import {
   conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, isSignedElsewhere, forgetInstalled, loadRefreshScope,
-  missingRecords, recordOfInstall, refreshableOnDevice, rememberInstalled, saveRefreshScope, splitApplicationIdentifier,
+  missingRecords, refreshableOnDevice, saveRefreshScope, splitApplicationIdentifier,
   updateCertificateStatus, updateDeviceStates, updateInstalledDates, updateRefreshFailure,
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
-  type CertificateStatus, type InstalledRecord, type InstallFacts, type RefreshScope,
+  type CertificateStatus, type InstalledRecord, type RefreshScope,
 } from "./apps"
 import type { DeviceLink, InstallationProxy, MisagentClient } from "./rsd"
 import { REMOTED_PORT, probeTcp, type TcpProbe } from "./link-probe"
@@ -53,13 +53,9 @@ import type { DirectInterface, DirectReachability } from "./direct"
 import { CERTIFICATE_KEY } from "./livecontainer"
 import { RunCache } from "./run-cache"
 import type { PresignedDevice } from "./presigned"
+import { holdBackground, type AppPlatform, type BackgroundHold, type Bytes } from "./util"
 import {
-  asDict, archivePath, holdBackground, isValidBundleIdentifier, parsePlist, readIpaManifest, readUnpackedManifest,
-  removeUnpackedDirectory, str, unpackDirectory, yieldToRuntime,
-  type AppPlatform, type BackgroundHold, type Bytes, type IpaManifest, type PlistDict,
-} from "./util"
-import {
-  channelName, displayName as buildDisplayName, fileSha256, getJson, repo as repoOf, repoGone, searchFor,
+  DEFAULT_BUILD, displayName as buildDisplayName,
   type BuildChoice,
 } from "./builds"
 import { StepError, textOf } from "./step-error"
@@ -1064,13 +1060,16 @@ export class Engine {
     const watch = new Stopwatch()
     try {
       const plan = await deviceLinkPlan(this.context(), options.background === true)
+      if (this.refreshStop) return
       if (plan.kind === "rp") this.say("apps.address", { address: plan.address })
       else this.say("apps.addressDirect", { name: plan.label })
       const device = await deviceLinkForPlan(plan, message => this.sayRaw(message))
       try {
+        if (this.refreshStop) return
         const link = watch.lap()
         const records: InstalledRecord[] = this.installedApps.filter((record: InstalledRecord) => !this.isUninstalling(null, record.identifier))
         const apps: DeviceApp[] = await this.readApps(device, [...records, ...targets].map((record: InstalledRecord) => record.identifier))
+        if (this.refreshStop) return
         this.forgetMissing(apps, records)
         this.say("apps.linkTiming", { name: this.pairedDevice?.name ?? "iPhone", link, apps: watch.lap() })
         await this.refreshOn({
@@ -1974,6 +1973,7 @@ export function directReachKey(reach: DirectReachability): TranslationKey {
 }
 
 async function directReachability(record: LockdownRecord | null): Promise<DirectReachability> {
+  if (record === null) return { state: "off", interface: null, hasInterface: false, error: "no lockdown pairing record" }
   const direct: typeof import("./direct") = await import("./direct")
   return direct.directReachability(record)
 }
@@ -2474,8 +2474,6 @@ export const pairStep: StepDefinition = {
  */
 export const DEFAULT_IPA_URL = "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa"
 
-const DEFAULT_BUILD: BuildChoice = { source: "sideStore", channel: "stable" }
-
 /**
  * Fetches an archive to the temporary directory and says where it landed.
  */
@@ -2586,9 +2584,10 @@ export const installStep: StepDefinition = {
   summaryKey: "step.install.summary",
   async run(ctx) {
     const { release } = await holdBackground()
-    const tracker: InstallTracker = { timeline: new InstallTimeline(), report: () => {} }
-    const ticker = setInterval(() => tracker.report(), INSTALL_TICK_MS)
+    let ticker: number | null = null
     try {
+      const tracker: InstallTracker = { timeline: new InstallTimeline(), report: () => {} }
+      ticker = setInterval(() => tracker.report(), INSTALL_TICK_MS)
       const services: InstallServices = {
         planInstallDevice, openInstallLink, mustReplace, removeInstalled, installTrustOf,
         activeCustomCert,
@@ -2603,7 +2602,7 @@ export const installStep: StepDefinition = {
         await runPresignedInstall(ctx, tracker, ctx.presigned, services)
       }
     } finally {
-      clearInterval(ticker)
+      if (ticker !== null) clearInterval(ticker)
       await release()
     }
   },

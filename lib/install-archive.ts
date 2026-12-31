@@ -1,14 +1,12 @@
 import { fetch } from "scripting"
 import { sourceArchiveName } from "./archive-name"
 import {
-  channelName, displayName as buildDisplayName, fileSha256, getJson, repo as repoOf, repoGone, searchFor,
+  DEFAULT_BUILD, channelName, displayName as buildDisplayName, fileSha256, getJson, repo as repoOf, repoGone, searchFor,
   type BuildChoice,
 } from "./builds"
 import type { DownloadedIpa, EngineContext } from "./engine-contracts"
 import { StepError } from "./step-error"
 import { archivePath } from "./util"
-
-const DEFAULT_BUILD: BuildChoice = { source: "sideStore", channel: "stable" }
 
 export type ArchiveDownload = (url: string, ctx: EngineContext, fileName?: string) => Promise<DownloadedIpa>
 

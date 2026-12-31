@@ -64,14 +64,16 @@ function sameLink(a: ReflectionSnapshot, b: ReflectionSnapshot): boolean {
     && a.hasRecord === b.hasRecord && a.hasInterface === b.hasInterface
 }
 
-function useCheck(check: () => Promise<void>, urgent: () => boolean, signature: string): void {
+function useCheck(check: (active: () => boolean) => Promise<void>, urgent: () => boolean, signature: string): void {
   useEffect(() => {
     let checking = false
+    let alive = true
+    const active = (): boolean => alive
     let ticks = 0
     const run = (): void => {
-      if (checking || engine.isRunning) return
+      if (!alive || checking || engine.isRunning) return
       checking = true
-      void check().finally(() => { checking = false })
+      void check(active).catch(() => {}).finally(() => { checking = false })
     }
     run()
     const timer = setInterval(() => {
@@ -80,31 +82,35 @@ function useCheck(check: () => Promise<void>, urgent: () => boolean, signature: 
     }, 1000)
     const stopWatching = watchNetwork(run)
     return () => {
+      alive = false
       clearInterval(timer)
       stopWatching()
     }
   }, [signature])
 }
 
-export function usePhoneLink(): ReflectionSnapshot {
+export function usePhoneLink(enabled = true): ReflectionSnapshot {
   const link = useObservable<ReflectionSnapshot>(UNKNOWN_LINK)
-  useCheck(async () => {
+  useCheck(async active => {
+    if (!enabled) return
     const next: ReflectionSnapshot = await reflectionSnapshot().catch((): ReflectionSnapshot => ({
       ...UNKNOWN_LINK, mode: engine.pairingMode,
     }))
+    if (!active()) return
     if (link.value === undefined || !sameLink(link.value, next)) link.setValue(next)
-  }, () => false, "phone")
+  }, () => false, enabled ? "phone" : "phone-off")
   return link.value ?? UNKNOWN_LINK
 }
 
 export function useTvLink(tv: TvRecord | null): TvLink {
   const link = useObservable<{ signature: string, state: TvLink }>({ signature: "", state: "checking" })
   const signature = tv === null ? "" : `${tv.udid}|${tv.ip ?? ""}|${tv.port ?? ""}|${tv.manual}`
-  useCheck(async () => {
+  useCheck(async active => {
     if (tv === null) return
     const state: TvLinkState = await import("../tv-probe")
       .then(probe => probe.probeTvLink(tv))
       .catch((): TvLinkState => "unknown")
+    if (!active()) return
     if (link.value?.signature !== signature || link.value.state !== state) link.setValue({ signature, state })
   }, () => false, signature)
   return link.value?.signature === signature ? link.value.state : "checking"

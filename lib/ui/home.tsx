@@ -81,7 +81,7 @@ function DeviceMenu({ onAddTv }: { onAddTv: () => void }) {
   useLiveTick()
   const tvs = useTvRecords()
   const target = tvs.find(record => record.udid === engine.tvTargetUdid) ?? null
-  const phone = usePhoneLink()
+  const phone = usePhoneLink(target === null)
   const tv = useTvLink(target)
   const phoneName = engine.pairedDevice?.name ?? "iPhone"
   return (

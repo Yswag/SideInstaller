@@ -36,6 +36,8 @@ export interface BuildChoice {
   version?: ReleaseVersion
 }
 
+export const DEFAULT_BUILD: BuildChoice = { source: "sideStore", channel: "stable" }
+
 function sameText(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }

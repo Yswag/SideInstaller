@@ -131,19 +131,14 @@ class IpaImporter {
       }
       const copy: string = importedArchivePath(Date.now())
       await FileManager.copyFile(shared.path, copy)
-      try {
-        const bytes: number = FileManager.statSync(copy).size
-        if (bytes <= 0) {
-          FileManager.removeSync(copy)
-          await Dialog.alert(t("install.importInvalid"))
-          return
-        }
-        await this.accept({ path: copy, bytes, name: shared.name })
-        adopted = true
-      } catch (error) {
-        if (FileManager.existsSync(copy)) FileManager.removeSync(copy)
-        throw error
+      const bytes: number = FileManager.statSync(copy).size
+      if (bytes <= 0) {
+        FileManager.removeSync(copy)
+        await Dialog.alert(t("install.importInvalid"))
+        return
       }
+      await this.accept({ path: copy, bytes, name: shared.name })
+      adopted = true
     })
     return adopted
   }
@@ -205,9 +200,16 @@ class IpaImporter {
   }
 
   private async accept(archive: DownloadedArchive): Promise<void> {
-    const icon: string | null = (await extractIpaIcon(archive.path))?.path ?? null
-    const { inspectIpaSignature } = await import("../presigned")
-    const signature: IpaSignature | null = await inspectIpaSignature(archive.path)
+    let icon: string | null = null
+    let signature: IpaSignature | null = null
+    try {
+      icon = (await extractIpaIcon(archive.path))?.path ?? null
+      const { inspectIpaSignature } = await import("../presigned")
+      signature = await inspectIpaSignature(archive.path)
+    } catch (error) {
+      if (FileManager.existsSync(archive.path)) FileManager.removeSync(archive.path)
+      throw error
+    }
     if (!this.handedOver) this.discardChosen()
     this.chosen = { ...archive, icon, signature }
     this.handedOver = false
