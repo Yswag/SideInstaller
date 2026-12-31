@@ -82,86 +82,25 @@ import {
   channelName, displayName as buildDisplayName, fileSha256, getJson, repo as repoOf, repoGone, searchFor,
   type BuildChoice,
 } from "./builds"
+import { StepError } from "./step-error"
+import type {
+  DownloadedIpa, EngineContext, LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob,
+  RefreshState, SourceTarget, Translate,
+} from "./engine-contracts"
+
+export { StepError } from "./step-error"
+export type {
+  DownloadedIpa, EngineContext, LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob,
+  RefreshState, SourceTarget, Translate,
+} from "./engine-contracts"
 
 export type StepId = string
 export type StepState = "pending" | "running" | "done" | "failed" | "blocked" | "skipped"
-
-export type LogLevel = "info" | "ok" | "warn" | "error"
 
 export interface LogLine {
   at: Date
   level: LogLevel
   text: string
-}
-
-export type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
-
-/**
- * Where the pairing code is shown to a person who is in Settings.
- *
- * The engine decides *when* and says nothing about *how*: pairing this device means typing a code
- * this app shows into a prompt in Settings, with the app behind it, so the code has to be drawn
- * somewhere visible from there — a Live Activity, here. Injected the way `t` is, so a test can watch
- * the sequence and a build without one still pairs (the log carries the code either way).
- *
- * The shape is the original app's `PairingCodeSurface`.
- */
-export interface PairingCodeSurface {
-  /**
-   * Pairing has begun, with the app still in front — a card cannot be started later, so this is the
-   * only moment one can be raised. Returns why none was, or null when it is up.
-   */
-  start(pin: string): Promise<PairingCardProblem | null> | PairingCardProblem | null
-  /** The device dialled in, so the code is about to be asked for. */
-  prompt(pin: string): Promise<void> | void
-  /** Pairing ended, however it went. */
-  finish(paired: boolean, device: string): Promise<void> | void
-}
-
-/** Why no card could be drawn, as a key so the step can log it in the reader's language. */
-export interface PairingCardProblem {
-  key: TranslationKey
-  /** The system's own words, when there were any. */
-  message?: string
-}
-
-export interface EngineContext {
-  say: (key: TranslationKey, params?: Record<string, string | number>, level?: LogLevel) => void
-  /** Raw device output, which no catalogue should pretend to phrase. Redacted, like everything else. */
-  sayRaw: (text: string, level?: LogLevel) => void
-  /** Resolves a catalogue key, for the bits that build their own text. */
-  t: Translate
-  /** Absolute path of the project directory, for modules that need to write files. */
-  directory: string
-  /** Null when nothing draws the code; the step then only logs it. */
-  surface: PairingCodeSurface | null
-  /** Which build to install, resolved from the picker. Absent means this project's one default. */
-  build?: { source: "import", ipa: DownloadedIpa | null } | { source: "source", target: SourceTarget }
-  /** A manual request to pair again rather than reuse the saved record. */
-  forcePairing?: boolean
-  /** The Apple TV to target, by its pairing record's UDID. Absent means this iPhone. */
-  tvUdid?: string
-  customBundleId?: string
-  /** The imported IPA goes on the device as it is, under the signature it came with. */
-  presigned?: PresignedImport
-  requestMoreMemory?: boolean
-  progress?: (update: StepProgress | null) => void
-  cache?: RunCache
-}
-
-export interface PresignedImport {
-  kind: PresignedKind
-  signature: IpaSignature
-}
-
-export interface SourceTarget {
-  name: string
-  version: string
-  url: string
-  sha256?: string
-  iconURL?: string
-  tint?: string
-  build?: BuildChoice
 }
 
 export interface StepDefinition {
@@ -195,24 +134,6 @@ export interface AppIdStatus {
 
 const NO_APP_ID_STATUS: AppIdStatus = { listing: null, loading: false, failure: null }
 
-// MARK: - errors
-
-/**
- * A failure whose message is a catalogue key rather than a literal. Steps throw this so the
- * engine can resolve the text in the active language instead of leaking a raw key.
- */
-export class StepError extends Error {
-  readonly key: TranslationKey
-  readonly params?: Record<string, string | number>
-
-  constructor(key: TranslationKey, params?: Record<string, string | number>) {
-    super(key)
-    this.name = "StepError"
-    this.key = key
-    this.params = params
-  }
-}
-
 // MARK: - redaction
 
 /**
@@ -237,20 +158,6 @@ const TV_TARGET_KEY = "atv.target"
 
 /** Used when no translator is injected: the key itself, which is what tests assert on. */
 const passthrough: Translate = key => key
-
-export type RefreshState = "pending" | "working" | "done" | "failed"
-
-/** One app in a refresh run, and how it went. */
-export interface RefreshJob {
-  /** Null for this iPhone; the Apple TV udid otherwise. */
-  device: string | null
-  /** The record's identifier, which is also the app's bundle id on the device. */
-  bundleId: string
-  name: string
-  state: RefreshState
-  /** Why it failed, in the reader's language. */
-  reason: string
-}
 
 type RefreshDevice =
   | { kind: "iphone", records: InstalledRecord[] }
@@ -3325,11 +3232,6 @@ function altAppGroupsFor(
  * is the build a person without this project gets, and one they have run on iOS 27.
  */
 export const DEFAULT_IPA_URL = "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa"
-
-export interface DownloadedIpa {
-  path: string
-  bytes: number
-}
 
 /**
  * Fetches an archive to the temporary directory and says where it landed.

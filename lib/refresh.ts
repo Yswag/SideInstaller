@@ -3,7 +3,8 @@ import {
   appGroupsOf, certificateBlocksRefresh, lackingEntitlements, listsCertificate, statusOfRecord, supersededProfiles,
   updateCertificateStatus, type CertificateStatus, type InstalledRecord, type ListedCertificate,
 } from "./apps"
-import { StepError, type EngineContext, type RefreshJob, type Translate } from "./engine"
+import { StepError } from "./step-error"
+import type { EngineContext, RefreshJob, Translate } from "./engine-contracts"
 import { capabilitiesClaimedBy, capabilitiesToRestore, capabilityName, entitlementName } from "./entitlements"
 import { RunCache } from "./run-cache"
 import { certificateSerialsOf, parseProvisioningProfile, type ProvisioningProfile } from "./sign"
