@@ -38,6 +38,16 @@ export type PresignedChoice = "ask" | "install" | "resign"
 
 const CHOICE_KEY = "install.presigned"
 
+/** `install`: go on as it is. `resign`: sign it here. `confirm`: ask first. */
+export type PresignedPrompt = "install" | "confirm" | "resign"
+
+export function presignedPrompt(kind: PresignedKind, choice: PresignedChoice): PresignedPrompt {
+  if (kind === "store") return choice === "install" ? "install" : "confirm"
+  if (choice === "install") return "install"
+  if (choice === "resign") return "resign"
+  return "confirm"
+}
+
 export function loadPresignedChoice(store: KeyValueStore = globalStore()): PresignedChoice {
   const saved = store.get<string>(CHOICE_KEY)
   return saved === "install" || saved === "resign" ? saved : "ask"

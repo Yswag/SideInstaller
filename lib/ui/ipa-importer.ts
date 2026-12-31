@@ -5,7 +5,7 @@ import {
   ArchiveTransferError, addressHost, parseArchiveAddress, startArchiveTransfer,
   type ArchiveProgress, type ArchiveTransfer, type DownloadedArchive,
 } from "../ipa-download"
-import { inspectIpaSignature, loadPresignedChoice, presignedKindFor, type IpaSignature } from "../presigned"
+import { inspectIpaSignature, loadPresignedChoice, presignedKindFor, presignedPrompt, type IpaSignature } from "../presigned"
 import { importedArchivePath } from "../util"
 import type { PresignedImport } from "../engine"
 import { engine, useLiveTick } from "./engine"
@@ -33,14 +33,15 @@ async function askHowToInstall(signature: IpaSignature | null): Promise<Presigne
   if (signature === null) return null
   const kind = presignedKindFor(signature, engine.installDevice)
   if (kind === null) return null
+  const prompt = presignedPrompt(kind, loadPresignedChoice())
+  if (prompt === "install") return { kind, signature }
+  if (prompt === "resign") return null
   if (kind === "store") {
     const agreed: boolean = await Dialog.confirm({
       title: t("install.store.title"), message: t("install.store.message"), confirmLabel: t("install.presigned.install"),
     })
     return agreed ? { kind, signature } : undefined
   }
-  const choice = loadPresignedChoice()
-  if (choice !== "ask") return choice === "install" ? { kind, signature } : null
   const picked = await Dialog.actionSheet({
     title: t("install.presigned.title"),
     message: t("install.presigned.message", { date: signature.profile?.expirationDate?.toLocaleDateString() ?? "?" }),
