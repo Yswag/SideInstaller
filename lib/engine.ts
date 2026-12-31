@@ -66,8 +66,6 @@ import {
   clearLockdownRecord, directReachability, exportLockdownRecord, loadLockdownRecord, lockdownRecordXml, saveLockdownRecord,
   type DirectInterface, type DirectReachability, type LockdownExportFormat, type LockdownRecord,
 } from "./direct"
-import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
-import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
 import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
 import { extractIpaIcon, placeholderIcon } from "./icons"
 import { RunCache } from "./run-cache"
@@ -218,25 +216,6 @@ export interface DeviceCheckSummary {
   stale: number
   /** Why the check did not happen; null when it did. */
   message: string | null
-}
-
-/** The stage an enabling run stopped at, named in the log line that reports it. */
-const JIT_STAGE: Record<EnableStep, TranslationKey> = {
-  launch: "apps.jitStage.launch",
-  attach: "apps.jitStage.attach",
-  regions: "apps.jitStage.regions",
-  detach: "apps.jitStage.detach",
-}
-
-/** The same, for getting the developer image onto the device first. */
-const DDI_STAGE: Record<DdiStage, TranslationKey> = {
-  check: "apps.ddi.check",
-  download: "apps.ddi.download",
-  identify: "apps.ddi.identify",
-  nonce: "apps.ddi.nonce",
-  ticket: "apps.ddi.ticket",
-  install: "apps.ddi.install",
-  verify: "apps.ddi.verify",
 }
 
 /** The moments of a hand-over, named in the log line that reports how long each took. */
@@ -831,65 +810,27 @@ export class Engine {
     // the debugger's wait would only resume once the person came back, by which time the app has
     // given up. The request is made while this app is still in front.
     let hold: Awaited<ReturnType<typeof holdBackground>> | undefined
-    let device: DeviceLink | null = null
+    const link: { current: DeviceLink | null } = { current: null }
     try {
       hold = await holdBackground()
       const plan = await deviceLinkPlan(this.context())
       const openLink = () => deviceLinkForPlan(plan, message => this.sayRaw(message))
-      device = await openLink()
-
-      const image = await ensureDeveloperImage(device, {
-        onProgress: (stage, detail) => {
-          if (stage === "download" && detail !== undefined) this.say("apps.ddiDownload", { detail })
-          else if (detail !== undefined) this.say("apps.ddiDetail", { stage: this.t(DDI_STAGE[stage]), detail })
-          else this.say(DDI_STAGE[stage])
-        },
+      link.current = await openLink()
+      const work = await import("./jit-work")
+      await work.runEnableJIT(link, openLink, identifier, record.name, {
+        say: (key, params, level) => this.say(key, params, level),
+        sayRaw: (text, level) => this.sayRaw(text, level),
+        t: this.t,
+        describe: error => this.describe(error),
+        fail: message => this.jitFailures.set(identifier, message),
       })
-      if (image.installed) this.say("apps.ddiInstalled", { version: image.version }, "ok")
-      else this.say("apps.ddiReady", { version: image.version }, "ok")
-
-      // The service table was read before the image was there, so it names none of its services.
-      if (image.installed) {
-        await device.close()
-        device = await openLink()
-      }
-
-      const result = await enableJIT(device, {
-        bundleIdentifier: identifier,
-        // Which dialect this app speaks; the table is StikDebug's AutoScriptAssignments.
-        script: scriptForAppName(record.name),
-        // StikDebug waits forever (its own socket, no read deadline). Our tunnel refuses a read that
-        // has been blocked for 120 s, so a wait is bounded just under that and a dropped connection
-        // is replaced instead of ending the session — see `nextStop`.
-        windowMs: 110_000,
-        onStep: (step, detail) => {
-          if (step === "launch") this.say("apps.jitLaunched", { pid: detail ?? "" })
-          if (step === "attach") this.say("apps.jitAttached")
-          if (step === "regions") this.say("apps.jitRegions", { count: Number(detail ?? "0") })
-        },
-        onTrace: line => this.sayRaw(line),
-      })
-      if (result.regions > 0) {
-        this.say("apps.jitDone", { name: record.name, count: result.regions }, "ok")
-      } else {
-        // Nothing was prepared: the app never asked. On a device without TXM the attach alone is
-        // all it needed; on one with it, this app is not JIT-capable (or did not get that far).
-        const message = this.t("apps.jitNoRequest", { name: record.name })
-        this.jitFailures.set(identifier, message)
-        this.say("apps.jitNoRequest", { name: record.name }, "warn")
-      }
     } catch (error) {
-      const stage = error instanceof EnableJITError
-        ? `${this.t(JIT_STAGE[error.stage])}: `
-        : error instanceof DdiError ? `${this.t(DDI_STAGE[error.stage])}: ` : ""
-      const message = `${stage}${this.describe(error)}`
+      const message = this.describe(error)
       this.jitFailures.set(identifier, message)
-      // The daemon names the mount point when something else already holds it.
-      if (message.includes("mkdir custom mount path")) this.say("apps.ddiMountConflict", { message }, "error")
-      else this.say("apps.jitFailed", { name: record.name, message }, "error")
+      this.say("apps.jitFailed", { name: record.name, message }, "error")
     } finally {
       try {
-        await device?.close().catch(() => {})
+        await link.current?.close().catch(() => {})
         await hold?.release()
       } finally {
         this.jitTarget = null
