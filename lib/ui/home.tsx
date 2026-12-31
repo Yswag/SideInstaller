@@ -1,5 +1,5 @@
 import {
-  Button, Circle, Divider, HStack, Image, Menu, NamespaceReader, Navigation, NavigationLink, NavigationStack, Picker,
+  Button, Circle, Divider, HStack, Image, Menu, NamespaceReader, Navigation, NavigationLink, NavigationStack,
   ProgressView, Rectangle, RoundedRectangle, ScrollView, Spacer, Text, Toolbar, ToolbarItem, ToolbarSpacer, VStack,
   ZStack, useColorScheme, useEffect, useObservable, type Color,
 } from "scripting"
@@ -22,7 +22,7 @@ import { lazyPage } from "./lazy"
 import { runPresenter } from "./run-presenter"
 import { refreshSources, refreshStaleSources, shelfOf, targetSources } from "./shelf"
 import { useSources } from "./source-manager"
-import { useTvRecords } from "./tv-records"
+import { TargetPicker, useTvTarget } from "./target-picker"
 
 const SettingsPage = lazyPage(() => import("./settings").then(m => m.SettingsPage))
 const AllAppsPage = lazyPage<{ searching?: boolean }>(() => import("./source-apps").then(m => m.AllAppsPage))
@@ -79,8 +79,7 @@ export function DevicePill({ name, status }: { name: string, status: LinkStatus 
 
 function DeviceMenu({ onAddTv }: { onAddTv: () => void }) {
   useLiveTick()
-  const tvs = useTvRecords()
-  const target = tvs.find(record => record.udid === engine.tvTargetUdid) ?? null
+  const { target } = useTvTarget()
   const phone = usePhoneLink(target === null)
   const tv = useTvLink(target)
   const phoneName = engine.pairedDevice?.name ?? "iPhone"
@@ -89,19 +88,7 @@ function DeviceMenu({ onAddTv }: { onAddTv: () => void }) {
       disabled={engine.inRun}
       label={<DevicePill name={target?.name ?? phoneName} status={target === null ? phoneStatus(phone) : tvStatus(tv)} />}
     >
-      <Picker
-        key={`${target?.udid ?? ""}|${tvs.map(record => record.udid).join(",")}`}
-        title={t("install.target")}
-        pickerStyle="inline"
-        value={target?.udid ?? ""}
-        onChanged={(value: unknown) => {
-          const udid = String(value)
-          engine.setTvTargetUdid(udid.length === 0 ? null : udid)
-        }}
-      >
-        <Text tag="">{engine.pairedDevice?.name ?? t("install.target.thisDevice")}</Text>
-        {tvs.map(record => <Text key={record.udid} tag={record.udid}>{record.name}</Text>)}
-      </Picker>
+      <TargetPicker />
       <Divider />
       <Button title={t("install.target.addAppleTv")} systemImage="plus" action={onAddTv} />
     </Menu>

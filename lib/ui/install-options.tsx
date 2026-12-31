@@ -3,7 +3,41 @@ import { t } from "../i18n"
 import { isValidBundleIdentifier } from "../util"
 import { signInWithAccount, signInWithNewAccount } from "./account-sign-in"
 import { Hairline } from "./design"
+import { useTargetDeviceName } from "./device-link"
 import { engine, useLiveTick } from "./engine"
+import { TargetPicker, useTvTarget } from "./target-picker"
+
+function DeviceRow({ locked }: { locked: boolean }) {
+  const { tvs } = useTvTarget()
+  const device = useTargetDeviceName()
+  if (tvs.length === 0) return null
+  return (
+    <VStack spacing={0}>
+      <HStack
+        spacing={12}
+        padding={{ vertical: 12 }}
+        sensoryFeedback={{ trigger: engine.tvTargetUdid ?? "", feedback: "selection" }}
+      >
+        <Text font="subheadline" foregroundStyle="label" fixedSize>{t("install.device")}</Text>
+        <Spacer minLength={8} />
+        <Menu
+          disabled={locked}
+          label={
+            <HStack spacing={5}>
+              <Text font="subheadline" fontWeight="medium" foregroundStyle="secondaryLabel" lineLimit={1} truncationMode="middle">
+                {device}
+              </Text>
+              <Image systemName="chevron.up.chevron.down" font="caption2" fontWeight="semibold" foregroundStyle="tertiaryLabel" />
+            </HStack>
+          }
+        >
+          <TargetPicker />
+        </Menu>
+      </HStack>
+      <Hairline />
+    </VStack>
+  )
+}
 
 function SignerRow({ locked }: { locked: boolean }) {
   useLiveTick()
@@ -113,6 +147,7 @@ export function InstallOptions({ locked }: { locked: boolean }) {
   const disabled = locked || engine.accountBusy
   return (
     <VStack spacing={0} onAppear={() => { if (!engine.inRun) engine.setCustomBundleId(null) }}>
+      <DeviceRow locked={disabled} />
       <SignerRow locked={disabled} />
       <Hairline />
       <Toggle

@@ -271,6 +271,7 @@ export const en = {
   "install.tvTunnelNotFound": "Couldn't find the Apple TV tunnel port at {ip}.",
   "install.tvAfcUnavailable": "The Apple TV's file service is not available: {message}",
   "install.tvRetrying": "The Apple TV did not answer. Retrying in 30 seconds.",
+  "install.device": "Device",
   "install.target": "Install to",
   "install.target.thisDevice": "This iPhone",
   "install.target.addAppleTv": "Add Apple TV…",

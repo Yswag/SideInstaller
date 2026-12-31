@@ -273,6 +273,7 @@ export const zhHant: Catalog = {
   "install.tvTunnelNotFound": "找不到 {ip} 的 Apple TV 隧道埠。",
   "install.tvAfcUnavailable": "Apple TV 的檔案服務無法使用：{message}",
   "install.tvRetrying": "Apple TV 沒有回應，30 秒後重試。",
+  "install.device": "裝置",
   "install.target": "安裝到",
   "install.target.thisDevice": "這台 iPhone",
   "install.target.addAppleTv": "加入 Apple TV…",
