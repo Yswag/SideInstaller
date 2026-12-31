@@ -9,10 +9,7 @@ import { SIGNET_SOURCE_URL } from "../signet"
 import { releaseOf, type AppMatch } from "../sources"
 import { signInWithAccount, signInWithNewAccount } from "./account-sign-in"
 import { AddSourceItems } from "./add-source"
-import { AppDetail } from "./app-detail"
 import { lookOf } from "./app-icons"
-import { AppleTvPage } from "./apple-tv"
-import { AppsPage } from "./apps"
 import { AppIcon, Hairline, megabytes, tintRgba, tintWash, usePalette } from "./design"
 import { TONE_COLOR, phoneStatus, tvStatus, usePhoneLink, useTvLink, type LinkStatus } from "./device-link"
 import { Dock } from "./dock"
@@ -21,14 +18,29 @@ import { GlassButton, GlassGroup, glassSurface, liquidGlassAvailable } from "./g
 import { installedEntries, installedStatus, isGone, jobOf, refreshableKeys, soonestFirst, type InstalledEntry } from "./installed"
 import { InstalledMenu } from "./installed-actions"
 import { ipaImporter } from "./ipa-importer"
-import { PairingPage } from "./pairing"
+import { lazyPage } from "./lazy"
 import { runPresenter } from "./run-presenter"
-import { SettingsPage } from "./settings"
 import { refreshSources, refreshStaleSources, shelfOf, targetSources } from "./shelf"
-import { AllAppsPage } from "./source-apps"
-import { SourceDirectoryPage } from "./source-directory"
 import { useSources } from "./source-manager"
 import { useTvRecords } from "./tv-records"
+
+const SettingsPage = lazyPage(() => import("./settings").then(m => m.SettingsPage))
+const AllAppsPage = lazyPage<{ searching?: boolean }>(() => import("./source-apps").then(m => m.AllAppsPage))
+const SourceDirectoryPage = lazyPage(() => import("./source-directory").then(m => m.SourceDirectoryPage))
+const AppleTvPage = lazyPage(() => import("./apple-tv").then(m => m.AppleTvPage))
+const PairingPage = lazyPage(() => import("./pairing").then(m => m.PairingPage))
+const AppsPage = lazyPage<{ zoom?: { id: string, namespace: NamespaceID } }>(() => import("./apps").then(m => m.AppsPage))
+const AppDetail = lazyPage(() => import("./app-detail").then(m => m.AppDetail))
+
+function warmPages(): void {
+  SettingsPage.preload()
+  AllAppsPage.preload()
+  SourceDirectoryPage.preload()
+  AppleTvPage.preload()
+  PairingPage.preload()
+  AppsPage.preload()
+  AppDetail.preload()
+}
 
 const EDGE = 18
 const SHOWN_APPS = 8
@@ -436,6 +448,10 @@ export function HomePage() {
   }
 
   useEffect(() => { void refreshStaleSources() }, [])
+  useEffect(() => {
+    const timer: number = setTimeout(warmPages, 300)
+    return () => { clearTimeout(timer) }
+  }, [])
 
   const sources = targetSources()
   const shelf = shelfOf(sources, SHOWN_APPS, Date.now())
