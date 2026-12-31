@@ -4,7 +4,7 @@ import {
   updateCertificateStatus, type CertificateStatus, type InstalledRecord, type ListedCertificate,
 } from "./apps"
 import { StepError } from "./step-error"
-import type { EngineContext, RefreshJob, Translate } from "./engine-contracts"
+import type { EngineContext } from "./engine-contracts"
 import { capabilitiesClaimedBy, capabilitiesToRestore, capabilityName, entitlementName } from "./entitlements"
 import { RunCache } from "./run-cache"
 import { certificateSerialsOf, parseProvisioningProfile, type ProvisioningProfile } from "./sign"
@@ -99,33 +99,7 @@ export function appGroupFinder(
     (await listed()).find(group => group.identifier === identifier) ?? await client.addAppGroup(teamId, identifier, name))
 }
 
-export interface RefreshSummary {
-  total: number
-  refreshed: number
-  failures: { name: string, reason: string }[]
-  isFinished: boolean
-  message: string | null
-}
-
-export function summarizeRefresh(jobs: readonly RefreshJob[], message: string | null = null): RefreshSummary {
-  const failed = jobs.filter(job => job.state === "failed")
-  const refreshed = jobs.filter(job => job.state === "done").length
-  return {
-    total: jobs.length,
-    refreshed,
-    failures: failed.map(({ name, reason }) => ({ name, reason })),
-    isFinished: refreshed + failed.length === jobs.length,
-    message,
-  }
-}
-
-export function refreshReport(summary: RefreshSummary, t: Translate): string {
-  if (summary.message !== null) return summary.message
-  const count = t(summary.isFinished ? "intent.done" : "intent.unfinished", {
-    refreshed: summary.refreshed, total: summary.total,
-  })
-  return [count, ...summary.failures.map(({ name, reason }) => t("apps.refreshFailed", { name, message: reason }))].join("\n")
-}
+export { refreshReport, summarizeRefresh, type RefreshSummary } from "./refresh-summary"
 
 function requireCertificate({ record, certificates, onCertificateStatus }: Renewal): void {
   const status = statusOfRecord(record, certificates)

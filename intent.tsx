@@ -53,7 +53,7 @@ async function refreshRun(): Promise<void> {
   const { migrateAccountStateToKeychain, migrateSessionsToKeychain } = await import("./lib/apple")
   const { migrateCustomCertStateToKeychain } = await import("./lib/custom-certs")
   const { createEngine } = await import("./lib/engine")
-  const { refreshReport } = await import("./lib/refresh")
+  const { refreshReport } = await import("./lib/refresh-summary")
   const { ExpiryReminders, systemReminders } = await import("./lib/reminders")
 
   await initI18n()

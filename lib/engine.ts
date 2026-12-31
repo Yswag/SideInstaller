@@ -22,10 +22,8 @@ import {
   type AnisetteClaim, type AnisetteIdentity, type AnisetteServerEntry, type AppGroup, type AppId, type AppIdListing, type AppIdQuota, type AppToken, type CodePrompt, type DeveloperCertificate, type DevicePlatform,
   type MachineProfile, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
-import {
-  accountOnce, appGroupFinder, fetchRenewedProfile, readableProfiles, refreshEach, removeSupersededProfiles, summarizeRefresh,
-  type AccountKey, type AppGroupFinder, type ProfileStore, type RefreshSummary,
-} from "./refresh"
+import type { AccountKey, AppGroupFinder, ProfileStore } from "./refresh"
+import { summarizeRefresh, type RefreshSummary } from "./refresh-summary"
 import type { ExpiryReminders } from "./reminders"
 import { isPersonalTeamProfile, type ParsedPkcs12, type ProvisioningProfile } from "./sign"
 import { certificateLabel } from "./certificate-label"
@@ -220,6 +218,8 @@ export interface DeviceCheckSummary {
   /** Why the check did not happen; null when it did. */
   message: string | null
 }
+
+type RefreshModule = typeof import("./refresh")
 
 export class Engine {
   private readonly allSteps: StepDefinition[]
@@ -1038,11 +1038,14 @@ export class Engine {
     let aborted: string | null = null
     const accounts = new RunCache()
     try {
-      this.openAccountsEarly(devices, accounts)
-      for (const device of devices) {
-        if (this.refreshStop) break
-        if (device.kind === "iphone") await this.refreshPhoneDevice(device.records, options, accounts)
-        else await this.refreshTvDevice(device.tv, device.records, accounts)
+      const refresh: RefreshModule = await import("./refresh")
+      if (!this.refreshStop) {
+        this.openAccountsEarly(devices, accounts, refresh.accountOnce)
+        for (const device of devices) {
+          if (this.refreshStop) break
+          if (device.kind === "iphone") await this.refreshPhoneDevice(device.records, options, accounts, refresh)
+          else await this.refreshTvDevice(device.tv, device.records, accounts, refresh)
+        }
       }
     } catch (error) {
       aborted = this.describe(error)
@@ -1064,14 +1067,14 @@ export class Engine {
     return summary
   }
 
-  private openAccountsEarly(devices: RefreshDevice[], accounts: RunCache): void {
+  private openAccountsEarly(devices: RefreshDevice[], accounts: RunCache, accountOnce: RefreshModule["accountOnce"]): void {
     for (const record of devices.flatMap((device): InstalledRecord[] => device.records)) {
       const key = this.accountKeyOf(record)
       if (key !== null) accountOnce(accounts, key, this.openRefreshAccount).catch(() => {})
     }
   }
 
-  private async refreshPhoneDevice(targets: InstalledRecord[], options: RefreshOptions, accounts: RunCache): Promise<void> {
+  private async refreshPhoneDevice(targets: InstalledRecord[], options: RefreshOptions, accounts: RunCache, refresh: RefreshModule): Promise<void> {
     const watch = new Stopwatch()
     try {
       const plan = await deviceLinkPlan(this.context(), options.background === true)
@@ -1094,7 +1097,7 @@ export class Engine {
             if (record.certificateSerial !== null) updateCertificateStatus(record.identifier, "valid")
             if (record.deviceState === "stale") updateDeviceStates([{ identifier: record.identifier, state: "ours" }])
           },
-        }, targets, accounts)
+        }, targets, accounts, refresh)
       } finally {
         await device.close().catch((error: unknown) => this.sayRaw(this.describe(error), "warn"))
       }
@@ -1105,7 +1108,7 @@ export class Engine {
     }
   }
 
-  private async refreshTvDevice(tv: TvRecord, targets: TvInstalledRecord[], accounts: RunCache): Promise<void> {
+  private async refreshTvDevice(tv: TvRecord, targets: TvInstalledRecord[], accounts: RunCache, refresh: RefreshModule): Promise<void> {
     const watch = new Stopwatch()
     let session: TvSession | null = null
     try {
@@ -1144,7 +1147,7 @@ export class Engine {
           if (record.certificateSerial !== null) store.setCertificateStatus(tv.udid, record.identifier, "valid")
           if (record.deviceState === "stale") store.setDeviceStates(tv.udid, [{ identifier: record.identifier, state: "ours" }])
         },
-      }, targets.filter(record => !goneIds.has(record.identifier)), accounts)
+      }, targets.filter(record => !goneIds.has(record.identifier)), accounts, refresh)
     } catch (error) {
       if (error instanceof TvLinkCancelledError) return
       const reason = this.describe(tvLinkFailure(error))
@@ -1184,7 +1187,7 @@ export class Engine {
     this.setJob(device, bundleId, { state: "failed", reason })
   }
 
-  private async refreshOn(port: RefreshPort, targets: InstalledRecord[], accounts: RunCache): Promise<void> {
+  private async refreshOn(port: RefreshPort, targets: InstalledRecord[], accounts: RunCache, refresh: RefreshModule): Promise<void> {
     if (targets.length === 0) {
       await this.syncReminders()
       return
@@ -1193,12 +1196,12 @@ export class Engine {
     const held = port.withProfiles(store => store.copyAll())
     held.catch(() => {})
     const renewed: ProvisioningProfile[] = []
-    await refreshEach<RefreshAccount, ProvisioningProfile>(targets, {
+    await refresh.refreshEach<RefreshAccount, ProvisioningProfile>(targets, {
       isStopped: () => this.refreshStop,
       isListed: identifier => this.jobs.some(job => job.device === port.udid && job.bundleId === identifier),
       accountOf: record => this.refreshAccountOf(record, port),
       open: this.openRefreshAccount,
-      prepare: (record, { teamId }, account) => fetchRenewedProfile({
+      prepare: (record, { teamId }, account) => refresh.fetchRenewedProfile({
         record, signed: port.apps.find(app => app.bundleIdentifier === record.identifier)?.entitlements ?? {},
         teamId, ...account, say: this.sayFor, platform: port.platform,
         onCertificateStatus: status => port.markCertificate(record.identifier, status),
@@ -1245,6 +1248,7 @@ export class Engine {
     const client = await openSavedSession(account, this.sayFor)
     if (client === null) throw new StepError("identity.noSession", { email: account })
     this.say("apps.session", { email: account })
+    const { appGroupFinder } = await import("./refresh")
     const appGroup = appGroupFinder(client, teamId)
     const [{ appIds, maxQuantity }, certificates] = await Promise.all([
       client.listAppIds(teamId), client.listCertificates(teamId),
@@ -1399,6 +1403,7 @@ export class Engine {
     try {
       const held = await copying
       if (renewed.length === 0) return
+      const { removeSupersededProfiles } = await import("./refresh")
       const count = await port.withProfiles(store => removeSupersededProfiles(store, held, renewed, port.onlyLocalProfiles))
       if (count > 0) this.say("apps.profilesTidied", { count })
     } catch (error) {
@@ -1409,6 +1414,7 @@ export class Engine {
   private async readDevice(device: DeviceLink): Promise<DeviceFacts> {
     const apps = await this.readApps(device)
     const raw = await this.withProfileStore(device, store => store.copyAll())
+    const { readableProfiles } = await import("./refresh")
     const profiles: DeviceProfile[] = readableProfiles(raw).flatMap(profile => {
       const split = splitApplicationIdentifier(profile.applicationIdentifier ?? "")
       return split === null
