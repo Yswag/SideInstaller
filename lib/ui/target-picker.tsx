@@ -1,7 +1,7 @@
 import { Picker, Text } from "scripting"
 import { t } from "../i18n"
 import type { TvRecord } from "../tv-state"
-import { engine } from "./engine"
+import { engine, useLiveTick } from "./engine"
 import { useTvRecords } from "./tv-records"
 
 export function useTvTarget(): { tvs: TvRecord[], target: TvRecord | null } {
@@ -11,6 +11,7 @@ export function useTvTarget(): { tvs: TvRecord[], target: TvRecord | null } {
 }
 
 export function TargetPicker() {
+  useLiveTick()
   const { tvs, target } = useTvTarget()
   return (
     <Picker

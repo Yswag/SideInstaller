@@ -8,6 +8,7 @@ import { engine, useLiveTick } from "./engine"
 import { TargetPicker, useTvTarget } from "./target-picker"
 
 function DeviceRow({ locked }: { locked: boolean }) {
+  useLiveTick()
   const { tvs } = useTvTarget()
   const device = useTargetDeviceName()
   if (tvs.length === 0) return null

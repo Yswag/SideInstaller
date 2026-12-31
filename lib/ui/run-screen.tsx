@@ -25,6 +25,7 @@ function useFrozen<T>(active: boolean, value: T): T {
 }
 
 function StepRail({ steps, accent }: { steps: StepDefinition[], accent: Color }) {
+  useLiveTick()
   return (
     <HStack spacing={6}>
       {steps.map(step => {
