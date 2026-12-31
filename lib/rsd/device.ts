@@ -6,6 +6,7 @@
 //
 // The RSD control connection goes on top: a fixed HTTP/2 handshake whose reply carries the service
 // table, and every service after that is another `connect({ port })` to a port from that table.
+import { REMOTED_PORT } from "../link-probe"
 import type { LockdownRecord } from "../direct"
 import { openDirectTunnel } from "../direct"
 import { PairStore, PairVerifyClient, SocketPeer, StreamChannel, type PairingFile } from "../rpp"
@@ -13,9 +14,6 @@ import { openTunnel, type AfcSession, type ConnectionLender, type TcpStats, type
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
 import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
-
-/** remoted's remote-pairing port, which the reflection carries. */
-export const REMOTED_PORT = 49152
 
 /** What `VPN.localDevVPN.openRSDTunnel(...)` hands back, as far as this needs it. */
 export interface RsdTunnel {

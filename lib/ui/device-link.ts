@@ -89,7 +89,9 @@ function useCheck(check: () => Promise<void>, urgent: () => boolean, signature: 
 export function usePhoneLink(): ReflectionSnapshot {
   const link = useObservable<ReflectionSnapshot>(UNKNOWN_LINK)
   useCheck(async () => {
-    const next = await reflectionSnapshot()
+    const next: ReflectionSnapshot = await reflectionSnapshot().catch((): ReflectionSnapshot => ({
+      ...UNKNOWN_LINK, mode: engine.pairingMode,
+    }))
     if (link.value === undefined || !sameLink(link.value, next)) link.setValue(next)
   }, () => false, "phone")
   return link.value ?? UNKNOWN_LINK

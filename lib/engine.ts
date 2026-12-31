@@ -35,24 +35,21 @@ import {
   type DeviceApp, type DeviceFacts, type DeviceProfile, type DeviceState,
   type CertificateStatus, type InstalledRecord, type InstallFacts, type RefreshScope,
 } from "./apps"
-import {
-  InstallationProxy, InstallUnconfirmedError, MisagentClient, REMOTED_PORT, SERVICES, StreamInstallError, documentsPrefix,
-  openBundleUploader, openDeviceLink, pairingTargetFor, preferencesPath, probeTcp, seedPairingFile, handoffRecord, uninstallBundle,
-  type DeliveryStage, type DeviceLink, type InstallProgress, type PairingTarget, type SeedOutcome, type TcpProbe,
-} from "./rsd"
+import type { DeviceLink, InstallationProxy, MisagentClient } from "./rsd"
+import { REMOTED_PORT, probeTcp, type TcpProbe } from "./link-probe"
 import type { TvDeviceFacts, TvSession } from "./atv"
 import { TvInstalledStore, TvRecordStore, type TvInstalledRecord, type TvRecord } from "./tv-state"
 import { TvLinkCancelledError, tvLinkFailure } from "./tv-errors"
 import {
-  PairSetupHost, PINLESS_PIN, PairStore, SocketPeer,
-  pairingFileToXml, parsePairingRecord, exportPairingRecord, publishPairableHost, seesOwnPairableHost,
-  type PairingFile, type PairingExportFormat,
-} from "./rpp"
+  PairStore, pairingFileToXml, parsePairingRecord, exportPairingRecord,
+  type HostIdentity, type PairingFile, type PairingExportFormat,
+} from "./pair-state"
 import { builtInReflectionAvailable, effectiveConnection, loadConnectionSettings, saveConnectionSettings, type PairingMode } from "./connection"
 import {
-  clearLockdownRecord, directReachability, exportLockdownRecord, loadLockdownRecord, lockdownRecordXml, saveLockdownRecord,
-  type DirectInterface, type DirectReachability, type LockdownExportFormat, type LockdownRecord,
-} from "./direct"
+  clearLockdownRecord, exportLockdownRecord, loadLockdownRecord, saveLockdownRecord,
+  type LockdownExportFormat, type LockdownRecord,
+} from "./lockdown-state"
+import type { DirectInterface, DirectReachability } from "./direct"
 import { CERTIFICATE_KEY } from "./livecontainer"
 import { RunCache } from "./run-cache"
 import type { PresignedDevice } from "./presigned"
@@ -1362,8 +1359,9 @@ export class Engine {
   }
 
   private async readApps(device: DeviceLink, bundleIds: string[] = []): Promise<DeviceApp[]> {
-    const installer = await InstallationProxy.connect(
-      await device.open(SERVICES.installationProxy), "installer")
+    const rsd: typeof import("./rsd") = await import("./rsd")
+    const installer: InstallationProxy = await rsd.InstallationProxy.connect(
+      await device.open(rsd.SERVICES.installationProxy), "installer")
     try {
       const apps = Object.entries(await installer.lookupNamed(bundleIds)).map(([identifier, info]) => deviceAppFrom(identifier, info))
       if (apps.length === 0) throw new StepError("apps.deviceListEmpty")
@@ -1374,7 +1372,8 @@ export class Engine {
   }
 
   private async withProfileStore<T>(device: DeviceLink, use: (store: MisagentClient) => Promise<T>): Promise<T> {
-    const store = await MisagentClient.connect(await device.open(SERVICES.misagent), "misagent")
+    const rsd: typeof import("./rsd") = await import("./rsd")
+    const store: MisagentClient = await rsd.MisagentClient.connect(await device.open(rsd.SERVICES.misagent), "misagent")
     try {
       return await use(store)
     } finally {
@@ -1766,7 +1765,8 @@ type InstallTalk = Pick<EngineContext, "t" | "say">
 type AppLink = Pick<DeviceLink, "open">
 
 async function withInstaller<T>(device: AppLink, body: (proxy: InstallationProxy) => Promise<T>): Promise<T> {
-  const proxy = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "signet-installed")
+  const rsd: typeof import("./rsd") = await import("./rsd")
+  const proxy: InstallationProxy = await rsd.InstallationProxy.connect(await device.open(rsd.SERVICES.installationProxy), "signet-installed")
   try {
     return await body(proxy)
   } finally {
@@ -1796,7 +1796,8 @@ export async function mustReplace(
 }
 
 export async function uninstallAppOnDevice(device: AppLink, bundleId: string): Promise<boolean> {
-  return uninstallBundle(body => withInstaller(device, body), bundleId)
+  const rsd: typeof import("./rsd") = await import("./rsd")
+  return rsd.uninstallBundle(body => withInstaller(device, body), bundleId)
 }
 
 export async function removeInstalled(ctx: InstallTalk, device: AppLink, app: { identifier: string, name: string }): Promise<void> {
@@ -1972,6 +1973,11 @@ export function directReachKey(reach: DirectReachability): TranslationKey {
     : reach.interface === "hotspot" ? "reflection.directHotspot" : "reflection.directOther"
 }
 
+async function directReachability(record: LockdownRecord | null): Promise<DirectReachability> {
+  const direct: typeof import("./direct") = await import("./direct")
+  return direct.directReachability(record)
+}
+
 async function lockdownLinkRecord(ctx: EngineContext): Promise<LockdownRecord> {
   const record = loadLockdownRecord()
   if (record === null) throw new StepError("reflection.directNoRecord")
@@ -1995,7 +2001,8 @@ export async function deviceLinkPlan(
   return { kind: "rp", address }
 }
 
-export function deviceLinkForPlan(plan: DeviceLinkPlan, onStep: (message: string) => void): Promise<DeviceLink> {
+export async function deviceLinkForPlan(plan: DeviceLinkPlan, onStep: (message: string) => void): Promise<DeviceLink> {
+  const { openDeviceLink }: typeof import("./rsd") = await import("./rsd")
   return plan.kind === "lockdown"
     ? openDeviceLink({ direct: plan.record, onStep })
     : openDeviceLink({ address: plan.address, onStep })
@@ -2311,34 +2318,53 @@ export const pairStep: StepDefinition = {
       return
     }
 
-    const createServer = require("node:net").createServer
-    ctx.say("step.pair.loading_identity")
-    const identity = await store.identity()
-    const signingKey = await store.signingKey(identity)
-
-    const server = createServer()
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject)
-      server.listen({ port: 0, host: "0.0.0.0" }, () => resolve())
-    })
-    const port: number = (server as any).address().port
-
-    // The device pairs without asking for a code: the handshake says so and the SRP password is the
-    // value the protocol fixes for that case. Nothing is shown, so nothing is stored either.
-    const pinless = true
-    const pin = pinless ? PINLESS_PIN : String(Math.floor(100000 + Math.random() * 900000))
-    if (pinless) Storage.remove("pair.pin")
-    else Storage.set("pair.pin", pin)
-
-    // From here on the person is in Settings, so the script has to outlive the app going away.
-    const held = await holdOpenWhileInSettings(ctx)
-
+    let cancelled: boolean = false
+    let rejectWait: ((error: StepError) => void) | null = null
+    const checkCancelled: () => void = () => {
+      if (cancelled) throw new StepError("step.pair.cancelled")
+    }
+    const cancel: () => void = () => {
+      cancelled = true
+      rejectWait?.(new StepError("step.pair.cancelled"))
+    }
+    let server: any = null
+    let held: BackgroundHold | null = null
     let published: any = null
     let socket: any = null
-    let paired = false
-    let device = ""
-
+    let paired: boolean = false
+    let device: string = ""
+    let accept: ((incoming: any) => void) | null = null
+    stopWaitingForDevice = cancel
     try {
+      ctx.say("step.pair.loading_identity")
+      const { PairSetupHost, PINLESS_PIN, SocketPeer, publishPairableHost, seesOwnPairableHost }: typeof import("./rpp") = await import("./rpp")
+      checkCancelled()
+      const identity: HostIdentity = await store.identity()
+      checkCancelled()
+      const signingKey: CryptoKey = await store.signingKey(identity)
+      checkCancelled()
+      server = require("node:net").createServer()
+      server.on("connection", (incoming: any) => {
+        if (accept !== null && !cancelled) accept(incoming)
+        else try { incoming.destroy() } catch {}
+      })
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject)
+        server.listen({ port: 0, host: "0.0.0.0" }, () => resolve())
+      })
+      checkCancelled()
+      const port: number = server.address().port
+
+      // The device pairs without asking for a code: the handshake says so and the SRP password is the
+      // value the protocol fixes for that case. Nothing is shown, so nothing is stored either.
+      const pinless: boolean = true
+      const pin: string = pinless ? PINLESS_PIN : String(Math.floor(100000 + Math.random() * 900000))
+      if (pinless) Storage.remove("pair.pin")
+      else Storage.set("pair.pin", pin)
+
+      // From here on the person is in Settings, so the script has to outlive the app going away.
+      held = await holdOpenWhileInSettings(ctx)
+      checkCancelled()
       ctx.say("step.pair.publishing")
       try {
         published = await publishPairableHost({
@@ -2353,35 +2379,38 @@ export const pairStep: StepDefinition = {
 
       // Before asking anyone to look for it: is the advertisement really on the network? A publish
       // that resolves only means the system took the registration.
+      checkCancelled()
       ctx.say("step.pair.browsing")
-      const visible = await seesOwnPairableHost(identity.identifier)
+      const visible: boolean = await seesOwnPairableHost(identity.identifier)
       ctx.say(visible ? "step.pair.browseFound" : "step.pair.browseMissing", undefined, visible ? "ok" : "warn")
 
+      checkCancelled()
       const noCard = await ctx.surface?.start(pinless ? "" : pin) ?? null
+      checkCancelled()
       if (noCard !== null) ctx.say(noCard.key, { message: noCard.message ?? "" }, "warn")
       if (pinless) ctx.say("step.pair.waiting_device_pinless", { identifier: identity.identifier })
       else ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
 
-      const connected = new Promise<any>((resolve, reject) => {
-        const accept = (incoming: any) => {
+      checkCancelled()
+      const connected: Promise<void> = new Promise<void>((resolve, reject) => {
+        rejectWait = reject
+        accept = (incoming: any) => {
           const remote = String(incoming?.remoteAddress ?? "")
           if (!isLocalPeerAddress(remote)) {
             ctx.sayRaw(`rejected pairing connection from ${remote}`)
             try { incoming?.destroy() } catch { }
             return
           }
+          accept = null
+          socket = incoming
+          if (stopWaitingForDevice === cancel) stopWaitingForDevice = null
+          resolve()
           ctx.sayRaw(`pairing connection from ${remote}:${String(incoming?.remotePort ?? "")}`)
-          server.removeListener("connection", accept)
-          resolve(incoming)
         }
-        server.on("connection", accept)
         server.once("error", reject)
-        // What a cancel does: the listener goes, and this wait goes with it.
         server.once("close", () => reject(new StepError("step.pair.cancelled")))
       })
-      stopWaitingForDevice = () => { try { server.close() } catch { /* already closed */ } }
-      socket = await withDeadline(connected, 90_000, "Device connection timed out after 90s")
-      stopWaitingForDevice = null
+      await withDeadline(connected, 90_000, "Device connection timed out after 90s")
       ctx.say("step.pair.device_connected")
 
       // The device is at its prompt now: the moment worth drawing attention to a card the person is
@@ -2421,13 +2450,17 @@ export const pairStep: StepDefinition = {
       paired = true
     } finally {
       // Whatever happened, the card goes and nothing is left listening or advertising.
-      stopWaitingForDevice = null
-      Storage.remove("pair.pin")
-      await ctx.surface?.finish(paired, device)
+      if (stopWaitingForDevice === cancel) stopWaitingForDevice = null
+      accept = null
       try { socket?.destroy() } catch {}
       try { published?.stop() } catch {}
-      try { server.close() } catch {}
-      await held.release()
+      try { server?.close() } catch {}
+      try {
+        Storage.remove("pair.pin")
+        if (held !== null) await ctx.surface?.finish(paired, device)
+      } finally {
+        await held?.release()
+      }
     }
   },
 }
