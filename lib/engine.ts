@@ -3053,6 +3053,37 @@ export function writePairingFile(file: PairingFile): string {
  */
 let stopWaitingForDevice: (() => void) | null = null
 
+function normalizedPeerAddress(address: string): string {
+  let value = address.trim().toLowerCase()
+  if (value.startsWith("::ffff:")) value = value.slice(7)
+  const zone = value.indexOf("%")
+  return zone >= 0 ? value.slice(0, zone) : value
+}
+
+function localInterfaceAddresses(): string[] {
+  const device: any = (globalThis as any).Device
+  if (typeof device?.networkInterfaces !== "function") return []
+  try {
+    const interfaces = device.networkInterfaces() as Record<string, { address?: string }[]>
+    const addresses: string[] = []
+    for (const entries of Object.values(interfaces)) {
+      for (const entry of entries ?? []) {
+        if (typeof entry?.address === "string") addresses.push(entry.address)
+      }
+    }
+    return addresses
+  } catch {
+    return []
+  }
+}
+
+export function isLocalPeerAddress(remote: string, own: string[] = localInterfaceAddresses()): boolean {
+  const normalized = normalizedPeerAddress(remote)
+  if (normalized.length === 0) return false
+  if (normalized === "127.0.0.1" || normalized === "::1") return true
+  return own.some(address => normalizedPeerAddress(address) === normalized)
+}
+
 export const pairStep: StepDefinition = {
   id: "pair",
   titleKey: "step.pair.title",
@@ -3087,6 +3118,8 @@ export const pairStep: StepDefinition = {
     // value the protocol fixes for that case. Nothing is shown, so nothing is stored either.
     const pinless = true
     const pin = pinless ? PINLESS_PIN : String(Math.floor(100000 + Math.random() * 900000))
+    if (pinless) Storage.remove("pair.pin")
+    else Storage.set("pair.pin", pin)
 
     // From here on the person is in Settings, so the script has to outlive the app going away.
     const held = await holdOpenWhileInSettings(ctx)
@@ -3121,15 +3154,14 @@ export const pairStep: StepDefinition = {
       else ctx.say("step.pair.waiting_device", { identifier: identity.identifier, pin })
 
       const connected = new Promise<any>((resolve, reject) => {
-        // The device dials the advertisement on its own loopback, so the only peer that belongs here
-        // is 127.0.0.1. A connection from the network is somebody else's and is dropped unread, which
-        // also keeps a stranger from taking the one slot this step waits for.
         const accept = (incoming: any) => {
           const remote = String(incoming?.remoteAddress ?? "")
-          if (remote !== "127.0.0.1" && remote !== "::1" && remote !== "::ffff:127.0.0.1") {
-            try { incoming?.destroy() } catch { /* already gone */ }
+          if (!isLocalPeerAddress(remote)) {
+            ctx.sayRaw(`rejected pairing connection from ${remote}`)
+            try { incoming?.destroy() } catch { }
             return
           }
+          ctx.sayRaw(`pairing connection from ${remote}:${String(incoming?.remotePort ?? "")}`)
           server.removeListener("connection", accept)
           resolve(incoming)
         }
@@ -3145,8 +3177,6 @@ export const pairStep: StepDefinition = {
 
       // The device is at its prompt now: the moment worth drawing attention to a card the person is
       // not looking at, and the moment the page gets the code to show as well.
-      if (pinless) Storage.remove("pair.pin")
-      else Storage.set("pair.pin", pin)
       await ctx.surface?.prompt(pinless ? "" : pin)
       ctx.say("step.pair.running_setup")
       const peer = new SocketPeer(socket)
