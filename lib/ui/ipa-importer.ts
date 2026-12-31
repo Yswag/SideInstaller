@@ -5,7 +5,7 @@ import {
   ArchiveTransferError, addressHost, parseArchiveAddress, startArchiveTransfer,
   type ArchiveProgress, type ArchiveTransfer, type DownloadedArchive,
 } from "../ipa-download"
-import { inspectIpaSignature, loadPresignedChoice, presignedKindFor, presignedPrompt, type IpaSignature } from "../presigned"
+import type { IpaSignature } from "../presigned"
 import { importedArchivePath } from "../util"
 import type { PresignedImport } from "../engine"
 import { engine, useLiveTick } from "./engine"
@@ -52,6 +52,7 @@ function sharedIpaAmong(rawPaths: string[]): SharedIpa | null {
 /** Whether to install it as it is. Undefined when the person backed out. */
 async function askHowToInstall(signature: IpaSignature | null): Promise<PresignedImport | null | undefined> {
   if (signature === null) return null
+  const { presignedKindFor, presignedPrompt, loadPresignedChoice } = await import("../presigned")
   const kind = presignedKindFor(signature, engine.installDevice)
   if (kind === null) return null
   const prompt = presignedPrompt(kind, loadPresignedChoice())
@@ -205,6 +206,7 @@ class IpaImporter {
 
   private async accept(archive: DownloadedArchive): Promise<void> {
     const icon: string | null = (await extractIpaIcon(archive.path))?.path ?? null
+    const { inspectIpaSignature } = await import("../presigned")
     const signature: IpaSignature | null = await inspectIpaSignature(archive.path)
     if (!this.handedOver) this.discardChosen()
     this.chosen = { ...archive, icon, signature }

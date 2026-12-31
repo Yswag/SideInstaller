@@ -1,8 +1,12 @@
-import type { TranslationKey } from "./i18n"
+import type { TvRecord, TvSession } from "./atv"
 import type { BuildChoice } from "./builds"
+import type { LockdownRecord } from "./direct"
+import type { TranslationKey } from "./i18n"
 import type { IpaSignature, PresignedKind } from "./presigned"
 import type { StepProgress } from "./progress"
+import type { DeviceLink } from "./rsd"
 import type { RunCache } from "./run-cache"
+import type { AppPlatform } from "./util"
 
 export type LogLevel = "info" | "ok" | "warn" | "error"
 
@@ -64,3 +68,29 @@ export interface RefreshJob {
   state: RefreshState
   reason: string
 }
+
+export type DeviceLinkPlan =
+  | { kind: "lockdown", record: LockdownRecord, label: string }
+  | { kind: "rp", address: string }
+
+export type InstallTrust = "none" | "appleId" | "developer"
+
+export type TargetKind = "iphone" | "appleTv"
+
+export interface DeviceTarget {
+  kind: TargetKind
+  platform: AppPlatform
+  udid: string
+  name: string
+  tv: TvRecord | null
+}
+
+export interface InstallDevicePlan {
+  plan: DeviceLinkPlan | null
+  directRecord: LockdownRecord | null
+  deviceTarget: DeviceTarget
+}
+
+export type InstallLink =
+  | { kind: "iphone", link: DeviceLink }
+  | { kind: "appleTv", session: TvSession }

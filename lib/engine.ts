@@ -23,21 +23,19 @@ import {
   type MachineProfile, type ProvisioningUrls, type RsaJwk, type Team,
 } from "./apple"
 import {
-  capabilitiesHeldBy, capabilitiesIn, capabilityName, remoteCapabilityEnabled,
-} from "./entitlements"
-import {
   accountOnce, appGroupFinder, fetchRenewedProfile, readableProfiles, refreshEach, removeSupersededProfiles, summarizeRefresh,
   type AccountKey, type AppGroupFinder, type ProfileStore, type RefreshSummary,
 } from "./refresh"
 import type { ExpiryReminders } from "./reminders"
-import { MachOTooLargeError, signBundle, parseProvisioningProfile, supportsPlatform, entitlementsFor, isPersonalTeamProfile, buildPkcs12, keyFromJwk, type BundleSource, type ProvisioningProfile, type ParsedPkcs12 } from "./sign"
+import { isPersonalTeamProfile, type ParsedPkcs12, type ProvisioningProfile } from "./sign"
+import { certificateLabel } from "./certificate-label"
 import {
   loadActiveSigner, loadCustomCertificateBundle, loadCustomCertificates, removeCustomCertificate,
   saveActiveSigner, saveImportedCertificate,
   type ActiveSigner, type CustomCertificateRecord, type ImportCustomCertificateResult,
 } from "./custom-certs"
 import {
-  InstallTimeline, RateMeter, megabytes, transferProgress, type ForegroundTask, type StepProgress,
+  InstallTimeline, type StepProgress,
 } from "./progress"
 import {
   conflictingSignature, deviceAppFrom, deviceStateOf, installedRecords, isSignedElsewhere, forgetInstalled, loadRefreshScope,
@@ -66,11 +64,9 @@ import {
   clearLockdownRecord, directReachability, exportLockdownRecord, loadLockdownRecord, lockdownRecordXml, saveLockdownRecord,
   type DirectInterface, type DirectReachability, type LockdownExportFormat, type LockdownRecord,
 } from "./direct"
-import { CERTIFICATE_KEY, certificatePushURL, isLiveContainer } from "./livecontainer"
-import { extractIpaIcon, placeholderIcon } from "./icons"
+import { CERTIFICATE_KEY } from "./livecontainer"
 import { RunCache } from "./run-cache"
-import { installPresigned, isEncryptedIpa, presignedKindFor, type IpaSignature, type PresignedDevice, type PresignedKind } from "./presigned"
-import { deliverApp, prepareBundle, type DeliveryKind, type DeliveryRetry, type PreparedBundle } from "./install"
+import type { PresignedDevice } from "./presigned"
 import {
   asDict, archivePath, holdBackground, isValidBundleIdentifier, parsePlist, readIpaManifest, readUnpackedManifest,
   removeUnpackedDirectory, str, unpackDirectory, yieldToRuntime,
@@ -81,15 +77,22 @@ import {
   type BuildChoice,
 } from "./builds"
 import { StepError } from "./step-error"
+import type { ArchiveDownload } from "./install-archive"
+import type { InstallServices, InstallTracker } from "./install-shared"
 import type {
-  DownloadedIpa, EngineContext, LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob,
-  RefreshState, SourceTarget, Translate,
+  DeviceLinkPlan, DeviceTarget, DownloadedIpa, EngineContext, InstallDevicePlan, InstallLink, InstallTrust,
+  LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob, RefreshState, SourceTarget,
+  TargetKind, Translate,
 } from "./engine-contracts"
 
 export { StepError } from "./step-error"
+export { sourceArchiveName } from "./archive-name"
+export { entitlementDifferences } from "./entitlement-diff"
+export type { ArchiveDownload } from "./install-archive"
 export type {
-  DownloadedIpa, EngineContext, LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob,
-  RefreshState, SourceTarget, Translate,
+  DeviceLinkPlan, DeviceTarget, DownloadedIpa, EngineContext, InstallDevicePlan, InstallLink, InstallTrust,
+  LogLevel, PairingCardProblem, PairingCodeSurface, PresignedImport, RefreshJob, RefreshState, SourceTarget,
+  TargetKind, Translate,
 } from "./engine-contracts"
 
 export type StepId = string
@@ -216,26 +219,6 @@ export interface DeviceCheckSummary {
   stale: number
   /** Why the check did not happen; null when it did. */
   message: string | null
-}
-
-/** The moments of a hand-over, named in the log line that reports how long each took. */
-const DELIVERY_KIND: Record<DeliveryKind, TranslationKey> = {
-  archive: "install.delivery.asArchive",
-  folder: "install.delivery.asFolder",
-  stream: "install.delivery.asStream",
-}
-
-const DELIVERY_RETRY: Record<DeliveryRetry, TranslationKey> = {
-  archive: "install.delivery.retryArchive",
-  folder: "install.delivery.retryFolder",
-  unpacked: "install.delivery.retryUnpacked",
-}
-
-const DELIVERY_STAGE: Record<DeliveryStage, TranslationKey> = {
-  uploaded: "install.delivery.uploaded",
-  released: "install.delivery.released",
-  installRequested: "install.delivery.installRequested",
-  installStarted: "install.delivery.installStarted",
 }
 
 export class Engine {
@@ -2007,12 +1990,6 @@ export async function chooseTeam(t: Translate, teams: Team[]): Promise<Team> {
   return team
 }
 
-/** How a certificate reads in a list: what it is called, and the serial that identifies it. */
-function certificateLabel(certificate: DeveloperCertificate): string {
-  const name = certificate.name.length > 0 ? certificate.name : certificate.machineName ?? "unnamed"
-  return certificate.serialNumber === null ? name : `${name} — ${certificate.serialNumber}`
-}
-
 /**
  * Which certificate to give up when Apple says the account is full (7460).
  *
@@ -2089,88 +2066,6 @@ export async function removeInstalled(ctx: InstallTalk, device: AppLink, app: { 
     throw new StepError("install.replace.failed", { name: app.name, message: textOf(error) })
   }
   ctx.say("install.replace.removed", { name: app.name })
-}
-
-// MARK: - entitlements
-
-/**
- * The differences between what a profile grants and what a signature claims, one line each.
- *
- * A device refusing a signature with `0xe8008016` ("the executable was signed with invalid
- * entitlements") is saying the claims are not authorized by the profile. Both dictionaries have to be
- * in the log to read that, and this is the part of it worth asserting on: the comparison, not the
- * printing.
- */
-export function entitlementDifferences(
-  granted: Record<string, unknown>,
-  claimed: Record<string, unknown>,
-): string[] {
-  const lines: string[] = []
-  for (const key of Object.keys(claimed).sort()) {
-    if (!(key in granted)) lines.push(`${key}: claimed but not granted`)
-    else if (showEntitlement(granted[key]) !== showEntitlement(claimed[key])) {
-      lines.push(`${key}: granted ${showEntitlement(granted[key])} but claimed ${showEntitlement(claimed[key])}`)
-    }
-  }
-  for (const key of Object.keys(granted).sort()) {
-    if (!(key in claimed)) lines.push(`${key}: granted and not claimed`)
-  }
-  return lines
-}
-
-/** A value as one short line: entitlements are strings, booleans and short arrays of strings. */
-function showEntitlement(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(entry => showEntitlement(entry)).join(", ")}]`
-  return typeof value === "string" ? value : JSON.stringify(value) ?? String(value)
-}
-
-/** Whether two byte strings are the same length and contents. */
-function sameBytes(left: Bytes, right: Bytes): boolean {
-  if (left.length !== right.length) return false
-  for (let index = 0; index < left.length; index++) {
-    if (left[index] !== right[index]) return false
-  }
-  return true
-}
-
-/**
- * Prints the profile's entitlements next to the ones a bundle is signed with.
- *
- * Both sides go to the log because an install that fails verification reports only that it did: the
- * dictionary is the one fact a person (or the next run) needs and cannot get afterwards.
- */
-function reportEntitlements(
-  ctx: EngineContext,
-  profile: ProvisioningProfile,
-  identifier: string,
-): void {
-  const granted = profile.entitlements
-  const claimed = entitlementsFor(profile, identifier)
-  const show = (dict: Record<string, unknown>) =>
-    JSON.stringify(Object.keys(dict).sort().map(key => [key, showEntitlement(dict[key])]))
-
-  // The identity fields too: the device also refuses a signature whose identifier is not the one the
-  // profile names, and "which App ID did the profile come back for" is the first thing to check when
-  // the two dictionaries agree.
-  ctx.sayRaw(`profile identity: ${JSON.stringify({
-    applicationIdentifier: profile.applicationIdentifier,
-    identifierPrefix: profile.identifierPrefix,
-    teamIdentifier: profile.teamIdentifier,
-    uuid: profile.uuid,
-    expires: profile.expirationDate?.toISOString() ?? null,
-    provisionedDevices: profile.provisionedDevices === null ? null : profile.provisionedDevices.length,
-  })}`)
-  ctx.sayRaw(`signing as: ${identifier}`)
-  ctx.sayRaw(`profile grants ${Object.keys(granted).length}: ${show(granted)}`)
-  ctx.sayRaw(`signature claims ${Object.keys(claimed).length}: ${show(claimed)}`)
-
-  const differences = entitlementDifferences(granted, claimed)
-  if (differences.length === 0) {
-    ctx.say("install.entitlementsAgree", undefined, "ok")
-    return
-  }
-  ctx.say("install.entitlementsDiffer", { count: differences.length }, "warn")
-  for (const line of differences) ctx.sayRaw(`  ${line}`, "warn")
 }
 
 // MARK: - the reflection
@@ -2307,8 +2202,6 @@ export async function reflectionForDevice(ctx: EngineContext, intervalMs = 1500)
   throw new StepError("install.noReflection")
 }
 
-export type InstallTrust = "none" | "appleId" | "developer"
-
 export function installTrustOf(profile: ProvisioningProfile, custom: boolean, platform: AppPlatform): InstallTrust {
   if (platform === "tvOS") return "none"
   if (!custom) return "appleId"
@@ -2347,10 +2240,6 @@ async function lockdownLinkRecord(ctx: EngineContext): Promise<LockdownRecord> {
   ctx.say(directReachKey(reach))
   return record
 }
-
-export type DeviceLinkPlan =
-  | { kind: "lockdown"; record: LockdownRecord; label: string }
-  | { kind: "rp"; address: string }
 
 export async function deviceLinkPlan(
   ctx: EngineContext, background = false, emptyKey: TranslationKey = "apps.reflectionNeeded",
@@ -3072,100 +2961,6 @@ export const pairStep: StepDefinition = {
 }
 
 /**
- * What an IPA says about itself: enough to cut an App ID for it and to report what was installed.
- * `guest` marks a LiveContainer build carrying SideStore, whose SideStore asks for the group it was
- * built with, so that one is registered for it.
- */
-interface AppInfo {
-  identifier: string
-  version: string
-  name: string
-  guest: boolean
-  platforms: AppPlatform[]
-}
-
-function appInfoFrom(manifest: IpaManifest): AppInfo {
-  const identifier = manifest.identifier
-  if (identifier === null) throw new StepError("install.noBundleId")
-  return {
-    identifier,
-    version: manifest.version ?? "?",
-    name: manifest.name ?? identifier,
-    guest: manifest.guestIdentifier === SIDE_STORE_IDENTIFIER,
-    platforms: manifest.platforms,
-  }
-}
-
-function sameApp(a: AppInfo, b: AppInfo): boolean {
-  return a.identifier === b.identifier && a.version === b.version && a.name === b.name && a.guest === b.guest
-    && a.platforms.join(",") === b.platforms.join(",")
-}
-
-function requireIpaPlatform(app: AppInfo, platform: AppPlatform): void {
-  if (app.platforms.length > 0 && !app.platforms.includes(platform)) {
-    throw new StepError("install.ipaPlatformMismatch", { platforms: app.platforms.join(", ") })
-  }
-}
-
-function requireProfilePlatform(profile: ProvisioningProfile, platform: AppPlatform): void {
-  if (!supportsPlatform(profile, platform)) {
-    throw new StepError("install.profilePlatformMismatch", { platforms: profile.platforms.join(", ") })
-  }
-}
-
-/** The strings in a plist array, with anything else left out. */
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []
-}
-
-/**
- * Whether the SideStore in this bundle imports `Account.sideconf` by itself.
- *
- * A prompting importer only accepts its own encrypted format, so a plaintext hand-over would make it
- * ask for a file password on every launch; that kind gets no file at all, which is what the reference
- * does. Which kind it is cannot be read off the version, so the binary is scanned for the marker.
- */
-function sideStoreImportsAccountConfigSilently(appPath: string): boolean {
-  const manager: any = (globalThis as any).FileManager
-  if (manager === undefined) return false
-  const toBytes = (raw: any): Bytes =>
-    raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
-
-  // LiveContainer nests SideStore, and the guest's copy is the one that reads the file.
-  for (const bundle of [`${appPath}/Frameworks/SideStoreApp.framework`, appPath]) {
-    if (!manager.existsSync(`${bundle}/Info.plist`)) continue
-    const info = asDict(parsePlist(toBytes(manager.readAsBytesSync(`${bundle}/Info.plist`))))
-    const identifier = str(info, "CFBundleIdentifier")
-    if (identifier === undefined || !identifier.startsWith(SIDE_STORE_IDENTIFIER)) continue
-    const executable = str(info, "CFBundleExecutable")
-    if (executable === undefined || !manager.existsSync(`${bundle}/${executable}`)) continue
-    return importsAccountConfigSilently(toBytes(manager.readAsBytesSync(`${bundle}/${executable}`)))
-  }
-  return false
-}
-
-const SIDE_STORE_IDENTIFIER = "com.SideStore.SideStore"
-
-/** The group to register for an app installed as `identifier` (`group.<identifier>`, as upstream). */
-function appGroupIdentifier(identifier: string, teamId: string, guest: boolean): string {
-  return guest ? `group.${SIDE_STORE_IDENTIFIER}.${teamId}` : `group.${identifier}`
-}
-
-/**
- * What to write as `ALTAppGroups`, or undefined for an app that does not read the key.
- *
- * Those apps find their group container through it, because a re-signed app is registered under a
- * group its own code was not built with.
- */
-function altAppGroupsFor(
-  appIdentifier: string, groupIdentifier: string, guest: boolean,
-): string[] | undefined {
-  const readsTheKey = guest || appIdentifier === SIDE_STORE_IDENTIFIER
-    || appIdentifier === "com.rileytestut.AltStore"
-  return readsTheKey ? [groupIdentifier] : undefined
-}
-
-/**
  * SideStore's newest release, standing in for the question "which app to install".
  *
  * `install.ipaURL` in `Storage` overrides it without a code change. The nightly
@@ -3174,107 +2969,22 @@ function altAppGroupsFor(
  */
 export const DEFAULT_IPA_URL = "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa"
 
-/**
- * Fetches an archive to the temporary directory and says where it landed.
- *
- * The synchronous write is deliberate: `writeAsBytes` returns a promise, and an unawaited one writes
- * nothing at all (see `dev/test-sign.ts`), which would show up much later as an empty archive.
- */
-export async function downloadIpa(url: string, ctx: EngineContext, fileName?: string): Promise<DownloadedIpa> {
-  const manager: any = (globalThis as any).FileManager
-  if (manager === undefined) throw new StepError("install.noFileManager")
-
-  ctx.say("install.downloading", { url })
-  const response: any = await fetch(url, { timeout: 120 })
-  if (response.status !== 200) throw new StepError("install.downloadFailed", { status: response.status })
-
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.length === 0) throw new StepError("install.downloadedEmpty")
-
-  const path = archivePath(fileName ?? url.split("/").pop() ?? "app.ipa")
-  manager.writeAsBytesSync(path, bytes)
-  return { path, bytes: bytes.length }
-}
-
-export function sourceArchiveName(target: SourceTarget): string {
-  return `${target.name}-${target.version}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 96) + ".ipa"
-}
-
 const DEFAULT_BUILD: BuildChoice = { source: "sideStore", channel: "stable" }
 
-export type ArchiveDownload = (url: string, ctx: EngineContext, fileName?: string) => Promise<DownloadedIpa>
+/**
+ * Fetches an archive to the temporary directory and says where it landed.
+ */
+export async function downloadIpa(url: string, ctx: EngineContext, fileName?: string): Promise<DownloadedIpa> {
+  return (await import("./install-archive")).downloadIpa(url, ctx, fileName)
+}
 
 export async function acquireArchive(
   ctx: EngineContext,
-  download: ArchiveDownload = downloadIpa,
-  chosen: (ctx: EngineContext, choice: BuildChoice) => Promise<DownloadedIpa> = fetchChosenBuild,
+  download?: ArchiveDownload,
+  chosen?: (ctx: EngineContext, choice: BuildChoice) => Promise<DownloadedIpa>,
 ): Promise<{ ipa: DownloadedIpa, imported: boolean }> {
-  const build = ctx.build
-  if (build?.source === "import") {
-    if (build.ipa === null) throw new StepError("install.importRequired")
-    return { ipa: build.ipa, imported: true }
-  }
-  if (build?.source === "source" && build.target.build === undefined) {
-    const { target } = build
-    const ipa = await download(target.url, ctx, sourceArchiveName(target))
-    if (target.sha256 !== undefined && fileSha256(ipa.path) !== target.sha256) {
-      const manager: any = (globalThis as any).FileManager
-      if (manager?.existsSync(ipa.path)) manager.removeSync(ipa.path)
-      throw new StepError("install.sourceHashMismatch", { name: target.name, version: target.version })
-    }
-    return { ipa, imported: false }
-  }
-  const choice: BuildChoice = build?.target.build ?? DEFAULT_BUILD
-  const override = (Storage.get<string>("install.ipaURL") ?? "").trim()
-  return { ipa: override.length > 0 ? await download(override, ctx) : await chosen(ctx, choice), imported: false }
-}
-
-/**
- * Downloads the chosen build, trying each place the downloader knows until one answers, and returns
- * the file it landed on. A link that has gone is followed by the next *place*, never by another
- * build: the mirror is accepted only under its own hash, and a workflow that ends without a file is
- * reported as there being nothing to install.
- */
-async function fetchChosenBuild(ctx: EngineContext, choice: BuildChoice): Promise<DownloadedIpa> {
-  const search = searchFor(choice.source, choice.channel, choice.version, {
-    getJson,
-    repoGone,
-    log: (key, params) => ctx.say(key, params),
-    channelLabel: channel => ctx.t(channelName(channel)),
-  })
-
-  let failure: { status: number } | undefined
-  for (;;) {
-    const candidate = await search.next(failure)
-    if (candidate === null) {
-      throw new StepError("build.noBuild", {
-        name: buildDisplayName(choice.source),
-        channel: ctx.t(channelName(choice.channel)),
-        repo: repoOf(choice.source),
-      })
-    }
-    try {
-      const downloaded = await downloadIpa(candidate.url, ctx)
-      if (candidate.sha256 !== undefined) {
-        const actual = fileSha256(downloaded.path)
-        if (actual !== candidate.sha256) {
-          ctx.say("build.mirrorReplaced", {
-            asset: candidate.name, url: candidate.url, sha256: candidate.sha256,
-          }, "warn")
-          throw new StepError("build.mirrorReplaced", {
-            asset: candidate.name, url: candidate.url, sha256: candidate.sha256,
-          })
-        }
-      }
-      return downloaded
-    } catch (error) {
-      // Only a link that is not there is worth following: anything else (a refusal, a hash that
-      // does not match) is the answer, not a reason to look somewhere else.
-      const status = error instanceof StepError ? Number((error.params as any)?.status) : NaN
-      if (status !== 404) throw error
-      failure = { status }
-    }
-  }
+  const archive = await import("./install-archive")
+  return archive.acquireArchive(ctx, download, chosen)
 }
 
 export async function requestMemoryCapabilities(
@@ -3283,231 +2993,10 @@ export async function requestMemoryCapabilities(
   teamId: string,
   appId: AppId,
 ): Promise<string[]> {
-  const ineligible = loadIneligibleCapabilities(teamId)
-  const wanted = capabilitiesIn("memory").map(capability => capability.id)
-    .filter(id => !ineligible.includes(id))
-  const missing = wanted.filter(id => !remoteCapabilityEnabled(appId.features, id))
-  if (missing.length === 0) {
-    ctx.say("install.memoryAlready", { count: wanted.length })
-    return []
-  }
-  const outcomes = await client.enableCapabilities(teamId, appId.appIdId, missing, appId)
-  for (const outcome of outcomes) {
-    if (outcome.ok) ctx.say("install.memoryGranted", { name: capabilityName(outcome.capability) }, "ok")
-    else ctx.say("install.memoryRefused", { name: capabilityName(outcome.capability), message: outcome.error }, "warn")
-  }
-  const refusedForMembership = outcomes
-    .filter(outcome => !outcome.ok && INELIGIBLE_MEMBERSHIP.test(outcome.error))
-    .map(outcome => outcome.capability)
-  if (refusedForMembership.length > 0) saveIneligibleCapabilities(teamId, refusedForMembership)
-  return outcomes.filter(outcome => outcome.ok).map(outcome => outcome.capability)
-}
-
-const INELIGIBLE_MEMBERSHIP = /does not have a program membership that is eligible/i
-
-function withoutResult(error: unknown): unknown {
-  if (!(error instanceof StreamInstallError)) return error
-  if (error.kind === "cancelled") return new StepError("install.cancelled")
-  return error.kind === "unanswered" ? new StepError("install.unanswered") : error
-}
-
-function machOTooLarge(error: unknown, appPath: string): unknown {
-  if (!(error instanceof MachOTooLargeError)) return error
-  return new StepError("install.machOTooLarge", {
-    file: error.path.startsWith(`${appPath}/`) ? error.path.slice(appPath.length + 1) : error.path,
-    size: megabytes(error.bytes),
-  })
-}
-
-function countBundles(bundlePath: string, source: BundleSource): number {
-  return 1 + source.inspect(bundlePath).nested
-    .reduce((sum, relative) => sum + countBundles(`${bundlePath}/${relative}`, source), 0)
-}
-
-interface ProvisionRequest {
-  email: string
-  teamId: string
-  udid: string
-  deviceName: string
-  app: AppInfo
-  platform: AppPlatform
-  customIdentifier?: string
-}
-
-interface Provisioned {
-  client: PortalClient
-  identifier: string
-  group: AppGroup
-  granted: string[]
-  capabilities: string[]
-  profile: ProvisioningProfile
-  altAppGroups: string[] | undefined
-  key: SigningKey
-  jwk: RsaJwk
-  identity: SigningIdentity
-}
-
-function portalIdentifier(app: AppInfo, teamId: string): string {
-  return `${app.identifier}.${teamId}`
-}
-
-/**
- * The portal half of an install: register this device, cut an App ID, and take the profile for it.
- * This is the only place in the flow that spends the account's quota. It needs only what the
- * archive calls itself, so it runs while the archive is still being unpacked.
- */
-async function provisionApp(ctx: EngineContext, request: ProvisionRequest): Promise<Provisioned> {
-  const { email, teamId, udid, deviceName, app, platform, customIdentifier } = request
-  const client = await savedPortal(ctx, email)
-  if (client === null) throw new StepError("identity.noSession", { email })
-  const portalPlatform = platform === "tvOS" ? "tvos" as const : "ios" as const
-
-  const identifier = customIdentifier ?? portalIdentifier(app, teamId)
-  const groupIdentifier = appGroupIdentifier(identifier, teamId, app.guest)
-  const signing = loadOrCreateSigningKey(email).then(async ({ key, jwk }) =>
-    ({ key, jwk, identity: await signingIdentityFor(ctx, client, teamId, key) }))
-  signing.catch(() => {})
-
-  const [registration, listing, ensuredGroup] = await Promise.all([
-    client.ensureDeviceRegistered(teamId, deviceName, udid, portalPlatform),
-    client.listAppIds(teamId),
-    client.ensureAppGroup(teamId, app.name, groupIdentifier),
-  ])
-  ctx.say(registration === "added" ? "install.deviceAdded" : "install.deviceKnown", { udid })
-  saveAppIdQuota(email, {
-    used: listing.appIds.length,
-    total: listing.maxQuantity ?? 10,
-    updatedAt: new Date().toISOString(),
-  })
-  const known = listing.appIds.find(appId => appId.identifier === identifier)
-  let appId = known ?? await client.addAppId(teamId, identifier, app.name)
-  ctx.say(known === undefined ? "install.appIdAdded" : "install.appIdKnown", { identifier })
-  const enabled = ctx.requestMoreMemory === true
-    ? await requestMemoryCapabilities(ctx, client, teamId, appId)
-    : []
-  const capabilities = capabilitiesHeldBy(appId.features, enabled)
-
-  // The App Group, registered and assigned before the profile is cut: a profile only grants
-  // `com.apple.security.application-groups` when the App ID may hold one. An app that keeps its
-  // data in a group crashes on launch without it.
-  const group = ensuredGroup
-  ctx.say("install.appGroup", { identifier: group.identifier })
-  appId = await client.ensureAppGroupCapability(teamId, appId)
-  await client.assignAppGroup(teamId, group, appId.appIdId)
-  ctx.say("install.appGroupAssigned", { appId: appId.identifier })
-
-  const reply = await client.downloadTeamProvisioningProfile(teamId, appId.appIdId, portalPlatform)
-  const profile = parseProvisioningProfile(reply.encodedProfile)
-  requireProfilePlatform(profile, platform)
-  ctx.say("install.profile", { name: profile.name ?? reply.filename })
-  // The profile is what the app may open, and `ALTAppGroups` has to name one it grants.
-  const granted = stringList(profile.entitlements["com.apple.security.application-groups"])
-  if (!granted.includes(group.identifier)) {
-    ctx.say("install.appGroupNotGranted", {
-      identifier: group.identifier, granted: granted.join(", ") || "none",
-    }, "warn")
-  }
-  const altAppGroups = altAppGroupsFor(app.identifier, granted[0] ?? group.identifier, app.guest)
-  // What the signature will claim, next to what the profile grants: an install that fails with
-  // 0xe8008016 reports only that it failed, and these two dictionaries are the whole diagnosis.
-  reportEntitlements(ctx, profile, identifier)
-  if (profile.provisionedDevices !== null && !profile.provisionedDevices.includes(udid)) {
-    // The profile is the device's own account of who may run this app, so this is worth saying
-    // before the device has to say it.
-    ctx.say("install.profileWithoutDevice", { udid }, "warn")
-  }
-
-  const { key, jwk, identity } = await signing
-  ctx.say(identity.reused ? "identity.certificateReused" : "identity.certificateIssued", {
-    name: certificateLabel(identity.certificate),
-  })
-  return { client, identifier, group, granted, capabilities, profile, altAppGroups, key, jwk, identity }
-}
-
-/**
- * The last gate: put the signed application on the device.
- *
- * It is the only step that needs everything the others produced — a live reflection, an account with
- * a certificate, a paired device — and the only one that spends Apple's quota. The App ID it cuts
- * is `<the IPA's bundle id>.<team id>`, which is the identifier a sideloaded app is known by and
- * what makes the plugins' identifiers follow it.
- */
-interface InstallTracker {
-  timeline: InstallTimeline
-  report: () => void
+  return (await import("./install-provision")).requestMemoryCapabilities(ctx, client, teamId, appId)
 }
 
 const INSTALL_TICK_MS = 500
-
-function installProgress(ctx: EngineContext, tracker: InstallTracker) {
-  const meter = new RateMeter()
-  let foreground: ForegroundTask | null = null
-  let sent = 0
-  let planned = 0
-  let devicePercent: number | null = null
-
-  const reportTransfer = () => ctx.progress?.(transferProgress(tracker.timeline.fraction(), foreground, sent, planned, meter, ctx.t))
-  const reportDevice = () => ctx.progress?.({
-    phase: "device",
-    fraction: tracker.timeline.fraction(),
-    key: "install.phase.device",
-    params: { percent: devicePercent ?? 0 },
-  })
-  const prepare = (): void => {
-    tracker.report = () => ctx.progress?.({ phase: "prepare", fraction: tracker.timeline.fraction(), key: "install.phase.prepare" })
-    tracker.report()
-  }
-  const enterTransfer = (task: ForegroundTask | null = null): void => {
-    foreground = task
-    tracker.timeline.enter("transfer")
-    tracker.report = reportTransfer
-    reportTransfer()
-  }
-  const setForeground = (task: ForegroundTask | null): void => {
-    foreground = task
-  }
-  const restartRate = (): void => {
-    meter.restart()
-  }
-  const resetUpload = (): void => {
-    sent = 0
-    planned = 0
-    meter.restart()
-  }
-  const upload = (bytes: number, total: number): void => {
-    tracker.timeline.enter("transfer")
-    tracker.timeline.measure(total > 0 ? bytes / total : 0)
-    sent = bytes
-    planned = total
-    meter.sample(bytes)
-    reportTransfer()
-  }
-  const enterDevice = (): void => {
-    tracker.timeline.enter("device")
-    tracker.report = reportDevice
-  }
-  const reportInstall = (update: InstallProgress): void => {
-    devicePercent = update.percent ?? devicePercent
-    enterDevice()
-    tracker.timeline.measure(update.percent === null ? null : update.percent / 100)
-    reportDevice()
-    ctx.say("install.progress", { percent: devicePercent ?? 0, phase: update.status })
-  }
-  return {
-    prepare, enterTransfer, reportTransfer, setForeground, restartRate, resetUpload, upload,
-    enterDevice, reportDevice, reportInstall,
-  }
-}
-
-export type TargetKind = "iphone" | "appleTv"
-
-export interface DeviceTarget {
-  kind: TargetKind
-  platform: AppPlatform
-  udid: string
-  name: string
-  tv: TvRecord | null
-}
 
 function resolveDeviceTarget(ctx: EngineContext, directRecord: LockdownRecord | null): DeviceTarget {
   const tvUdid = (ctx.tvUdid ?? "").trim()
@@ -3523,10 +3012,6 @@ function resolveDeviceTarget(ctx: EngineContext, directRecord: LockdownRecord | 
     : (Storage.get<string>("device.name") ?? "iPhone").trim()
   return { kind: "iphone", platform: "iOS", udid, name, tv: null }
 }
-
-type InstallLink =
-  | { kind: "iphone", link: DeviceLink }
-  | { kind: "appleTv", session: Awaited<ReturnType<typeof openTvSession>> }
 
 const TV_LINK_RETRY_MS = 30_000
 
@@ -3560,17 +3045,6 @@ async function openTvForInstall(tv: TvRecord, ctx: EngineContext): Promise<Await
   }
 }
 
-function installOutcomeError(error: unknown): unknown {
-  return error instanceof InstallUnconfirmedError ? new StepError("install.unanswered") : error
-}
-
-interface InstallDevicePlan {
-  /** Null for an Apple TV, which is reached through its own session. */
-  plan: DeviceLinkPlan | null
-  directRecord: LockdownRecord | null
-  deviceTarget: DeviceTarget
-}
-
 /**
  * What the steps before this one left behind. Each of these is a fact the person can go and fix.
  * The reflection is re-checked rather than trusted: it is the one of these that can stop being
@@ -3598,351 +3072,6 @@ function openInstallLink(ctx: EngineContext, plan: DeviceLinkPlan | null, target
     : deviceLinkForPlan(plan!, message => ctx.sayRaw(message)).then(link => ({ kind: "iphone" as const, link }))
 }
 
-/** Installs an imported IPA under the signature it came with: no account, no App ID, no record to refresh. */
-async function runPresignedInstall(ctx: EngineContext, tracker: InstallTracker, { kind, signature }: PresignedImport): Promise<void> {
-  const { plan, deviceTarget } = await planInstallDevice(ctx)
-  const shown = installProgress(ctx, tracker)
-  shown.prepare()
-
-  const { ipa } = await acquireArchive(ctx)
-  if (!FileManager.existsSync(ipa.path)) throw new StepError("install.ipaMissing", { path: ipa.path })
-  const app = appInfoFrom(signature.manifest)
-  requireIpaPlatform(app, deviceTarget.platform)
-  if (presignedKindFor(signature, deviceTarget) !== kind) throw new StepError("install.presigned.otherDevice")
-  if (kind === "store" && signature.sinf === null) throw new StepError("install.store.noLicense")
-  ctx.say(kind === "store" ? "install.store.using" : "install.presigned.using", { name: app.name, version: app.version })
-
-  const opened = await openInstallLink(ctx, plan, deviceTarget)
-  try {
-    const device: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
-    const claimed = signature.applicationIdentifier
-    const replaces = claimed !== null && await mustReplace(ctx, device, app, async () => claimed)
-
-    shown.enterTransfer()
-
-    await installPresigned({
-      open: serviceName => device.open(serviceName),
-      openUploader: () => opened.kind === "iphone" ? openBundleUploader(opened.link, "signet-presigned") : openTvUploader(opened.session),
-    }, ipa.path, kind, signature, {
-      onUpload: (bytes, total) => shown.upload(bytes, total),
-      beforeInstall: async () => {
-        if (replaces) await removeInstalled(ctx, device, app)
-      },
-      onInstall: update => shown.reportInstall(update),
-    }).catch((error: unknown) => { throw installOutcomeError(error) })
-  } finally {
-    if (opened.kind === "iphone") await opened.link.close()
-    else await opened.session.close()
-  }
-
-  const trust = signature.profile === null ? "none" : installTrustOf(signature.profile, true, deviceTarget.platform)
-  Storage.set("install.name", app.name)
-  Storage.set("install.version", app.version)
-  Storage.set("install.trust", trust)
-  Storage.remove(CERTIFICATE_KEY)
-  ctx.say("install.done", { name: app.name, version: app.version }, "ok")
-  if (trust === "developer") ctx.say("install.trustDeveloper", { name: app.name }, "warn")
-}
-
-async function runInstall(ctx: EngineContext, tracker: InstallTracker): Promise<void> {
-    const customInput = ctx.customBundleId
-    const customIdentifier = customInput === undefined ? undefined : customInput.trim()
-    if (customIdentifier !== undefined && !isValidBundleIdentifier(customIdentifier)) {
-      throw new StepError("install.customIdInvalid", { id: customIdentifier })
-    }
-    const { plan, directRecord, deviceTarget } = await planInstallDevice(ctx)
-    const udid = deviceTarget.udid
-    const deviceName = deviceTarget.name
-    const platform = deviceTarget.platform
-    const tvRecord = deviceTarget.tv
-    const customCertRecord = activeCustomCert()
-    const customBundle = customCertRecord !== null ? loadCustomCertificateBundle(customCertRecord.serial) : null
-    const email = customBundle !== null ? customBundle.record.name : (activeAccount() ?? "")
-    if (customBundle === null && email === "") throw new StepError("identity.noAccount")
-    const teamId = customBundle !== null ? customBundle.record.teamId : loadTeam(email)
-    if (customBundle === null && teamId === "") throw new StepError("install.noTeam")
-
-    const shown = installProgress(ctx, tracker)
-    shown.prepare()
-
-    // 1. the archive: an imported IPA, a source's app, the URL override, or the chosen build.
-    const { ipa: downloaded, imported } = await acquireArchive(ctx)
-    const ipaPath = downloaded.path
-    ctx.say(imported ? "install.imported" : "install.downloaded", {
-      megabytes: (downloaded.bytes / (1024 * 1024)).toFixed(1),
-      path: ipaPath,
-    })
-
-    const manager: any = (globalThis as any).FileManager
-    if (manager === undefined) throw new StepError("install.noFileManager")
-    if (!manager.existsSync(ipaPath)) throw new StepError("install.ipaMissing", { path: ipaPath })
-    const iconPath = (await extractIpaIcon(ipaPath))?.path ?? null
-    const manifest = await readIpaManifest(ipaPath)
-    const early = manifest === null ? null : appInfoFrom(manifest)
-    if (early !== null) requireIpaPlatform(early, platform)
-    // An App ID spent on an encrypted executable buys an app that cannot launch.
-    if (await isEncryptedIpa(ipaPath)) throw new StepError("install.encrypted")
-
-    // 2. read what needs signing out of the archive, open the device link, and start on the portal,
-    // all at once: the portal needs only what the archive calls itself, the device link needs nothing
-    // from either, and what signing leaves alone goes up as soon as the device link is there.
-    ctx.say("install.unpacking", { path: ipaPath })
-    const preparing = prepareBundle(ipaPath, unpackDirectory(), tvRecord !== null ? "tree" : "archive")
-    const linking = openInstallLink(ctx, plan, deviceTarget)
-    const request = (app: AppInfo): ProvisionRequest => ({ email, teamId, udid, deviceName, app, platform, customIdentifier })
-    const provisionCustom = async (app: AppInfo) => {
-      requireProfilePlatform(customBundle!.profile, platform)
-      return {
-      client: null as PortalClient | null,
-      identifier: customIdentifier ?? app.identifier,
-      group: null as AppGroup | null,
-      granted: [] as string[],
-      capabilities: [] as string[],
-      profile: customBundle!.profile,
-      altAppGroups: undefined as string[] | undefined,
-      key: keyFromJwk(customBundle!.jwk),
-      jwk: customBundle!.jwk,
-      identity: {
-        certificateDer: customBundle!.certificateDer,
-        certificate: {
-          serialNumber: customBundle!.record.serial,
-          expirationDate: customBundle!.record.expiresAt ? new Date(customBundle!.record.expiresAt) : null,
-          machineId: MACHINE_NAME,
-        },
-      },
-      extraChain: customBundle!.chain,
-      }
-    }
-    let provisioning: Promise<{
-      client: PortalClient | null
-      identifier: string
-      group: AppGroup | null
-      granted: string[]
-      capabilities: string[]
-      profile: ProvisioningProfile
-      altAppGroups: string[] | undefined
-      key: ReturnType<typeof keyFromJwk>
-      jwk: RsaJwk
-      identity: { certificateDer: Bytes, certificate: { serialNumber: string | null, expirationDate: Date | null, machineId?: string | null } }
-      extraChain?: Bytes[]
-    }> | null = early === null ? null : (customBundle !== null ? provisionCustom(early) : provisionApp(ctx, request(early)))
-    for (const pending of [preparing, linking, provisioning]) pending?.catch(() => {})
-
-    try {
-      const prepared = await preparing
-      const app = appInfoFrom(readUnpackedManifest(prepared.appPath))
-      ctx.say("install.unpacked", { identifier: app.identifier, version: app.version })
-      if (early !== null && !sameApp(early, app)) {
-        throw new Error(`the archive's Info.plist read as ${early.identifier} ${early.version}, the unpacked one as ${app.identifier} ${app.version}`)
-      }
-      if (provisioning === null) {
-        requireIpaPlatform(app, platform)
-        provisioning = customBundle !== null ? provisionCustom(app) : provisionApp(ctx, request(app))
-        provisioning.catch(() => {})
-      }
-      const provisioned = provisioning
-      const opened = await linking
-      if (opened.kind === "appleTv") {
-        try {
-          await preflightTvInstall(opened.session)
-        } catch (error) {
-          throw new StepError("install.tvAfcUnavailable", { message: textOf(error) })
-        }
-      }
-      const appLink: AppLink = opened.kind === "iphone" ? opened.link : { open: serviceName => opened.session.open(serviceName) }
-      const target = { identifier: customIdentifier ?? (customBundle !== null ? app.identifier : portalIdentifier(app, teamId)), name: app.name }
-      let replaces = await mustReplace(ctx, appLink, target, async () => {
-        const { profile, identifier } = await provisioned
-        return String(entitlementsFor(profile, identifier)["application-identifier"])
-      })
-      let lastDecile = -1
-      const trailing = (bytes: number, total: number) => {
-        shown.upload(bytes, total)
-        if (total <= 0) return
-        const decile = Math.floor((bytes / total) * 10)
-        if (decile === lastDecile) return
-        lastDecile = decile
-        ctx.say("install.progress", { percent: decile * 10, phase: prepared.bundleName })
-      }
-      shown.enterTransfer({ key: "install.phase.portal" })
-
-      // 3. sign it, with the profile the portal cut and the certificate that belongs to the key this
-      // account already has. A failure here is the install's own, not the delivery's to retry.
-      const sign = async (target: PreparedBundle): Promise<void> => {
-        const { identifier, profile, altAppGroups, key, identity, extraChain } = await provisioned
-        const chain = [
-          ...(extraChain ?? []),
-          ...profile.developerCertificates.filter(certificate => !sameBytes(certificate, identity.certificateDer)),
-        ]
-        ctx.say("install.certificateChain", { count: chain.length, team: profile.teamIdentifier ?? "none" })
-        const bundleTotal = countBundles(target.appPath, target.source)
-        let bundlesSigned = 0
-        const reportSigning = () => {
-          shown.setForeground({ key: "install.phase.sign", params: { done: bundlesSigned, total: bundleTotal } })
-          shown.reportTransfer()
-        }
-        reportSigning()
-        await yieldToRuntime()
-        const signed = await signBundle(target.appPath, {
-          profile,
-          certificate: identity.certificateDer,
-          // The profile carries the chain the device checks the signature against — this one has the
-          // developer certificate and the WWDR intermediate — and the reference signer puts the whole
-          // thing in the CMS; here they are the candidates it builds that chain from, Apple's own CAs
-          // included. Ours used to carry the leaf alone.
-          chain,
-          privateKey: key,
-          identifier,
-          altAppGroups,
-          source: target.source,
-          onBundle: async (path, bundleIdentifier) => {
-            ctx.say("install.signedBundle", {
-              path: path.slice(target.appPath.length + 1) || target.bundleName,
-              identifier: bundleIdentifier,
-            })
-            bundlesSigned = Math.min(bundleTotal, bundlesSigned + 1)
-            reportSigning()
-            await yieldToRuntime()
-          },
-        }).catch((error: unknown) => { throw machOTooLarge(error, target.appPath) })
-        ctx.say("install.signed", { bundles: bundleTotal, libraries: signed.libraries.length })
-        if (replaces) {
-          await removeInstalled(ctx, appLink, { identifier, name: app.name })
-          replaces = false
-        }
-        shown.setForeground(null)
-        shown.restartRate()
-        shown.reportTransfer()
-      }
-
-      // 4. Hand it over, as one IPA or as a folder, whichever the device unpacks sooner.
-      const deliveredAt = Date.now()
-      let delivered: { appPath: string, bundleName: string, files: number }
-      if (opened.kind === "appleTv") {
-        await sign(prepared)
-        const uploaded = await installAppOnTv(opened.session, prepared.appPath, prepared.bundleName, target.identifier, {
-          onUpload: chunk => trailing(chunk.bytes, chunk.total),
-          onInstall: shown.reportInstall,
-        }).catch((error: unknown) => { throw installOutcomeError(error) })
-        delivered = { appPath: prepared.appPath, bundleName: prepared.bundleName, files: uploaded.files }
-      } else {
-        delivered = await deliverApp(ipaPath, prepared, opened.link, {
-          unpackDirectory: unpackDirectory(),
-          glue: archivePath(`glue-${Date.now()}.bin`),
-          icon: iconPath === null ? undefined : placeholderIcon(iconPath) ?? undefined,
-          handlers: {
-            sign,
-            onAttempt: (kind, shape) => {
-              shown.resetUpload()
-              lastDecile = -1
-              ctx.say(DELIVERY_KIND[kind], { files: shape.files, megabytes: (shape.bytes / (1024 * 1024)).toFixed(1) })
-            },
-            onRetry: (next, error) => {
-              shown.setForeground(null)
-              ctx.say(DELIVERY_RETRY[next], { message: textOf(error) }, "warn")
-            },
-            onUpload: trailing,
-            onInstall: shown.reportInstall,
-            onStage: (stage: DeliveryStage) => {
-              ctx.say(DELIVERY_STAGE[stage], { seconds: ((Date.now() - deliveredAt) / 1000).toFixed(1) })
-              if (stage === "installStarted") {
-                shown.setForeground(null)
-                shown.enterDevice()
-                shown.reportDevice()
-                return
-              }
-              shown.setForeground({ key: "install.phase.staging" })
-              shown.reportTransfer()
-            },
-            onPause: paused => {
-              ctx.say(paused ? "install.paused" : "install.resumed")
-              if (tracker.timeline.phase !== "transfer") return
-              shown.setForeground(paused ? { key: "install.phase.paused" } : null)
-              shown.restartRate()
-              shown.reportTransfer()
-            },
-          },
-        }).catch((error: unknown) => {
-          const ready = withoutResult(error)
-          throw installOutcomeError(ready)
-        })
-      }
-      const { client, identifier, group, granted, capabilities, profile, jwk, identity } = await provisioned
-      const guest = app.guest
-      // What the archives this step hands over are protected with: AltStore-family apps expect the
-      // certificate's machine id, and the file carries whatever this is either way.
-      const certificatePassword = identity.certificate.machineId ?? MACHINE_NAME
-      ctx.say("install.installed", { bundle: delivered.bundleName, files: delivered.files })
-
-      // What the Apps page will list: the App ID it was signed as, the profile's seven days, and the
-      // group that App ID holds. Nothing reads the device for that — this is the record.
-      const installFacts: InstallFacts = {
-        identifier,
-        name: app.name,
-        version: app.version,
-        appGroup: group !== null && granted.includes(group.identifier) ? group.identifier : null,
-        teamId,
-        account: email,
-        profile,
-        // What a refresh asks Apple about: the signature carries this certificate, and its expiry
-        // tells "revoked" apart from "expired" once the serial is no longer in the listing.
-        certificateSerial: identity.certificate.serialNumber,
-        certificateExpiresAt: identity.certificate.expirationDate,
-        signerKind: customBundle !== null ? "customCert" : "appleId",
-        capabilities,
-      }
-      if (opened.kind === "iphone") rememberInstalled(recordOfInstall(installFacts))
-      else new TvInstalledStore().remember(tvRecordOfInstall(udid, installFacts))
-
-      // The certificate hand-off only helps a SideStore that imports it by itself; the prompting
-      // kind would ask for a file password on every launch instead, so it gets nothing.
-      if (opened.kind === "iphone") {
-        const importsSideconfSilently = sideStoreImportsAccountConfigSilently(delivered.appPath)
-        await seedPairing(opened.link, identifier, app.name, ctx, udid, {
-          email,
-          jwk,
-          certificateDer: identity.certificateDer,
-          password: certificatePassword,
-          anisette: client?.anisette.identity ?? null,
-          importsSideconfSilently,
-        }, guest, directRecord !== null ? lockdownRecordXml() : null)
-      }
-
-      // What the finished run's popup names, which outlives this line.
-      Storage.set("install.name", app.name)
-      Storage.set("install.version", app.version)
-      const trust = installTrustOf(profile, customBundle !== null, platform)
-      Storage.set("install.trust", trust)
-      // LiveContainer keeps its certificate where nothing but itself can write, so it is handed over
-      // afterwards instead: the popup that ends the run carries the URL its scheme takes.
-      if (isLiveContainer(app.identifier)) {
-        const p12 = buildPkcs12({
-          certificateDer: identity.certificateDer,
-          jwk,
-          password: certificatePassword,
-        })
-        Storage.set(CERTIFICATE_KEY, certificatePushURL(p12, certificatePassword))
-        ctx.say("install.certificateReady", { app: app.name })
-      } else {
-        Storage.remove(CERTIFICATE_KEY)
-      }
-      ctx.say("install.done", { name: app.name, version: app.version }, "ok")
-      // The original app's own guide ends here, and it is not decoration: iOS opens no
-      // development-signed app until its certificate is trusted.
-      if (trust !== "none") {
-        ctx.say(trust === "developer" ? "install.trustDeveloper" : "install.trust", { name: app.name }, "warn")
-      }
-    } finally {
-      const settled = await Promise.allSettled([preparing, linking, provisioning])
-      const opened = settled[1]
-      if (opened.status === "fulfilled") {
-        if (opened.value.kind === "iphone") await opened.value.link.close()
-        else await opened.value.session.close()
-      }
-      removeUnpackedDirectory()
-    }
-}
-
 /**
  * The last gate, held open while the person is somewhere else.
  *
@@ -3960,141 +3089,22 @@ export const installStep: StepDefinition = {
     const tracker: InstallTracker = { timeline: new InstallTimeline(), report: () => {} }
     const ticker = setInterval(() => tracker.report(), INSTALL_TICK_MS)
     try {
-      await (ctx.presigned === undefined ? runInstall(ctx, tracker) : runPresignedInstall(ctx, tracker, ctx.presigned))
+      const services: InstallServices = {
+        planInstallDevice, openInstallLink, mustReplace, removeInstalled, installTrustOf,
+        savedPortal, signingIdentityFor, activeCustomCert,
+      }
+      if (ctx.presigned === undefined) {
+        const { runInstall } = await import("./install-work")
+        await runInstall(ctx, tracker, services)
+      } else {
+        const { runPresignedInstall } = await import("./presigned-work")
+        await runPresignedInstall(ctx, tracker, ctx.presigned, services)
+      }
     } finally {
       clearInterval(ticker)
       await release()
     }
   },
-}
-
-/** What the account hand-off needs, all of it produced earlier in the step. */
-interface SeedAccount {
-  email: string
-  jwk: RsaJwk
-  certificateDer: Bytes
-  /** The archive's password, which the file carries for the app that imports it. */
-  password: string
-  anisette: AnisetteIdentity | null
-  /** False for a SideStore whose importer asks for a password: it gets no file. */
-  importsSideconfSilently: boolean
-}
-
-/**
- * Writes this device's pairing file into the app that was just installed.
- *
- * The bundle id is the one the app was signed and installed as, and a vend for anything else comes
- * back as `ApplicationLookupFailed` from the device.
- */
-async function seedPairing(
-  device: DeviceLink,
-  bundleId: string,
-  displayName: string,
-  ctx: EngineContext,
-  udid: string,
-  account: SeedAccount,
-  /** Whether the bundle carries SideStore as its guest. It is the guest that reads both files. */
-  carriesGuest: boolean,
-  lockdownXml: string | null,
-): Promise<void> {
-  const target = pairingTargetFor(displayName, bundleId)
-  if (target === null) {
-    ctx.say("install.pairingNoTarget", { app: displayName })
-    return
-  }
-  // LiveContainer alone asks for neither file: nothing in it reads a pairing file, and the account
-  // config is for the SideStore guest it does not carry.
-  if (target.sideStoreHome === "liveContainer" && !carriesGuest) {
-    ctx.say("install.pairingStandalone", { app: displayName })
-    return
-  }
-  if (target.sideStoreHome !== null && !account.importsSideconfSilently) {
-    ctx.say("install.accountPromptingImporter", { app: displayName }, "warn")
-  }
-
-  const file = new PairStore().load()
-  const xml = handoffRecord(target, lockdownXml, file === null ? null : pairingFileToXml(file))
-  if (xml === null) {
-    if (lockdownXml === null) throw new StepError("install.pairingMissing")
-    ctx.say("install.pairingNeedsRemote", { app: target.name }, "warn")
-    return
-  }
-
-  const accountFile = accountFileFor(target, account)
-  ctx.say("install.pairingWriting", { app: target.name, path: target.relativePath })
-  let seeded: SeedOutcome
-  try {
-    seeded = await seedPairingFile({
-      link: device,
-      bundleId,
-      target,
-      xml,
-      udid,
-      ...(accountFile?.kind === "ready" ? { accountFile } : {}),
-    })
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new StepError("install.pairingFailed", { app: target.name, reason })
-  }
-  ctx.say("install.pairingWritten", { app: target.name, bytes: seeded.bytes })
-
-  if (target.sideStoreHome !== null && seeded.activeProtocol !== null) {
-    ctx.say("install.pairingSettings", {
-      app: target.name,
-      protocol: seeded.activeProtocol,
-      files: seeded.files.length,
-      preferences: preferencesPath(target.sideStoreHome, bundleId),
-    })
-    // The app reads these settings as it is installed, so one that has already run picks them up on
-    // its next reinstall or after a restart.
-    ctx.say("install.pairingSettingsNote", { app: target.name })
-  }
-  if (seeded.missingLockdownKeys.length > 0) {
-    ctx.say("install.pairingLockdownIncomplete", { keys: seeded.missingLockdownKeys.join(", ") }, "warn")
-  }
-  if (seeded.error !== null) {
-    ctx.say("install.pairingNewerFormatFailed", { app: target.name, reason: seeded.error }, "warn")
-  }
-
-  // The certificate hand-off, last, as the original does it: without it SideStore revokes the
-  // certificate that signed it and makes its own on first sign-in.
-  if (accountFile === null) return
-  if (accountFile.kind === "noIdentity") {
-    ctx.say("install.accountNoIdentity", { app: target.name }, "warn")
-    return
-  }
-  const reason = accountFile.kind === "failed" ? accountFile.reason : seeded.accountError
-  if (accountFile.kind === "failed" || reason !== null) {
-    ctx.say("install.accountFailed", { app: target.name, reason: reason ?? "" }, "warn")
-    return
-  }
-  ctx.say("install.accountWritten", { app: target.name, path: accountFile.relativePath, bytes: accountFile.data.length })
-}
-
-type AccountFile =
-  | { kind: "ready", relativePath: string, data: Bytes }
-  | { kind: "noIdentity" }
-  | { kind: "failed", reason: string }
-
-function accountFileFor(target: PairingTarget, account: SeedAccount): AccountFile | null {
-  if (target.sideStoreHome === null || account.anisette === null || !account.importsSideconfSilently) return null
-  if (account.anisette.adiPb.length === 0) return { kind: "noIdentity" }
-  try {
-    return {
-      kind: "ready",
-      relativePath: `${documentsPrefix(target.sideStoreHome)}${SIDECONF_FILE_NAME}`,
-      data: sideconfBytes({
-        email: account.email,
-        certificateDer: account.certificateDer,
-        jwk: account.jwk,
-        password: account.password,
-        anisetteIdentifier: account.anisette.identifier,
-        anisetteAdiBlob: account.anisette.adiPb,
-      }),
-    }
-  } catch (error) {
-    return { kind: "failed", reason: error instanceof Error ? error.message : String(error) }
-  }
 }
 
 export const defaultSteps: StepDefinition[] = [
