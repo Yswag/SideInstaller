@@ -1,5 +1,5 @@
 import { SIGNET_SOURCE_URL } from "../signet"
-import { newestFirst, recentlyUpdated, type AppMatch, type Source } from "../sources"
+import { rankApps, type AppMatch, type Source } from "../sources"
 import { engine } from "./engine"
 import { availableSources, signetSource, sourceLibrary } from "./source-manager"
 
@@ -33,14 +33,14 @@ export function shelfOf(sources: Source[], limit: number, now: number): Shelf {
     && last.sources.length === sources.length && last.sources.every((source, index) => source === sources[index])) {
     return last.shelf
   }
-  const ranked = newestFirst(sources, now)
+  const ranking = rankApps(sources, now)
   const builtIn = sources
     .filter(source => source.url === SIGNET_SOURCE_URL)
     .flatMap(source => source.apps.map(app => ({ source, app })))
-  const others = ranked.filter(match => match.source.url !== SIGNET_SOURCE_URL)
+  const others = ranking.apps.filter(match => match.source.url !== SIGNET_SOURCE_URL)
   const shelf: Shelf = {
-    total: ranked.length,
-    featured: recentlyUpdated(sources, now),
+    total: ranking.apps.length,
+    featured: ranking.featured,
     shown: [...builtIn, ...others].slice(0, limit),
   }
   last = { sources, limit, at: now, shelf }

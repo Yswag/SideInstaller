@@ -8,7 +8,7 @@ export {
   type GetText, type SourceCache, type SourceEntry, type SourceLibraryDeps,
 } from "./library"
 
-export { newestFirst, recentlyUpdated, releaseOf, searchApps, type AppMatch } from "./query"
+export { newestFirst, rankApps, recentlyUpdated, releaseOf, searchApps, type AppMatch, type AppRanking } from "./query"
 
 export {
   SourceDirectory, parseDirectory,

@@ -5,6 +5,11 @@ export interface AppMatch {
   app: SourceApp
 }
 
+export interface AppRanking {
+  apps: AppMatch[]
+  featured: AppMatch | null
+}
+
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000
 
 export function searchApps(sources: readonly Source[], query: string): AppMatch[] {
@@ -14,23 +19,27 @@ export function searchApps(sources: readonly Source[], query: string): AppMatch[
     .map(app => ({ source, app })))
 }
 
+export function rankApps(sources: readonly Source[], now: number): AppRanking {
+  const entries = searchApps(sources, "")
+    .map(match => ({ match, time: updatedAt(match.app, now + CLOCK_TOLERANCE_MS) }))
+    .sort((a, b) => a.time === b.time ? 0 : b.time - a.time)
+  const [newest] = entries
+  return {
+    apps: entries.map(entry => entry.match),
+    featured: newest === undefined || newest.time === -Infinity ? null : newest.match,
+  }
+}
+
 export function newestFirst(sources: readonly Source[], now: number): AppMatch[] {
-  return ranked(sources, now).map(entry => entry.match)
+  return rankApps(sources, now).apps
 }
 
 export function recentlyUpdated(sources: readonly Source[], now: number): AppMatch | null {
-  const [newest] = ranked(sources, now)
-  return newest === undefined || newest.time === -Infinity ? null : newest.match
+  return rankApps(sources, now).featured
 }
 
 export function releaseOf(app: SourceApp): SourceVersion {
   return app.versions.find(version => version.build?.channel !== "nightly") ?? app.versions[0]
-}
-
-function ranked(sources: readonly Source[], now: number): { match: AppMatch, time: number }[] {
-  return searchApps(sources, "")
-    .map(match => ({ match, time: updatedAt(match.app, now + CLOCK_TOLERANCE_MS) }))
-    .sort((a, b) => a.time === b.time ? 0 : b.time - a.time)
 }
 
 function updatedAt(app: SourceApp, latest: number): number {
