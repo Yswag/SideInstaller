@@ -624,6 +624,7 @@ export const en = {
   "detail.updated": "Updated",
   "detail.requires": "Requires",
   "detail.more": "More",
+  "detail.less": "Less",
   "detail.otherVersions": "Other Versions",
   "home.available": "Browse",
   "home.installed": "Installed",

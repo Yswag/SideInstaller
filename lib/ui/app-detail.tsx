@@ -1,100 +1,96 @@
 import {
   Button, HStack, Image, LazyVStack, Rectangle, RoundedRectangle, ScrollView, Spacer, Text, VStack, useColorScheme, useState,
-  type Color, type LinearGradient,
 } from "scripting"
 import { t } from "../i18n"
 import type { SourceApp, SourceVersion } from "../sources"
-import { AppIcon, Caption, EDGE, Hairline, megabytes, paletteOf, shortDate, tintWash, type Palette } from "./design"
+import { AppIcon, Caption, EDGE, Hairline, WideButton, megabytes, paletteOf, shortDate, tintWash, type Palette } from "./design"
 import { engine, useLiveTick } from "./engine"
-import { GlassButton } from "./glass"
 import { usePage } from "./paging"
 import { runPresenter } from "./run-presenter"
 import { RunBar } from "./run-screen"
 
-const ICON_SIZE = 116
+const ICON_SIZE = 104
 const VERSIONS_PAGE = 30
 const DESCRIPTION_LINES = 3
 const LINE_UNITS = 38
 
-function Header({ app, sourceName, palette, wash, installing, locked, onInstall }: {
+function Header({ app, sourceName, palette, onInstall, installing, locked }: {
   app: SourceApp
   sourceName: string
   palette: Palette
-  wash: LinearGradient | null
   installing: boolean
   locked: boolean
   onInstall: () => void
 }) {
-  const accent: Color = palette.fill === "label" ? "systemBlue" : palette.fill
-  const ink: Color = palette.fill === "label" ? "white" : palette.onFill
   return (
-    <HStack
-      alignment="top"
+    <VStack
+      alignment="leading"
       spacing={18}
-      padding={{ horizontal: EDGE, top: 8, bottom: 26 }}
-      background={wash !== null ? <Rectangle fill={wash} ignoresSafeArea={{ edges: "top" }} /> : undefined}
+      padding={{ horizontal: EDGE, top: 8, bottom: 24 }}
     >
-      <AppIcon url={app.iconURL} name={app.name} size={ICON_SIZE} ribbon={app.beta ? "Beta" : undefined} />
-      <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", minHeight: ICON_SIZE, alignment: "topLeading" }}>
-        <Text font="title2" fontWeight="bold" kerning={-0.5} lineLimit={2} minScaleFactor={0.85}>{app.name}</Text>
-        <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>{app.developer.length > 0 ? app.developer : sourceName}</Text>
-        <Spacer minLength={8} />
-        <GlassButton
-          title={installing ? t("detail.installing") : t("detail.install")}
-          prominent
-          size="small"
-          accent={accent}
-          ink={ink}
-          locked={locked}
-          action={onInstall}
-        />
-      </VStack>
-    </HStack>
+      <HStack alignment="top" spacing={16}>
+        <AppIcon url={app.iconURL} name={app.name} size={ICON_SIZE} ribbon={app.beta ? "Beta" : undefined} />
+        <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", minHeight: ICON_SIZE, alignment: "topLeading" }}>
+          <Text font="title" fontWeight="bold" kerning={-0.5} lineLimit={2} minScaleFactor={0.8}>{app.name}</Text>
+          <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>{app.developer.length > 0 ? app.developer : sourceName}</Text>
+        </VStack>
+      </HStack>
+      <WideButton
+        title={installing ? t("detail.installing") : t("detail.install")}
+        palette={palette}
+        disabled={locked}
+        busy={installing}
+        action={onInstall}
+      />
+    </VStack>
   )
 }
 
 function Fact({ label, value }: { label: string, value: string }) {
   return (
-    <VStack alignment="leading" spacing={5}>
-      <Caption>{label}</Caption>
-      <Text font="subheadline" fontWeight="semibold" monospacedDigit lineLimit={1} minScaleFactor={0.8} truncationMode="middle">{value}</Text>
+    <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+      <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1}>{label}</Text>
+      <Text font="subheadline" fontWeight="semibold" monospacedDigit lineLimit={1} minScaleFactor={0.75} truncationMode="middle">{value}</Text>
     </VStack>
   )
 }
 
 function Facts({ version }: { version: SourceVersion }) {
+  const items: [string, string][] = [
+    [t("detail.version"), version.version],
+    [t("detail.size"), megabytes(version.size)],
+    [t("detail.updated"), shortDate(version.date)],
+  ]
+  if (version.minOSVersion !== undefined) items.push([t("detail.requires"), `iOS ${version.minOSVersion}`])
   return (
     <VStack spacing={0} padding={{ horizontal: EDGE }}>
       <Hairline />
-      <HStack alignment="top" spacing={8} padding={{ vertical: 14 }}>
-        <Fact label={t("detail.version")} value={version.version} />
-        <Spacer minLength={0} />
-        <Fact label={t("detail.size")} value={megabytes(version.size)} />
-        <Spacer minLength={0} />
-        <Fact label={t("detail.updated")} value={shortDate(version.date)} />
-        <Spacer minLength={0} />
-        <Fact label={t("detail.requires")} value={version.minOSVersion !== undefined ? `iOS ${version.minOSVersion}` : "—"} />
+      <HStack alignment="top" spacing={12} padding={{ vertical: 14 }}>
+        {items.map(([label, value], index) => <Fact key={index} label={label} value={value} />)}
       </HStack>
       <Hairline />
     </VStack>
   )
 }
 
+function shotRatio(shot: { width?: number, height?: number }): number {
+  return shot.width !== undefined && shot.height !== undefined && shot.height > 0 ? shot.width / shot.height : 0.4615
+}
+
 function Screenshots({ app }: { app: SourceApp }) {
   if (app.screenshots.length === 0) return null
+  const height = shotRatio(app.screenshots[0]) > 1 ? 180 : 320
   return (
     <ScrollView
       axes="horizontal"
       scrollIndicator="hidden"
       scrollTargetBehavior="viewAligned"
       contentMargins={{ edges: "horizontal", insets: EDGE }}
-      padding={{ top: 24 }}
+      padding={{ top: 20 }}
     >
       <HStack spacing={12} scrollTargetLayout>
         {app.screenshots.map(shot => {
-          const ratio = shot.width !== undefined && shot.height !== undefined ? shot.width / shot.height : 0.4615
-          const height = ratio > 1 ? 180 : 330
-          const width = Math.round(height * ratio)
+          const width = Math.round(height * shotRatio(shot))
           return (
             <Image
               key={shot.url}
@@ -126,14 +122,17 @@ function overflows(text: string): boolean {
 
 function Description({ text, palette }: { text: string, palette: Palette }) {
   const [expanded, setExpanded] = useState(false)
-  const collapsed = !expanded && overflows(text)
+  const overflowing = overflows(text)
+  const collapsed = !expanded && overflowing
   return (
-    <VStack alignment="leading" spacing={6} padding={{ horizontal: EDGE, top: 24 }}>
+    <VStack alignment="leading" spacing={8} padding={{ horizontal: EDGE, top: 28 }}>
       <Text font="body" lineLimit={collapsed ? DESCRIPTION_LINES : undefined} lineSpacing={3}>{text}</Text>
-      {collapsed
+      {overflowing
         ? (
-          <Button action={() => setExpanded(true)} buttonStyle="plain">
-            <Text font="subheadline" fontWeight="semibold" foregroundStyle={palette.text}>{t("detail.more")}</Text>
+          <Button action={() => setExpanded(!expanded)} buttonStyle="plain">
+            <Text font="subheadline" fontWeight="semibold" foregroundStyle={palette.text} frame={{ maxWidth: "infinity", alignment: "trailing" }}>
+              {expanded ? t("detail.less") : t("detail.more")}
+            </Text>
           </Button>
         )
         : null}
@@ -188,7 +187,7 @@ function OtherVersions({ app, palette, locked, onInstall }: {
   const shared = sharedVersions(app.versions)
   if (shown.length === 0) return null
   return (
-    <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE, top: 32 }}>
+    <VStack alignment="leading" spacing={0} padding={{ horizontal: EDGE, top: 40 }}>
       <Text font="title3" fontWeight="bold" kerning={-0.3} padding={{ bottom: 4 }}>{t("detail.otherVersions")}</Text>
       <LazyVStack spacing={0}>
         {shown.map((version, index) => (
@@ -229,6 +228,11 @@ export function AppDetail({ app, sourceName, zoom }: {
       navigationBarTitleDisplayMode="inline"
       navigationTransition={zoom !== undefined ? { type: "zoom", sourceID: zoom.id, namespace: zoom.namespace } : undefined}
       tint={palette.text}
+      background={
+        <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "top" }} ignoresSafeArea={{ edges: "top" }}>
+          {wash !== null ? <Rectangle fill={wash} frame={{ maxWidth: "infinity", height: 300 }} /> : null}
+        </VStack>
+      }
       safeAreaInset={{ bottom: { content: <RunBar /> } }}
     >
       <VStack alignment="leading" spacing={0} padding={{ bottom: 48 }}>
@@ -236,7 +240,6 @@ export function AppDetail({ app, sourceName, zoom }: {
           app={app}
           sourceName={sourceName}
           palette={palette}
-          wash={wash}
           installing={running && engine.sourceTarget?.name === app.name}
           locked={running || engine.installBlocked}
           onInstall={() => runPresenter.prepare(app, latest)}

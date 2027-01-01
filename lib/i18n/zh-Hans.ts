@@ -627,6 +627,7 @@ export const zhHans: Catalog = {
   "detail.updated": "更新",
   "detail.requires": "系统",
   "detail.more": "更多",
+  "detail.less": "收起",
   "detail.otherVersions": "其他版本",
   "home.available": "浏览",
   "home.installed": "已安装",

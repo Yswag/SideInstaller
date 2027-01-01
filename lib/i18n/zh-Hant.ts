@@ -627,6 +627,7 @@ export const zhHant: Catalog = {
   "detail.updated": "更新",
   "detail.requires": "系統",
   "detail.more": "更多",
+  "detail.less": "較少",
   "detail.otherVersions": "其他版本",
   "home.available": "瀏覽",
   "home.installed": "已安裝",
