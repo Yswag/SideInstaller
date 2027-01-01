@@ -1,8 +1,9 @@
+import { refusesDebugger } from "./apps"
 import { DdiError, ensureDeveloperImage, type DdiStage } from "./ddi"
 import type { Translate, LogLevel } from "./engine-contracts"
 import type { TranslationKey } from "./i18n"
 import { EnableJITError, enableJIT, scriptForAppName, type EnableStep } from "./jit"
-import type { DeviceLink } from "./rsd"
+import { InstallationProxy, SERVICES, type DeviceLink } from "./rsd"
 
 const JIT_STAGE: Record<EnableStep, TranslationKey> = {
   launch: "apps.jitStage.launch",
@@ -33,6 +34,16 @@ export interface JitLinkSlot {
   current: DeviceLink | null
 }
 
+async function signatureRefusesDebugger(device: DeviceLink, identifier: string): Promise<boolean> {
+  const proxy = await InstallationProxy.connect(await device.open(SERVICES.installationProxy), "signet-jit")
+  try {
+    const info = (await proxy.lookup([identifier]))[identifier]
+    return info !== undefined && refusesDebugger(info)
+  } finally {
+    await proxy.disconnect()
+  }
+}
+
 export async function runEnableJIT(
   link: JitLinkSlot,
   openLink: () => Promise<DeviceLink>,
@@ -44,6 +55,16 @@ export async function runEnableJIT(
   let device = link.current
   if (device === null) throw new Error("device link is not open")
   try {
+    const refused = await signatureRefusesDebugger(device, identifier).catch(error => {
+      sayRaw(`get-task-allow: ${describe(error)}`, "warn")
+      return false
+    })
+    if (refused) {
+      fail(t("apps.jitNotDebuggable", { name }))
+      say("apps.jitNotDebuggable", { name }, "error")
+      return
+    }
+
     const image = await ensureDeveloperImage(device, {
       onProgress: (stage, detail) => {
         if (stage === "download" && detail !== undefined) say("apps.ddiDownload", { detail })

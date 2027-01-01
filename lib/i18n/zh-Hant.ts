@@ -550,6 +550,7 @@ export const zhHant: Catalog = {
   "apps.jitRegions": "已準備 {count} 個區塊。",
   "apps.jitDone": "{name} 已啟用 JIT（{count} 個區塊）。",
   "apps.jitNoRequest": "{name} 未要求 JIT。",
+  "apps.jitNotDebuggable": "{name} 使用發佈憑證簽名，無法啟用 JIT。請改用 Apple ID 重新安裝。",
   "apps.jitFailed": "{name} 啟用 JIT 失敗：{message}",
   "apps.jitStage.launch": "啟動 App",
   "apps.jitStage.attach": "附掛除錯器",

@@ -548,6 +548,7 @@ export const en = {
   "apps.jitRegions": "Prepared {count} region(s).",
   "apps.jitDone": "JIT enabled for {name} ({count} region(s)).",
   "apps.jitNoRequest": "{name} did not request JIT.",
+  "apps.jitNotDebuggable": "{name} is signed with a distribution certificate, so JIT can't be enabled. Reinstall it with your Apple ID.",
   "apps.jitFailed": "JIT failed for {name}: {message}",
   "apps.jitStage.launch": "launching",
   "apps.jitStage.attach": "attaching",

@@ -550,6 +550,7 @@ export const zhHans: Catalog = {
   "apps.jitRegions": "已准备 {count} 个区域。",
   "apps.jitDone": "{name} 已启用 JIT（{count} 个区域）。",
   "apps.jitNoRequest": "{name} 未请求 JIT。",
+  "apps.jitNotDebuggable": "{name} 使用发布证书签名，无法启用 JIT。请改用 Apple ID 重新安装。",
   "apps.jitFailed": "{name} 启用 JIT 失败：{message}",
   "apps.jitStage.launch": "启动 App",
   "apps.jitStage.attach": "附加调试器",
