@@ -76,7 +76,11 @@ export function CertsPage() {
   }
 
   const exportCert = async (row: CertRow) => {
-    const password = await Dialog.prompt({ title: t("certs.exportPassword") })
+    const password = await Dialog.prompt({
+      title: t("certs.exportPassword"),
+      obscureText: true,
+      keyboardType: "asciiCapable",
+    })
     if (password === null) return
     const choice = await Dialog.actionSheet({
       title: t("certs.exportProfile.title"),
