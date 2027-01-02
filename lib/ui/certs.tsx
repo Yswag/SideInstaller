@@ -1,4 +1,4 @@
-import { Button, HStack, List, ProgressView, Section, Text, Toolbar, ToolbarItem, VStack, useEffect } from "scripting"
+import { Button, Group, HStack, List, ProgressView, Section, Text, Toolbar, ToolbarItem, VStack, useEffect } from "scripting"
 import { getLocale, t } from "../i18n"
 import { certificateKey, certificateName, type CertRow } from "../certs"
 import { certificates, useCertificates } from "./cert-manager"
@@ -36,9 +36,16 @@ function CertRowView({ row, revoking, locked, exportable, onRevoke, onExport }: 
       spacing={12}
       padding={{ vertical: 2 }}
       contentShape="rect"
-      contextMenu={exportable
-        ? { menuItems: <Button title={t("certs.export")} systemImage="square.and.arrow.up" action={onExport} /> }
-        : undefined}
+      contextMenu={{
+        menuItems: (
+          <Group>
+            {exportable
+              ? <Button title={t("certs.export")} systemImage="square.and.arrow.up" action={onExport} disabled={locked} />
+              : null}
+            <Button title={t("certs.revoke")} systemImage="trash" role="destructive" action={onRevoke} disabled={locked} />
+          </Group>
+        ),
+      }}
     >
       <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", alignment: "leading" }}>
         <Text font="body" lineLimit={2} multilineTextAlignment="leading">{named === "" ? t("certs.unnamed") : named}</Text>
