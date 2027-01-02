@@ -5,20 +5,15 @@ import { migrateAccountStateToKeychain, migrateSessionsToKeychain } from "./lib/
 import { migrateCustomCertStateToKeychain } from "./lib/cert-state"
 import { initI18n } from "./lib/i18n"
 import { RootView, adoptJitRequest, adoptSharedIpa, announceKeychainMigration } from "./lib/ui"
-import { closeMainSession, handJitToMainSession, serveMainSession } from "./lib/main-session"
+import { closeMainSession, handJitToMainSession, readJitRequest, serveMainSession } from "./lib/main-session"
 import { requestAppAccess } from "./lib/permissions"
-
-function requestedJit(): string | null {
-  const identifier: unknown = Script.queryParameters?.jit
-  return typeof identifier === "string" && identifier.length > 0 ? identifier : null
-}
 
 async function run() {
   // Ask for everything the script can need up front, here in the entry point where a person
   // is present to answer. `requestAccess` is per-script, so a module doing this itself would
   // raise a prompt nobody can dismiss when the module runs unattended.
   await requestAppAccess()
-  const jit = requestedJit()
+  const jit = readJitRequest(Script.queryParameters?.jit, Script.queryParameters?.pid)
   if (jit !== null && await handJitToMainSession(jit) !== null) {
     Script.exit()
     return

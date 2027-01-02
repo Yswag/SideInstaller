@@ -1,10 +1,11 @@
 import { t } from "../i18n"
+import type { JitRequest } from "../main-session"
 import { engine } from "./engine"
 
-export function adoptJitRequest(identifier: string): boolean {
+export function adoptJitRequest({ identifier, pid }: JitRequest): boolean {
   const installed = engine.installedApps.some(record => record.identifier === identifier)
   if (installed && engine.canEnableJIT(identifier)) {
-    void engine.enableJIT(identifier, { terminateExisting: true })
+    void engine.enableJIT(identifier, pid === null ? { terminateExisting: true } : { pid })
     return true
   }
   const reason = t(installed ? "jitRequest.busy" : "jitRequest.notInstalled")

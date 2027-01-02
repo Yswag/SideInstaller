@@ -52,6 +52,7 @@ import {
 } from "./lockdown-state"
 import type { DirectInterface, DirectReachability } from "./direct"
 import { CERTIFICATE_KEY } from "./livecontainer"
+import type { JitRunOptions } from "./jit-work"
 import { RunCache } from "./run-cache"
 import type { PresignedDevice } from "./presigned"
 import { holdBackground, type AppPlatform, type BackgroundHold, type Bytes } from "./util"
@@ -803,7 +804,7 @@ export class Engine {
    * The app is launched stopped, so an app the device refuses to start is the first thing that can
    * fail — before anything is attached or prepared.
    */
-  async enableJIT(identifier: string, options: { terminateExisting?: boolean } = {}): Promise<void> {
+  async enableJIT(identifier: string, options: JitRunOptions = {}): Promise<void> {
     const record = this.installedApps.find(candidate => candidate.identifier === identifier)
     if (record === undefined || !this.canEnableJIT(identifier)) return
 

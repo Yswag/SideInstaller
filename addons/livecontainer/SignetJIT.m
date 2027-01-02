@@ -32,13 +32,17 @@ static NSURL *signetURL(NSURL *url) {
   if ([url.host caseInsensitiveCompare:@"enable-jit"] != NSOrderedSame) return url;
   NSURLComponents *request = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
   NSString *identifier = queryValue(request, @"bundle-id");
-  if (identifier.length == 0 || queryValue(request, @"pid") != nil) return url;
+  if (identifier.length == 0) return url;
+
+  NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"jit" value:identifier]];
+  NSString *process = queryValue(request, @"pid");
+  if (process.length > 0) [items addObject:[NSURLQueryItem queryItemWithName:@"pid" value:process]];
 
   NSURLComponents *target = [NSURLComponents new];
   target.scheme = @"scripting";
   target.host = @"run";
   target.path = @"/SideInstaller";
-  target.queryItems = @[[NSURLQueryItem queryItemWithName:@"jit" value:identifier]];
+  target.queryItems = items;
   return target.URL ?: url;
 }
 

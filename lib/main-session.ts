@@ -3,25 +3,37 @@ const IMPORT_SHARED = "importShared"
 const ENABLE_JIT = "enableJit"
 const REPLY_TIMEOUT_MS = 15_000
 
+export interface JitRequest {
+  identifier: string
+  pid: number | null
+}
+
+export function readJitRequest(identifier: unknown, pid: unknown): JitRequest | null {
+  if (typeof identifier !== "string" || identifier.length === 0) return null
+  const text: string = String(pid ?? "")
+  if (text.length === 0) return { identifier, pid: null }
+  const value: number = /^\d+$/.test(text) ? Number(text) : 0
+  return value > 0 && Number.isSafeInteger(value) ? { identifier, pid: value } : null
+}
+
 type MainSessionRequest =
   | { command: typeof IMPORT_SHARED, paths: string[] }
-  | { command: typeof ENABLE_JIT, identifier: string }
+  | { command: typeof ENABLE_JIT, identifier: string, pid: number | null }
 
 export interface MainSessionHandlers {
   importShared(paths: string[]): Promise<boolean>
-  enableJit(identifier: string): boolean
+  enableJit(request: JitRequest): boolean
 }
 
 export function serveMainSession(handlers: MainSessionHandlers): string {
   const id = ScriptSession.register(async message => {
-    const payload = message as { command?: unknown, paths?: unknown, identifier?: unknown } | null
+    const payload = message as { command?: unknown, paths?: unknown, identifier?: unknown, pid?: unknown } | null
     if (payload !== null && typeof payload === "object") {
       if (payload.command === IMPORT_SHARED && Array.isArray(payload.paths)) {
         return { accepted: await handlers.importShared(payload.paths.map(value => String(value))) }
       }
-      if (payload.command === ENABLE_JIT && typeof payload.identifier === "string") {
-        return { accepted: handlers.enableJit(payload.identifier) }
-      }
+      const jit = payload.command === ENABLE_JIT ? readJitRequest(payload.identifier, payload.pid) : null
+      if (jit !== null) return { accepted: handlers.enableJit(jit) }
     }
     throw new Error("Unknown command")
   })
@@ -51,6 +63,6 @@ export function handToMainSession(paths: string[]): Promise<boolean | null> {
   return askMainSession({ command: IMPORT_SHARED, paths })
 }
 
-export function handJitToMainSession(identifier: string): Promise<boolean | null> {
-  return askMainSession({ command: ENABLE_JIT, identifier })
+export function handJitToMainSession(request: JitRequest): Promise<boolean | null> {
+  return askMainSession({ command: ENABLE_JIT, ...request })
 }
