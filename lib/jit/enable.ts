@@ -59,6 +59,7 @@ export type EnableStep = "launch" | "attach" | "regions" | "detach"
 
 export interface EnableJITOptions {
   bundleIdentifier: string
+  terminateExisting?: boolean
   /** Progress, in the caller's words. */
   onStep?: (step: EnableStep, detail?: string) => void
   /** Each packet the debugger stops on, for a log that can be read after the fact. */
@@ -101,7 +102,10 @@ export async function enableJIT(link: DeviceLink, options: EnableJITOptions): Pr
     const app = await AppService.connect(link)
     let pid: number
     try {
-      pid = await app.launch(options.bundleIdentifier, { startStopped: true })
+      pid = await app.launch(options.bundleIdentifier, {
+        startStopped: true,
+        terminateExisting: options.terminateExisting ?? false,
+      })
     } finally {
       await app.close()
     }

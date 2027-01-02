@@ -4,24 +4,36 @@ import { Script, Navigation } from "scripting"
 import { migrateAccountStateToKeychain, migrateSessionsToKeychain } from "./lib/account-state"
 import { migrateCustomCertStateToKeychain } from "./lib/cert-state"
 import { initI18n } from "./lib/i18n"
-import { RootView, adoptSharedIpa, announceKeychainMigration } from "./lib/ui"
-import { closeMainSession, serveMainSession } from "./lib/main-session"
+import { RootView, adoptJitRequest, adoptSharedIpa, announceKeychainMigration } from "./lib/ui"
+import { closeMainSession, handJitToMainSession, serveMainSession } from "./lib/main-session"
 import { requestAppAccess } from "./lib/permissions"
+
+function requestedJit(): string | null {
+  const identifier: unknown = Script.queryParameters?.jit
+  return typeof identifier === "string" && identifier.length > 0 ? identifier : null
+}
 
 async function run() {
   // Ask for everything the script can need up front, here in the entry point where a person
   // is present to answer. `requestAccess` is per-script, so a module doing this itself would
   // raise a prompt nobody can dismiss when the module runs unattended.
   await requestAppAccess()
+  const jit = requestedJit()
+  if (jit !== null && await handJitToMainSession(jit) !== null) {
+    Script.exit()
+    return
+  }
   // Only now is `Storage` readable; before the grant settles it hands out an empty store.
   await initI18n()
   const moved = migrateSessionsToKeychain() + migrateAccountStateToKeychain() + migrateCustomCertStateToKeychain()
   announceKeychainMigration(moved)
   // Over full screen rather than a sheet: the pages draw their own backdrop from edge to edge, and
   // a sheet would push them into its own rounded card.
-  const session = serveMainSession(paths => adoptSharedIpa(paths))
+  const session = serveMainSession({ importShared: adoptSharedIpa, enableJit: adoptJitRequest })
   try {
-    await Navigation.present({ element: <RootView />, modalPresentationStyle: "overFullScreen" })
+    const closed = Navigation.present({ element: <RootView />, modalPresentationStyle: "overFullScreen" })
+    if (jit !== null) adoptJitRequest(jit)
+    await closed
   } finally {
     closeMainSession(session)
   }

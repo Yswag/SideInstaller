@@ -30,6 +30,10 @@ export interface JitRunHost {
   fail(message: string): void
 }
 
+export interface JitRunOptions {
+  terminateExisting?: boolean
+}
+
 export interface JitLinkSlot {
   current: DeviceLink | null
 }
@@ -50,6 +54,7 @@ export async function runEnableJIT(
   identifier: string,
   name: string,
   host: JitRunHost,
+  options: JitRunOptions = {},
 ): Promise<void> {
   const { say, sayRaw, t, describe, fail } = host
   let device = link.current
@@ -84,6 +89,7 @@ export async function runEnableJIT(
 
     const result = await enableJIT(device, {
       bundleIdentifier: identifier,
+      terminateExisting: options.terminateExisting,
       // Which dialect this app speaks; the table is StikDebug's AutoScriptAssignments.
       script: scriptForAppName(name),
       // StikDebug waits forever (its own socket, no read deadline). Our tunnel refuses a read that
